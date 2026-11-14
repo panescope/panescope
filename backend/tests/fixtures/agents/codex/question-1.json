@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "waiting",
+ "seconds_since_output": 1.0,
+ "note": "request_user_input question pending: 'Working (11s \u2022 esc to interrupt)' still ticking, plus '? 1 question / shift+\u2190 to answer'",
+ "version": "codex-cli 0.167.0",
+ "size": "200x50"
+}

@@ -1,0 +1,30 @@
+
+ ▐▛███▛█   Claude Code v2.1.319                   
+▝▜██████▀  Demo 1.0 with medium effort · Demo Plan                                                  
+ ▝▝   ▝▝   /home/alice/scratch/cc-trial · /rc                                                       
+
+
+❯ Add 486 and 739 step by step, then count the lines in NOTES.md and explain your counting method in 3 sentences.                                                                                        
+
+● Bash(ls -la; wc -l NOTES.md)                    
+  ⎿  total 12                                     
+     drwxr-xr-x 2 alice alice 4096 Mar  3 09:14 . 
+     drwxr-xr-x 4 alice alice 4096 Mar  3 09:14 ..
+     -rw-r--r-- 1 alice alice   88 Mar  3 09:14 NOTES.md                                            
+     6 NOTES.md                                   
+
+● Read(/home/alice/scratch/cc-trial/NOTES.md)                                                       
+  ⎿  Read 6 lines                                 
+
+
+
+
+
+
+✶ Considering… (8s · ↓ 170 tokens · thinking with medium effort)                                    
+                                                                                                                                                                                           30861 tokens  
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                                                                                                                                                                        
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/claude                                                             
+  ⏸ manual mode on                                                                                  

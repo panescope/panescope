@@ -1,0 +1,151 @@
+import { transport } from "./transport";
+import type { Health, NamedKey, Preset, Session, Snapshot } from "./types";
+import { idNum } from "./types";
+
+export const SIGN_IN_URL = "/oauth2/start?rd=/";
+
+/** Thrown for any non-2xx API answer. kind tells the UI what to show. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly kind: "auth" | "unreachable" | "http" | "network",
+    /** Machine-readable reason from ``{"detail": {"code": …}}`` (e.g. ``tmux_unsupported``, P22). */
+    readonly code: string | null = null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function detailText(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail) && "message" in detail) {
+    return String((detail as { message: unknown }).message);
+  }
+  if (Array.isArray(detail)) {
+    // FastAPI 422: [{loc:[...], msg:"..."}]
+    return detail
+      .map((d) => {
+        if (d && typeof d === "object" && "msg" in d) {
+          const loc = Array.isArray((d as { loc?: unknown[] }).loc)
+            ? (d as { loc: unknown[] }).loc.filter((x) => x !== "body").join(".")
+            : "";
+          return loc ? `${loc}: ${String((d as { msg: unknown }).msg)}` : String((d as { msg: unknown }).msg);
+        }
+        return String(d);
+      })
+      .join("; ");
+  }
+  return null;
+}
+
+/** True if a response is the oauth2-proxy sign-in flow rather than our API. */
+export function looksLikeSignIn(r: Pick<Response, "redirected" | "url" | "headers" | "type">): boolean {
+  if (r.type === "opaqueredirect") return true;
+  if (r.redirected && /\/oauth2\//.test(r.url)) return true;
+  const ct = r.headers.get("content-type") ?? "";
+  return ct.includes("text/html");
+}
+
+async function backendDetail(r: Response): Promise<ApiError | null> {
+  if (!(r.headers.get("content-type") ?? "").includes("application/json")) return null;
+  try {
+    const body = (await r.clone().json()) as { detail?: unknown };
+    if (!body || typeof body !== "object" || body.detail === undefined) return null;
+    const d = body.detail;
+    const code = d && typeof d === "object" && "code" in d ? String((d as { code: unknown }).code) : null;
+    return new ApiError(detailText(d) ?? `HTTP ${r.status}`, r.status, "http", code);
+  } catch {
+    return null;
+  }
+}
+
+/** Classify a failed/odd response; returns null if it is a JSON success. */
+export async function readJson<T>(r: Response): Promise<T> {
+  if (r.status === 502 || r.status === 503 || r.status === 504) {
+    // A 503 with a JSON detail comes from the backend itself (a feature is off:
+    // tmux too old, Netdata down, …); anything else is the proxy: backend or tunnel down.
+    const err = r.status === 503 ? await backendDetail(r) : null;
+    if (err) throw err;
+    throw new ApiError("Backend unreachable (backend or tunnel down)", r.status, "unreachable");
+  }
+  if (looksLikeSignIn(r)) throw new ApiError("Not signed in", r.status, "auth");
+  let body: unknown = null;
+  const text = await r.text();
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new ApiError(`Unexpected response (HTTP ${r.status})`, r.status, r.ok ? "unreachable" : "http");
+    }
+  }
+  if (!r.ok) {
+    const d = body && typeof body === "object" ? detailText((body as { detail?: unknown }).detail) : null;
+    const det = body && typeof body === "object" ? (body as { detail?: unknown }).detail : null;
+    const code = det && typeof det === "object" && !Array.isArray(det) && "code" in det ? String((det as { code: unknown }).code) : null;
+    throw new ApiError(d ?? `HTTP ${r.status}`, r.status, r.status === 401 ? "auth" : "http", code);
+  }
+  return body as T;
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let r: Response;
+  try {
+    r = await transport().fetch(path, {
+      method,
+      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
+  }
+  return readJson<T>(r);
+}
+
+/** GET a JSON API path (used by api/system.ts, api/storage.ts). */
+export function getJson<T>(path: string): Promise<T> {
+  return call<T>("GET", path);
+}
+
+/** POST a JSON body (same origin; the backend checks Origin + JSON, D24). */
+export function postJson<T>(path: string, body: unknown): Promise<T> {
+  return call<T>("POST", path, body);
+}
+
+/** PUT a JSON body (D24 rules as POST). */
+export function putJson<T>(path: string, body: unknown): Promise<T> {
+  return call<T>("PUT", path, body);
+}
+
+export const api = {
+  health: () => call<Health>("GET", "/api/health"),
+  sessions: () => call<Snapshot>("GET", "/api/sessions"),
+  capture: (paneId: string, lines = 200) =>
+    call<{ pane: string; data: string; width: number; height: number; cursor: { x: number; y: number } }>(
+      "GET",
+      `/api/panes/${idNum(paneId)}/capture?lines=${lines}`,
+    ),
+  sendText: (paneId: string, text: string, enter: boolean) =>
+    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys`, { text, enter }),
+  sendKeys: (paneId: string, keys: NamedKey[]) =>
+    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys`, { keys }),
+  newSession: (name: string, cwd: string, preset: Preset) =>
+    call<{ session: Session }>("POST", "/api/sessions", { name, cwd, preset }),
+  renameSession: (sessionId: string, name: string) =>
+    call<{ ok: true }>("PATCH", `/api/sessions/${idNum(sessionId)}`, { name }),
+  renameWindow: (windowId: string, name: string) =>
+    call<{ ok: true }>("PATCH", `/api/windows/${idNum(windowId)}`, { name }),
+  killSession: (sessionId: string) => call<{ ok: true }>("DELETE", `/api/sessions/${idNum(sessionId)}`),
+  killWindow: (windowId: string) => call<{ ok: true }>("DELETE", `/api/windows/${idNum(windowId)}`),
+  killPane: (paneId: string) => call<{ ok: true }>("DELETE", `/api/panes/${idNum(paneId)}`),
+};
+
+export function errorText(e: unknown): string {
+  if (e instanceof ApiError) {
+    const pre =
+      e.status === 409 ? "Conflict: " : e.status === 422 ? "Invalid: " : e.status === 403 ? "Forbidden: " : e.status === 404 ? "Not found: " : "";
+    return pre + e.message;
+  }
+  return String((e as Error)?.message ?? e);
+}

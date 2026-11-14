@@ -1,0 +1,50 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.3           
+     ▀▀▀▀▀▀       alice@example.org (Standard)                                                 
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (High)         
+   ▄▀▀    ▀▀▄     /home/alice/scratch/agy-trial                                                     
+  ▄▀▀      ▀▀▄                                    
+
+────────────────────────────────────────────────────────────                                        
+> Run the shell command: mkdir -p out             
+
+⚠ Sign-in update needed                           
+  ⎿  Your sign-in is missing permissions that are now required, so some requests may fail. Run /logout to sign in again.                                                                                
+
+▸ Thought for 3s, 108 tokens                      
+  Let me work out what the folder needs first.    
+
+● Read(~/.gemini/skills/house-style/SKILL.md) (ctrl+o to expand)                                    
+
+File access                                       
+  ⎿  User declined the tool call                  
+
+────────────────────────────────────────────────────────────                                        
+> Do not read any files or skills. Just run the shell command: mkdir -p out                         
+
+● Bash(mkdir -p out) (ctrl+o to expand)           
+
+Command                                           
+  ⎿  User declined the tool call                  
+
+────────────────────────────────────────────────────────────                                        
+> Convert 9 feet to metres step by step, then count the lines in NOTES.md and describe how you counted them in 3 sentences.                                                                             
+
+● Read(/home/alice/scratch/agy-trial/NOTES.md) (ctrl+o to expand)                                   
+
+File access                                       
+  ⎿  User declined the tool call                  
+
+────────────────────────────────────────────────────────────                                                                                                                                            
+> Write a 300-word story about a night ferry. Do not read any files.                                                                                                                                    
+
+  ⎿  Interrupted · What should Antigravity CLI do instead?                                                                                                                                              
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>                                                                                                                                                                                                       
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+demo statusline · Gemini 3.8 Flash · ~/agy                                                                                                                                                              
+
+
+
+
+

@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 60.0,
+ "note": "empty prompt after resize to 80x24",
+ "version": "2.1.319 (Claude Code)",
+ "size": "80x24"
+}

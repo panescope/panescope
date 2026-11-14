@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "idle",
+ "seconds_since_output": 8.0,
+ "note": "declined tool call: 'Interrupted \u00b7 What should Antigravity CLI do instead?', empty prompt",
+ "version": "1.5.3",
+ "size": "201x36"
+}

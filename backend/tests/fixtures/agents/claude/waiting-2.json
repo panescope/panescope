@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "waiting",
+ "seconds_since_output": 14.0,
+ "note": "same permission prompt, no output for a while",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 3.0,
+ "note": "after rejecting permission with Esc: 'User rejected write', 'Cogitated for 2s \u00b7 done'",
+ "version": "2.1.319 (Claude Code)",
+ "size": "201x30"
+}

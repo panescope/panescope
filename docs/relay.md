@@ -1,0 +1,251 @@
+# Relay mode: nginx on a server, a reverse SSH tunnel to your workstation
+
+Use this when your workstation cannot be reached from the internet (behind NAT or a firewall that blocks incoming connections) but you have a
+small server that can, or when you want a public host name with a real TLS certificate and a login you already run.
+
+```
+browser ──https──▶ nginx on the server (TLS, login, security headers)
+                     │ adds X-Panescope-Secret, sets X-Auth-Email / X-Auth-Cert-Subject
+                     ▼ 127.0.0.1:9180 on the server
+                   reverse SSH tunnel (started by the workstation)
+                     ▼ 127.0.0.1:8765 on the workstation
+                   panescope (mode "proxy", loopback only)
+```
+
+In proxy mode Panescope does **no login of its own**. It listens on loopback only and admits every request that
+carries the shared secret header; it takes the user's identity from the headers your proxy sets. So the proxy must:
+
+1. authenticate every request before it reaches Panescope (client certificates, or a login such as oauth2-proxy);
+2. add `X-Panescope-Secret` with the secret, and never let a client's own value through;
+3. **overwrite** `X-Auth-Email` and `X-Auth-Cert-Subject` on every request, with the verified value or with an
+   empty one. A client that can send its own `X-Auth-Email` can claim to be anyone in the audit log;
+4. set the security headers itself (Panescope adds none in proxy mode): `Strict-Transport-Security`,
+   `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and `X-Frame-Options: DENY` everywhere except
+   under `/code/`, where the editor frames its own pages.
+
+In nginx, `proxy_set_header` replaces a header the client sent, and an empty value drops it; both do the overwrite.
+
+The host names below are examples: `panescope.example.org` is the public name, `relay` is the server as your SSH
+config knows it. Port `9180` on the server is any free loopback port.
+
+## 1. The workstation
+
+Install Panescope as in [`install.md`](install.md) up to `panescope init`. Then edit `panescope.toml`:
+
+```toml
+[auth]
+mode = "proxy"
+
+[server]
+secret_file = "~/.config/panescope/secret"     # written by init, mode 0600
+bind = "127.0.0.1"                             # proxy mode refuses anything but loopback
+port = 8765
+origin = "https://panescope.example.org"       # exactly what the browser shows, no trailing slash
+```
+
+The secret must be at least 32 characters; `init` wrote one. `PANESCOPE_SECRET` in the service's environment
+overrides the file. Then `panescope service install` and `panescope doctor`.
+
+Panescope serves the web app itself, so the proxy forwards every path. On the workstation, a request without the
+secret is refused:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/api/health        # 401
+```
+
+## 2. The tunnel
+
+On the server, make a user for the tunnel (here `tunnel`) and allow its key nothing but this one forward. In its
+`~/.ssh/authorized_keys`:
+
+```
+restrict,port-forwarding,permitlisten="127.0.0.1:9180" ssh-ed25519 AAAA… panescope-tunnel
+```
+
+`permitlisten` needs OpenSSH 7.8 or newer on the server. Leave `GatewayPorts` at its default (`no`), so the
+forwarded port listens on the server's loopback only.
+
+On the workstation, a systemd user unit keeps the tunnel up,
+`~/.config/systemd/user/panescope-tunnel.service`:
+
+```ini
+[Unit]
+Description=Reverse SSH tunnel for Panescope
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -T -N \
+    -o BatchMode=yes \
+    -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=4 \
+    -R 127.0.0.1:9180:127.0.0.1:8765 \
+    relay
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user enable --now panescope-tunnel
+```
+
+`relay` is a `Host` entry in `~/.ssh/config` with the server's address, `User tunnel` and the key. Accept the
+server's host key once by hand first; `BatchMode` will not ask.
+
+## 3. The server's nginx
+
+Get a TLS certificate for the host name (for example with certbot). Put the secret into a file only root can read,
+`/etc/nginx/snippets/panescope-secret.conf` (mode `0600`):
+
+```nginx
+proxy_set_header X-Panescope-Secret "<the content of ~/.config/panescope/secret>";
+```
+
+Copy it over SSH rather than typing it on a command line, and keep it out of any repository.
+
+### Login with client certificates
+
+The devices use certificates from the workstation's instance CA, exactly as in standalone mode. Copy the CA's
+public files to the server (never `ca.key`):
+
+```bash
+scp ~/.config/panescope/ca/ca.crt ~/.config/panescope/ca/crl.pem relay:/tmp/
+# on the server: sudo install -D -m 644 /tmp/ca.crt /tmp/crl.pem -t /etc/nginx/panescope/
+```
+
+Then the site, for example `/etc/nginx/sites-available/panescope.example.org`:
+
+```nginx
+map $http_upgrade $panescope_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name panescope.example.org;
+    ssl_certificate     /etc/letsencrypt/live/panescope.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panescope.example.org/privkey.pem;
+
+    # Only devices with a valid, unrevoked certificate from the instance CA get in.
+    ssl_client_certificate /etc/nginx/panescope/ca.crt;
+    ssl_crl                /etc/nginx/panescope/crl.pem;
+    ssl_verify_client      on;
+    ssl_verify_depth       1;
+
+    client_max_body_size 200M;            # Panescope's upload limit ([files] upload_max)
+
+    location / {
+        proxy_pass http://127.0.0.1:9180;
+        include /etc/nginx/snippets/panescope-secret.conf;
+        proxy_set_header X-Auth-Cert-Subject $ssl_client_s_dn;
+        proxy_set_header X-Auth-Email        "";       # overwrite: never trust a client's value
+        proxy_set_header Host                $host;
+        proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto   $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $panescope_connection;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options    "nosniff" always;
+        add_header Referrer-Policy           "same-origin" always;
+        add_header X-Frame-Options           "DENY" always;
+    }
+
+    # VS Code in the browser frames its own pages: the same proxy settings, no frame headers.
+    location ^~ /code/ {
+        proxy_pass http://127.0.0.1:9180;
+        include /etc/nginx/snippets/panescope-secret.conf;
+        proxy_set_header X-Auth-Cert-Subject $ssl_client_s_dn;
+        proxy_set_header X-Auth-Email        "";
+        proxy_set_header Host                $host;
+        proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto   $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $panescope_connection;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header X-Content-Type-Options    "nosniff" always;
+        add_header Referrer-Policy           "same-origin" always;
+    }
+}
+```
+
+`proxy_set_header` and `add_header` are not inherited into a location that sets its own, which is why each location
+carries the full set. Then `sudo nginx -t && sudo systemctl reload nginx`.
+
+**Revoking a device in relay mode.** `panescope cert revoke <device>` writes a new `crl.pem` on the workstation;
+nginx knows nothing of it until you copy it to the server. Then **restart** nginx, do not merely reload it: after a
+reload, a browser can resume its earlier TLS session and get in without its certificate being checked against the
+new list. A restart also closes the device's open websockets.
+
+### Login with Google through oauth2-proxy
+
+Instead of client certificates (or as a second way in), run [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)
+on the server on `127.0.0.1:4180`, with your email allow-list, and gate the site with nginx's `auth_request`:
+
+```nginx
+    auth_request /oauth2/auth;
+    error_page 401 = @signin;
+    auth_request_set $panescope_email $upstream_http_x_auth_request_email;
+
+    location @signin { return 302 /oauth2/sign_in?rd=$scheme://$host$request_uri; }
+    location /oauth2/ {
+        auth_request off;
+        proxy_pass http://127.0.0.1:4180;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+    location = /oauth2/auth {
+        internal;
+        auth_request off;
+        proxy_pass http://127.0.0.1:4180;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+    }
+```
+
+In the proxied locations, send `proxy_set_header X-Auth-Email $panescope_email;` and
+`proxy_set_header X-Auth-Cert-Subject "";`, and leave out the `ssl_verify_client` lines. oauth2-proxy needs
+`--set-xauthrequest` so that it returns the email, and the redirect URI `https://panescope.example.org/oauth2/callback`
+registered with Google. Panescope's own `[auth] google_*` keys play no part in proxy mode.
+
+To accept both a certificate and Google, set `ssl_verify_client optional`, let a verified certificate
+(`$ssl_client_verify = SUCCESS`) answer the `auth_request` itself, and send the certificate subject only in that
+case. Test such a combined gate carefully: every path must still refuse a client that has neither.
+
+## 4. Check it
+
+- From a browser without a certificate (or a Google session): refused.
+- With one: the panel loads, a terminal opens and types (websockets pass), an upload works.
+- `panescope doctor` on the workstation is clean, and `journalctl --user -u panescope` shows your identity
+  (`cert:<device>` or the email) on changing requests.
+- On the server, `curl -s http://127.0.0.1:9180/api/health` without the header gives 401: the tunnel works and the
+  secret gate holds.
+
+## Alternative: Cloudflare Tunnel
+
+`cloudflared` on the workstation can replace the server and the SSH tunnel, with Cloudflare Access doing the
+login. Panescope still needs something in front of it that adds the secret and the identity headers, so the tunnel
+points at a local nginx on the workstation, which proxies to `127.0.0.1:8765` as above and takes the email from
+Access (`Cf-Access-Authenticated-User-Email`).
+
+One thing changes: that local nginx is reachable by every program and user on the workstation, not only by
+`cloudflared`. Anything that reaches it without passing Access would get in. So the local nginx must either verify
+the Access token (`Cf-Access-Jwt-Assertion`) on every request, or listen where only `cloudflared` can connect (a Unix
+socket readable by its user alone).
+
+This setup is not tested by the project yet; treat it as an outline.

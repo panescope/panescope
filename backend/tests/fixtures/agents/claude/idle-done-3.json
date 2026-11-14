@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 4.0,
+ "note": "'\u273b Churned for 26s \u00b7 done' after poem",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

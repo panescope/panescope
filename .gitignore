@@ -1,0 +1,30 @@
+# secrets and keys: never commit
+.env
+*.env
+*.token
+*.p12
+*.key
+secret
+secret.bak
+*.toml.bak
+
+# python
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# frontend
+node_modules/
+frontend/dist/
+
+# the wheel: bin/build-wheel copies the web app into the package and builds into dist/
+backend/panescope/web/dist/
+/dist/
+/build/
+.build-venv/
+
+# runtime data
+data/
+*.sqlite
+*.sqlite-*

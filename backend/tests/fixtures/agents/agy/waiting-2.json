@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "waiting",
+ "seconds_since_output": 6.0,
+ "note": "same file-access prompt, older",
+ "version": "1.5.3",
+ "size": "200x50"
+}

@@ -1,0 +1,117 @@
+{
+ "api": 1,
+ "id": "chart://hosts:demo/instance:system.cpu",
+ "name": "system.cpu",
+ "view_update_every": 10,
+ "update_every": 1,
+ "first_entry": 1736708400,
+ "last_entry": 1741978798,
+ "after": 1741978767,
+ "before": 1741978796,
+ "group": "average",
+ "options": [
+  "jsonwrap",
+  "natural-points"
+ ],
+ "dimension_names": [
+  "guest_nice",
+  "guest",
+  "steal",
+  "softirq",
+  "irq",
+  "user",
+  "system",
+  "nice",
+  "iowait"
+ ],
+ "dimension_ids": [
+  "guest_nice",
+  "guest",
+  "steal",
+  "softirq",
+  "irq",
+  "user",
+  "system",
+  "nice",
+  "iowait"
+ ],
+ "latest_values": [
+  0.0,
+  0.0,
+  0.0,
+  0.271498,
+  0.0,
+  26.67541,
+  6.500648,
+  0.306822,
+  1.475837
+ ],
+ "view_latest_values": [
+  0.0,
+  0.0,
+  0.0,
+  0.271498,
+  0.0,
+  26.67541,
+  6.500648,
+  0.306822,
+  1.475837
+ ],
+ "dimensions": 9,
+ "points": 3,
+ "format": "json",
+ "result": {
+  "labels": [
+   "time",
+   "guest_nice",
+   "guest",
+   "steal",
+   "softirq",
+   "irq",
+   "user",
+   "system",
+   "nice",
+   "iowait"
+  ],
+  "data": [
+   [
+    1741978796,
+    0.0,
+    0.0,
+    0.0,
+    0.271498,
+    0.0,
+    26.67541,
+    6.500648,
+    0.306822,
+    1.475837
+   ],
+   [
+    1741978786,
+    0.0,
+    0.0,
+    0.0,
+    0.165296,
+    0.0,
+    30.440593,
+    6.677955,
+    0.485263,
+    2.118347
+   ],
+   [
+    1741978776,
+    0.0,
+    0.0,
+    0.0,
+    0.263624,
+    0.0,
+    18.379721,
+    5.016509,
+    0.407696,
+    1.474231
+   ]
+  ]
+ },
+ "min": 0.0,
+ "max": 30.440593
+}

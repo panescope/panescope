@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Dev backend on a PRIVATE tmux server (never the user's default socket).
+#
+#   bin/dev-backend [PORT]          start uvicorn on 127.0.0.1:PORT (default 8768)
+#   bin/dev-backend --tmux ARGS…    run tmux ARGS on the private server (seed sessions, inspect)
+#   bin/dev-backend --stop          kill the private tmux server (tmux -L <socket> kill-server)
+#   bin/dev-backend --env           print the shell lines to source for vite (no secret printed)
+#
+# Env: PANESCOPE_TMUX_SOCKET (default "panescope-dev"; "default" is refused), PANESCOPE_TMUX_BIN (default:
+# the first tmux 3.8 or newer on PATH, then ~/.local/bin/tmux), PANESCOPE_ALLOWED_ORIGIN (default
+# http://127.0.0.1:5173, vite).
+# Needs backend/.venv (CONTRIBUTING.md, "Setting up"). The dev secret is random, kept in
+# data/dev.env (mode 600, gitignored); vite reads it from the environment:
+#   set -a; . data/dev.env; set +a; cd frontend && npm run dev
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SOCK="${PANESCOPE_TMUX_SOCKET:-panescope-dev}"
+tmux_ok() { "$1" -V 2>/dev/null | grep -Eq 'tmux (next-)?(3\.([89]|[1-9][0-9])|[4-9])'; }
+if [[ -n "${PANESCOPE_TMUX_BIN:-}" ]]; then
+  TMUX_BIN="$PANESCOPE_TMUX_BIN"
+else   # the first tmux 3.8+ on PATH, then a user build in ~/.local/bin
+  TMUX_BIN=tmux
+  for t in $(type -ap tmux) "$HOME/.local/bin/tmux"; do tmux_ok "$t" && { TMUX_BIN="$t"; break; }; done
+fi
+DEV_ENV="$ROOT/data/dev.env"
+
+[[ "$SOCK" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "bad PANESCOPE_TMUX_SOCKET" >&2; exit 2; }
+[[ "$SOCK" != default ]] || { echo "refusing the default tmux socket" >&2; exit 2; }
+unset TMUX TMUX_PANE   # never fall back to the user's server through $TMUX
+priv() { "$TMUX_BIN" -L "$SOCK" "$@"; }
+
+case "${1:-}" in
+  --stop) priv kill-server 2>/dev/null && echo "private tmux '$SOCK' stopped" || echo "not running"; exit 0 ;;
+  --tmux) shift; priv "$@"; exit $? ;;
+  --env)  echo "set -a; . $DEV_ENV; set +a"; exit 0 ;;
+esac
+PORT="${1:-8768}"
+
+[[ -x "$ROOT/backend/.venv/bin/uvicorn" ]] || { echo "no backend/.venv: see CONTRIBUTING.md, Setting up" >&2; exit 2; }
+if [[ ! -s "$DEV_ENV" ]]; then
+  umask 077
+  mkdir -p "$(dirname "$DEV_ENV")"
+  { echo "PANESCOPE_SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+    echo "PANESCOPE_DEV_BACKEND=http://127.0.0.1:$PORT"; } > "$DEV_ENV"
+fi
+set -a; . "$DEV_ENV"; set +a
+[[ -n "${PANESCOPE_SECRET:-}" ]] || { echo "$DEV_ENV has no PANESCOPE_SECRET: remove it and run again" >&2; exit 2; }
+
+tmux_ok "$TMUX_BIN" || { echo "need tmux >= 3.8 at $TMUX_BIN (set PANESCOPE_TMUX_BIN)" >&2; exit 2; }
+CONF=/dev/null; [[ -r "$HOME/.tmux.conf" ]] && CONF="$HOME/.tmux.conf"
+priv has-session 2>/dev/null || priv -f "$CONF" start-server \; set-option -s exit-empty off
+echo "private tmux: $(priv display-message -p '#{socket_path}')  ·  backend: 127.0.0.1:$PORT"
+
+export PANESCOPE_TMUX_SOCKET="$SOCK" PANESCOPE_TMUX_BIN="$TMUX_BIN"
+export PANESCOPE_ALLOWED_ORIGIN="${PANESCOPE_ALLOWED_ORIGIN:-http://127.0.0.1:5173}"
+cd "$ROOT/backend"
+exec .venv/bin/uvicorn panescope.main:app --host 127.0.0.1 --port "$PORT" --workers 1 --no-server-header --log-level info

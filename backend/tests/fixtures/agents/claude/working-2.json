@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "working",
+ "seconds_since_output": 0.3,
+ "note": "after Bash tool output, spinner 'Considering\u2026 (4s \u00b7 \u2193 82 tokens)'",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

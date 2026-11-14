@@ -1,0 +1,36 @@
+● Where the photo gallery stands:                                                                   
+                                                                                                    
+  Thumbnails, finished:                                                                             
+  - The resize job now skips files it has already processed. A second run over the 2,400 sample photos took 41 seconds instead of six                                                                    
+    minutes, and the output folder did not change.                                                                                                                                                       
+  - EXIF orientation is read before resizing, so portrait photos no longer come out sideways. Three test images cover the rotated cases.                                                                 
+  - gallery-dev and gallery-worker both start cleanly, and the 64 unit tests pass.                  
+                                                                                                                                                                                                         
+  Albums, in progress:                                                                                                                                                                                   
+  - The album page reads its list from albums.json and sorts by the date taken, newest first. Albums without a date go to the end, by
+    name. Each page shows 48 photos and loads the next 48 when the reader scrolls near the bottom, so a long album opens quickly on a                                                                    
+    slow connection.                                                                                                                                                                                     
+  - Four background tasks are working on the rest:                                                                                                                                                       
+    - the album index and its JSON schema;                                                                                                                                                               
+    - the lightbox, with keyboard navigation;                                                       
+    - a check that every photo listed in an album exists on disk;                                                                                                                                        
+    - captions read from a text file next to each photo.                                                                                                                                                 
+                                                                                                                                                                                                         
+  The lightbox keeps the photo centred when the window is resized, and the arrow keys stop at the first and last photo. Once the tasks                                                                   
+  are back I'll open the gallery on the sample library at http://localhost:8000 and write down what changed.                                                                                             
+                                                                                                                                                                                                         
+                                                                                                                                                                                                         
+
+✻ Waiting for 4 background agents to finish                                                         
+                                                                                                                                                                                           87310 tokens  
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/notes                                             
+  ⏵⏵ auto mode on (shift+tab to cycle)            
+
+  ● main                                          
+  ◯ general-purpose  Writing the album index schema                                                                                                                             14m 7s · ↓ 98.3k tokens  
+  ◯ general-purpose  Adding lightbox key handling                                                                                                                               14m 7s · ↓ 71.4k tokens  
+  ◯ general-purpose  Checking photos exist on disk                                                                                                                              14m 7s · ↓ 71.4k tokens  
+  ◯ general-purpose  Reading caption sidecar files                                                                                                                             14m 7s · ↓ 102.9k tokens  

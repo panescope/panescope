@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "waiting",
+ "seconds_since_output": 2.0,
+ "note": "/permissions selection menu open (numbered list with \u203a cursor, 'enter select \u00b7 esc back')",
+ "version": "codex-cli 0.167.0",
+ "size": "201x30"
+}

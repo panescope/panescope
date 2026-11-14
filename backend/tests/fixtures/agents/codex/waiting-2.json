@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "waiting",
+ "seconds_since_output": 12.0,
+ "note": "same exec approval, no output for a while",
+ "version": "codex-cli 0.167.0",
+ "size": "200x50"
+}

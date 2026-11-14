@@ -1,0 +1,50 @@
+                                                                                                                                                                                                        
+❯ Create a file todo2.txt containing the word milk. Do not do anything else.                                                                                                                            
+                                                                                                                                                                                                        
+● Write(/home/alice/scratch/cc-trial/todo2.txt)                                                                                                                                                         
+  ⎿  User rejected write to /home/alice/scratch/cc-trial/todo2.txt                                                                                                                                      
+      1 milk                                                                                                                                                                                            
+
+✻ Sautéed for 2s · done 9:28 AM                                                                                                                                                                         
+
+❯ Before doing anything else, ask me with a multiple-choice question whether I prefer tea or coffee. Then just reply with my choice.                                                                    
+
+● User answered Claude's questions:                                                                                                                                                                     
+  ⎿  · Which drink do you prefer, tea or coffee? → Tea                                                                                                                                                  
+
+● Tea                                                                                               
+
+✻ Crunched for 4s · done 9:29 AM                                                                    
+
+❯ Write a 400-word story about a night ferry.                                                                                                                                                           
+
+● The Night Crossing                                                                                                                                                                                    
+
+  Every evening for nineteen years, Ilse sold tickets at the window of the last ferry out of Port Varden. She knew most passengers by their coats before she saw their faces. It passed the time.       
+
+  The ticket office had been replaced by a machine that spring. A woman from the harbour company had arrived with a tablet and a kind voice, explaining that passengers would now pay at the gate and   
+  board on their own. Ilse could keep her pension, she said, and her parking space. Nobody needed her at the window anymore.                                                                            
+                                                                                                                                                                                                        
+  She came anyway.                                                                                                                                                                                      
+                                                                                                                                                                                                        
+  On the upper deck, she would straighten the folded timetables, though nobody had taken one in months. She would watch the gulls follow the wake, though the cameras counted passengers better than
+  she ever had. Then she would sit on the bench by the lifeboats, and she                                                                                                                               
+  ⎿  Interrupted · What should Claude do instead?                                                                                                                                                       
+                                                                                                                                                                                                        
+❯ Write a 300-word poem about an old bicycle.                                                                                                                                                           
+                                                                                                                                                                                                        
+● Ode to an Old Bicycle                                                                                                                                                                                 
+                                                                                                                                                                                                        
+  I bought it used one rainy May,                                                                                                                                                                       
+  a frame of blue with flaking paint,             
+  two tyres that sighed and slipped away,                                                                                                                                                               
+  a bell too rusted for complaint.                
+                                                  
+  My neighbour fixed the chain one night          
+  beneath the lamp outside her door,              
+                                                                                                                                                                                          33733 tokens  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                                                                                                                                                                       
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/claude                                                             
+  ⏸ manual mode on                                

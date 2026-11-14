@@ -1,0 +1,50 @@
+  On the upper deck, she would straighten the folded timetables, though nobody had taken one in months. She would watch the gulls follow the wake, though the cameras counted passengers better than
+  she ever had. Then she would sit on the bench by the lifeboats, and she                                                                                                                               
+  ⎿  Interrupted · What should Claude do instead?                                                                                                                                                       
+                                                                                                                                                                                                        
+❯ Write a 300-word poem about an old bicycle.                                                                                                                                                           
+
+● Ode to an Old Bicycle                                                                                                                                                                                 
+
+  I bought it used one rainy May,                 
+  a frame of blue with flaking paint,                                                                                                                                                                   
+  two tyres that sighed and slipped away,         
+  a bell too rusted for complaint.                                                                                                                                                                      
+                                                  
+  My neighbour fixed the chain one night                                                                                                                                                                
+  beneath the lamp outside her door,                                                                                                                                                                    
+  and tuned the brakes until they bit             
+  the way they must have bit before.                                                                                                                                                                    
+                                                  
+  I learned the hill behind the school,           
+  the gear that clicks, the gear that sticks,                                                                                                                                                           
+  the puddle shaped like half a pool,             
+  the shortcut by the pile of bricks.             
+                                                  
+  On Sundays down the river road                  
+  I rode beside the slow canal,                                                                                                                                                                         
+  a basket with a modest load:                                                                                                                                                                          
+  some bread, a pear, a borrowed novel.           
+                                                                                                                                                                                                        
+  In autumn leaves would catch the spokes         
+  and whisper as the wheel went round;                                                                                                                                                                  
+  I nodded to the fishing folks                                                                                                                                                                         
+  who never looked up from the ground.            
+                                                                                                                                                                                                        
+  But winter is the honest test:                  
+  the salted lanes, the early dark,                                                                                                                                                                     
+  the lamp that flickers, does its best,                                                                                                                                                                
+  the frozen bench beside the park.                                                                                                                                                                     
+                                                                                                                                                                                                        
+  The tyre goes flat, the cable frays,            
+  the saddle cracks along the seam,                                                                                                                                                                     
+  but every spring, on warmer days,               
+  it rolls again like some old dream.             
+                                                  
+  Then I return and pump it tight,                
+                                                                                                                                                                                          33733 tokens  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                                                                                                                                                                       
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/claude                                                             
+  ⏸ manual mode on                                

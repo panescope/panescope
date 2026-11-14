@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "waiting",
+ "seconds_since_output": 3.0,
+ "note": "Bash permission: 'Do you want to proceed?' 4-option menu with tip line",
+ "version": "2.1.319 (Claude Code)",
+ "size": "201x30"
+}

@@ -1,0 +1,197 @@
+# Install (standalone)
+
+Standalone is the default: Panescope runs as a user service on your machine, terminates TLS itself and admits a
+browser only with a client certificate from its own certificate authority (CA), or with a Google login you allow.
+For a reverse proxy in front of it, see [`relay.md`](relay.md).
+
+## What you need
+
+- Linux with systemd (the service is a systemd user unit).
+- Python 3.11 or newer and [`pipx`](https://pipx.pypa.io/).
+- Node.js 24 and npm, to build the web app into the package.
+- tmux 3.8 or newer (next section).
+- Optional, each enabling more views: Netdata, an NVIDIA driver, Docker, git (the README's table).
+
+### tmux
+
+Panescope watches your tmux server through tmux's control mode, and older versions of tmux can crash in that mode.
+It therefore needs **tmux 3.8 or newer**; with an older one the Sessions view stays off and says so, and the other
+views work. Distribution packages are often older. Any of these gives a current tmux:
+
+```bash
+conda install -c conda-forge tmux        # no root needed
+brew install tmux                        # Homebrew / Linuxbrew
+```
+
+or build a release from <https://github.com/tmux/tmux/releases>. `panescope init` looks for tmux 3.8 or newer on
+`PATH` and in `~/.local/bin`. A tmux elsewhere goes into the config:
+
+```toml
+[tmux]
+bin = "/path/to/tmux"
+```
+
+Panescope shows the tmux server of the user it runs as, on the default socket (`[tmux] socket` picks another).
+
+## Build and install
+
+```bash
+git clone https://github.com/panescope/panescope && cd panescope
+bin/build-wheel                          # about a minute; writes dist/panescope-<version>-py3-none-any.whl
+pipx install ./dist/panescope-*.whl
+```
+
+`bin/build-wheel` builds the web app (`npm ci`, `npm run build`) and packs it into the wheel. Set `PYTHON` to pick
+the interpreter it builds with.
+
+## Set up
+
+```bash
+panescope init
+panescope service install
+panescope doctor
+```
+
+`init` writes, and never overwrites without `--force` (which keeps a `.bak`):
+
+- `~/.config/panescope/panescope.toml`, the commented config, with `[auth] mode = "standalone"`, the address
+  `127.0.0.1:8765` and the origin `https://localhost:8765`;
+- `~/.config/panescope/secret` (mode `0600`), used in proxy mode only;
+- the instance CA and a server certificate in `~/.config/panescope/ca/`.
+
+Set `PANESCOPE_CONFIG` to keep the config file elsewhere; every command reads the same variable.
+
+`service install` checks the config like `serve` does, then writes and starts the user unit `panescope.service`.
+If it prints `sudo loginctl enable-linger $USER`, run that once: without it the service stops when you log out.
+`panescope service status` and `panescope service uninstall` do what they say.
+
+`doctor` checks the config, the TLS files, the certificates' expiry, the address and the optional dependencies,
+and prints the command that fixes each problem. It exits non-zero when Panescope cannot start.
+
+## Give a browser a certificate
+
+Each device gets its own certificate, so you can revoke one without touching the others.
+
+```bash
+panescope cert new laptop                # name: lowercase letters, digits and dashes
+panescope cert ca-cert > panescope-ca.crt
+```
+
+`cert new` writes `~/.config/panescope/ca/devices/laptop/laptop.p12` and prints its password once (it is not
+stored). The `.p12` holds the device's key and certificate only, so the device also trusts the CA once. Copy both
+files to the device over a channel you trust, then:
+
+- **Windows (Chrome, Edge):** double-click `panescope-ca.crt` → Install Certificate → Current User → "Place all
+  certificates in the following store" → Trusted Root Certification Authorities. Then double-click the `.p12` →
+  Current User → the password → "Automatically select the certificate store". Restart the browser.
+- **Android:** Settings → Security → Encryption & credentials → Install a certificate: the `.crt` as a "CA
+  certificate", the `.p12` as a "VPN & app user certificate".
+- **Linux (Chrome, Chromium):** Settings → Privacy and security → Security → Manage certificates: import the `.crt`
+  under Authorities (trust it for websites) and the `.p12` under Your certificates.
+- **Firefox (any system):** Settings → Privacy & Security → Certificates → View Certificates: the `.crt` under
+  Authorities ("Trust this CA to identify websites"), the `.p12` under Your Certificates.
+
+Open `https://localhost:8765` and pick the certificate when the browser asks. A browser without a usable
+certificate gets a page that says so and how to install one.
+
+`panescope cert list` shows every certificate issued. Certificates last 730 days by default (`--days`, at most 1100).
+
+**Guard `ca/ca.key`.** The CA signs the server certificate too, so a device that trusts the CA would accept a
+certificate for any site signed with a leaked key. Keep it on this machine only, mode `0600`.
+
+## Revoke a device
+
+```bash
+panescope cert revoke laptop             # every certificate of that device; or a serial from `cert list`
+```
+
+No restart is needed: the device's next request is refused, and its open terminals and event streams close within
+about two seconds. Remove the certificate from the device too ([troubleshooting](troubleshooting.md)).
+
+## Renewals
+
+When the server certificate, the revocation list or a device certificate ends within 30 days, the panel shows a
+banner over every view with the command that renews it, `doctor` lists it, and the service writes a warning to its
+journal at start. A renewal clears the banner without a restart; a new server certificate needs one
+(`systemctl --user restart panescope`).
+
+## Another address
+
+By default Panescope listens on `127.0.0.1:8765`. To open it from another machine:
+
+- **Over SSH, nothing to change:** `ssh -L 8765:127.0.0.1:8765 <host>`, then open `https://localhost:8765` on your
+  machine.
+- **On your LAN or a VPN (for example a Tailscale address):** in `panescope.toml` set `[server] bind` to the
+  address and `origin` to the URL the browser opens, issue a server certificate that names it, and restart:
+
+  ```bash
+  panescope cert server --name 192.0.2.10        # an IP address or a host name; repeat --name for more
+  systemctl --user restart panescope
+  panescope doctor                               # "Address" says whether bind, origin and certificate agree
+  ```
+
+  Standalone binds a non-loopback address only once TLS loads. A certificate from elsewhere (Let's Encrypt,
+  Tailscale) goes into `[tls] cert` and `key`; device certificates are still checked against the instance CA.
+
+## Google login (optional)
+
+Devices without a certificate can then sign in with a Google account on your allow-list.
+
+1. In Google Cloud Console, create an OAuth client of type "Web application" with the redirect URI
+   `<origin>/auth/callback` (`https://localhost:8765/auth/callback` by default).
+2. Put the client secret alone in a file with mode `0600`.
+3. In `panescope.toml`:
+
+   ```toml
+   [auth]
+   mode = "standalone"
+   google_client_id = "….apps.googleusercontent.com"
+   google_secret_file = "~/.config/panescope/google-secret"
+   google_emails = ["you@example.com"]
+   ```
+
+4. `systemctl --user restart panescope`, then `panescope doctor`.
+
+Sessions last 12 hours and live in memory, so a restart signs everyone out.
+
+## Configuration
+
+Everything machine-specific lives in `panescope.toml`; `init` writes a commented one. A bad or unknown key refuses
+to start and names the key. The sections:
+
+| Section | Keys |
+|---|---|
+| `[instance]` | `name`: the machine's name in the UI (default: the host name) |
+| `[auth]` | `mode` (`standalone` or `proxy`), the Google keys above |
+| `[server]` | `bind`, `port`, `origin`, `secret_file` (proxy mode) |
+| `[tls]` | `cert`, `key`, `client_ca` (defaults: the instance CA's files) |
+| `[tmux]` | `bin`, `socket` |
+| `[projects]` | `roots`: a list of paths or `{name = "…", path = "…"}`; default `["~/Projects"]` |
+| `[storage]` | `enabled`, `include`, `exclude` (mounts are detected), `weekly`, `hour`, `cap_bytes` |
+| `[netdata]` | `url` (default `http://127.0.0.1:19999`); `interfaces`: more network interfaces to chart (below) |
+| `[recorder]` | `enabled`, `cap_bytes` (the process history) |
+| `[vscode]` | `enabled` |
+| `[files]` | `text_max`, `upload_max` |
+| `[paths]` | `state_dir` (default `~/.local/state/panescope`) |
+| `[web]` | `spa`, `static_dir` |
+
+The full list with defaults is `SCHEMA` in `backend/panescope/config.py`. Many keys can also be set by an
+environment variable named there (`PANESCOPE_…`); the environment wins over the file.
+
+**Network charts.** The System view charts every network interface that Netdata labels `real` (the machine's
+own network cards, such as `eno1`, `enp3s0` or `wlan0`). Interfaces Netdata labels `virtual` (bridges, `veth`
+pairs, `docker0`, VPN and tunnel links such as `wg0` or `tailscale0`) are charted only when `[netdata]
+interfaces` names them, for example `interfaces = ["wg0", "docker0"]`. Netdata's own setting decides which
+interfaces it collects at all (by default it leaves out `lo`).
+
+State (the process history, storage scans, project settings, decisions) lives under `[paths] state_dir`.
+
+## Upgrade and remove
+
+```bash
+git pull && bin/build-wheel && pipx install --force ./dist/panescope-*.whl
+systemctl --user restart panescope
+```
+
+To remove: `panescope service uninstall && pipx uninstall panescope`. Your config, CA and state stay in
+`~/.config/panescope/` and `~/.local/state/panescope/` until you delete them.

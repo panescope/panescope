@@ -1,0 +1,194 @@
+// Typed client for the System routes (backend/panescope/routers/system.py and procs.py).
+// The types mirror the backend's responses; change both together.
+import { getJson } from "./client";
+import { fetchAlarms } from "./alarms";
+
+export type Catalog = {
+  ts: number;
+  gpus: {
+    index: number;
+    uuid: string;
+    name: string;
+    mem_total: number;
+    charts: { util: string; mem: string; temp: string; power: string };
+  }[];
+  disks: { id: string; label: string }[];
+  mounts: { id: string; mount: string; total: number; used: number; avail: number }[];
+  ifaces: { id: string; name: string }[];
+  containers: { name: string; state: string; charts: { cpu?: string; mem?: string; net?: string; io?: string } }[];
+  users: { name: string; charts: { cpu: string; mem: string; io: string } }[];
+  system: { cpu: string; load: string; ram: string; io: string; net: string; mem_available: string };
+};
+
+export type ChartData = {
+  id: string;
+  title: string;
+  units: string;
+  labels: string[];
+  data: [number, ...(number | null)[]][];
+  update_every: number;
+  after: number;
+  before: number;
+};
+
+export type DataResult = { charts: Record<string, ChartData>; errors: Record<string, string> };
+
+export type Alarm = {
+  id: number;
+  name: string;
+  chart: string;
+  status: "WARNING" | "CRITICAL";
+  value: string | null;
+  info: string;
+  since: number;
+};
+export type AlarmEvent = {
+  unique_id: number;
+  name: string;
+  chart: string;
+  when: number;
+  status: string;
+  old_status: string;
+  value: string | null;
+  info: string;
+};
+export type Alarms = { ts: number; active: Alarm[]; log: AlarmEvent[]; counts: { warning: number; critical: number } };
+
+export type LiveProc = {
+  pid: number;
+  user: string;
+  name: string;
+  cmdline: string;
+  cpu: number;
+  rss: number;
+  gpu_mem: number | null;
+  gpus: number[];
+  start_time: number;
+  container: string | null;
+  pane: { id: string; target: string } | null;
+  project: { name: string; guessed: boolean } | null;
+  cwd: string | null;
+};
+export type ProcSort = "cpu" | "rss" | "gpu";
+export type LiveProcs = { ts: number; interval: number; procs: LiveProc[] };
+
+export type HistProc = {
+  id: number;
+  pid: number;
+  user: string;
+  name: string;
+  cmdline: string;
+  cmd_key: string;
+  start_time: number;
+  first_seen: number;
+  last_seen: number;
+  alive: boolean;
+  cwd: string | null;
+  container: string | null;
+  pane_target: string | null;
+  project: string | null;
+  project_guessed: boolean;
+  gpus: number[];
+  cpu_avg: number;
+  cpu_max: number;
+  rss_max: number;
+  gpu_mem_max: number | null;
+  io_read: number | null;
+  io_write: number | null;
+  samples: number;
+};
+export type Series = {
+  resolution: 30 | 300;
+  ts: number[];
+  cpu: number[];
+  rss: number[];
+  gpu_mem: (number | null)[];
+  io_read: (number | null)[];
+  io_write: (number | null)[];
+  cpu_max?: number[];
+  rss_max?: number[];
+};
+export type HistSort = "cpu" | "rss" | "gpu" | "last";
+export type HistQuery = {
+  q?: string;
+  user?: string;
+  project?: string;
+  gpu?: "0" | "1" | "any" | string;
+  container?: string;
+  after?: number;
+  before?: number;
+  sort?: HistSort;
+  limit?: number;
+  offset?: number;
+};
+export type Facets = { users: string[]; projects: string[]; containers: string[] };
+export type RecorderStatus = {
+  enabled: boolean;
+  db_path: string;
+  db_bytes: number;
+  cap_bytes: number;
+  oldest_raw: number | null;
+  oldest_agg: number | null;
+  last_sample: number | null;
+  last_duration_ms: number | null;
+  rows_raw: number;
+  rows_agg: number;
+  procs: number;
+};
+
+export const MAX_CHARTS_PER_REQUEST = 40;
+export const MAX_POINTS = 600;
+
+/** Build "?a=1&b=2" from defined, non-empty values only. */
+export function qs(params: Record<string, string | number | undefined | null>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export type DataParams = { after: number; before: number; points: number; group?: "average" | "max" };
+
+export const systemApi = {
+  catalog: () => getJson<Catalog>("/api/system/catalog"),
+  data: (charts: string[], p: DataParams) =>
+    getJson<DataResult>(
+      "/api/system/data" +
+        qs({
+          charts: charts.slice(0, MAX_CHARTS_PER_REQUEST).join(","),
+          after: Math.round(p.after),
+          before: Math.round(p.before),
+          points: Math.max(1, Math.min(MAX_POINTS, Math.round(p.points))),
+          group: p.group,
+        }),
+    ),
+  alarms: fetchAlarms,
+  processes: (p: { sort?: ProcSort; limit?: number; user?: string }) =>
+    getJson<LiveProcs>("/api/system/processes" + qs({ sort: p.sort, limit: p.limit, user: p.user })),
+  search: (p: HistQuery) => getJson<{ total: number; procs: HistProc[] }>("/api/system/history/search" + qs(p)),
+  proc: (id: number, p: { after?: number; before?: number }) =>
+    getJson<{ proc: HistProc; series: Series }>(`/api/system/history/proc/${Math.trunc(id)}` + qs(p)),
+  runs: (p: { cmd_key: string; after?: number; before?: number; limit?: number }) =>
+    getJson<{ runs: HistProc[] }>("/api/system/history/runs" + qs(p)),
+  facets: (p: { after?: number; before?: number }) => getJson<Facets>("/api/system/history/facets" + qs(p)),
+  recorder: () => getJson<RecorderStatus>("/api/system/recorder"),
+};
+
+/** Split chart ids into request-sized batches (D32: ≤ 40 per request). */
+export function chunkIds(ids: string[], size = MAX_CHARTS_PER_REQUEST): string[][] {
+  const uniq = [...new Set(ids)];
+  const out: string[][] = [];
+  for (let i = 0; i < uniq.length; i += size) out.push(uniq.slice(i, i + size));
+  return out;
+}
+
+/** Fetch any number of charts in ≤ 40-id batches and merge the results. */
+export async function fetchCharts(ids: string[], p: DataParams): Promise<DataResult> {
+  const parts = await Promise.all(chunkIds(ids).map((b) => systemApi.data(b, p)));
+  const out: DataResult = { charts: {}, errors: {} };
+  for (const r of parts) {
+    Object.assign(out.charts, r.charts);
+    Object.assign(out.errors, r.errors);
+  }
+  return out;
+}

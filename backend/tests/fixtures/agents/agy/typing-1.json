@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "idle",
+ "seconds_since_output": 1.0,
+ "note": "task typed in input box, not submitted",
+ "version": "1.5.3",
+ "size": "201x30"
+}

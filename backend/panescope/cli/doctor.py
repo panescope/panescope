@@ -1,0 +1,419 @@
+"""``panescope doctor [--json]`` (P32, P37): can the panel start, and which optional parts work.
+
+Checks, in order: the config file (every key valid), the auth mode (P37), then by mode:
+
+* ``proxy``: the secret (present, long enough; a ``secret_file`` must be ``0600``/``0400`` and
+  ours) and the bind address (loopback, as ``serve`` checks it);
+* ``standalone``: the TLS files load as ``serve`` loads them (``tlsctx``), the ``[tls] key`` is
+  ours and ``0600``/``0400``, the server certificate's expiry (warn 30 days before, P41), the
+  CRL's age, the device certificates in the instance CA's index (each one ending within 30 days,
+  P58), the origin (``https://``), Google login when configured (P43: client id, secret
+  file, allow-list, https origin), the bind (``serve.standalone_host``), and the address (P58):
+  ``[server] bind``, the origin's host and the server certificate's names agree, else the three
+  edits that fix it;
+
+then the P21 probes worded as the UI's missing-dependency cards (P24, catalog
+``panescope.deps``), then the user unit and linger (``panescope.cli.service``).
+
+Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
+certificate or CRL, an address mismatch), else 0, warnings included.
+
+``--json`` prints one object::
+
+    {"version": str, "config": str, "ok": bool,          # ok = the panel can start
+     "checks": [{"id": str, "title": str,
+                 "status": "ok" | "warn" | "fail" | "info",
+                 "detail": str,
+                 "enables": str,                           # optional dependencies only
+                 "steps": [{"text": str, "cmd"?: str, "href"?: str}]}]}   # when not ok
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import ipaddress
+import json
+import os
+import stat
+import sys
+
+from .. import __version__, config, expiry
+from ..deps import DEPS
+from .serve import BindRefused, loopback_host, standalone_host
+
+STATUSES = ("ok", "warn", "fail", "info")
+MODE_TEXT = {
+    "proxy": ("proxy: a reverse proxy in front authenticates the browser and adds the X-Panescope-Secret "
+              "header; loopback only"),
+    "standalone": "standalone: panescope serves TLS and checks each browser's client certificate itself",
+}
+EXPIRY_WARN_DAYS = expiry.WARN_DAYS  # P41: doctor warns 30 days before the server certificate expires
+PROBE_TIMEOUT = 10.0
+
+
+def _check(id: str, title: str, status: str, detail: str, **extra) -> dict:
+    assert status in STATUSES
+    return {"id": id, "title": title, "status": status, "detail": detail, **extra}
+
+
+def _core_checks() -> list[dict]:
+    """config, auth mode, then the mode's checks: a ``fail`` means ``serve`` would refuse to start
+    (or, for an expired server certificate or CRL, that no browser could get in)."""
+    path, explicit = config.config_path()
+    out: list[dict] = []
+    config.reload()
+    try:
+        config.validate_all()
+    except config.ConfigError as e:
+        out.append(_check("config", "Config", "fail", str(e)))
+        return out
+    where = str(path) if path.exists() else f"{path} (not found: built-in defaults; run `panescope init`)"
+    out.append(_check("config", "Config", "ok" if path.exists() else "warn", f"{where}: valid"))
+
+    mode = config.auth_mode()
+    google = config.google_enabled()
+    detail = MODE_TEXT[mode] + ("; Google login on" if google else "")
+    out.append(_check("auth", "Auth mode", "info", detail))
+    return out + (_proxy_checks() if mode == "proxy" else _standalone_checks(google))
+
+
+def _proxy_checks() -> list[dict]:
+    """D8: the secret and the loopback bind (output unchanged since 0.1)."""
+    out: list[dict] = []
+    env_secret = bool(os.environ.get("PANESCOPE_SECRET", "").strip())
+    sf = config.value("server.secret_file")
+    mode = ""
+    if sf and not env_secret:
+        try:
+            st = os.lstat(sf)
+            mode = f"mode {stat.S_IMODE(st.st_mode):04o}"
+        except OSError as e:
+            mode = e.strerror or "unreadable"
+    try:
+        settings = config.load_settings()
+    except config.ConfigError as e:
+        out.append(_check("secret", "Secret", "fail", str(e)))
+    else:
+        src = "PANESCOPE_SECRET (environment)" if env_secret else f"{sf} ({mode})"
+        out.append(_check("secret", "Secret", "ok", f"{src}, {len(settings.secret)} characters"))
+    try:
+        host = loopback_host(config.value("server.bind"))
+        out.append(_check("bind", "Bind", "ok", f"{host}:{config.value('server.port')} (loopback)"))
+    except BindRefused as e:
+        out.append(_check("bind", "Bind", "fail", str(e)))
+    return out
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _days(delta: dt.timedelta) -> int:
+    return int(delta.total_seconds() // 86400)
+
+
+def _tls_load() -> dict:
+    from .. import tlsctx
+    f = config.tls_files()
+    try:
+        tlsctx.context_from_config()
+    except tlsctx.TLSConfigError as e:
+        return _check("tls", "TLS files", "fail", str(e), steps=[
+            {"text": "Issue the server certificate from the instance CA", "cmd": "panescope cert server"}])
+    return _check("tls", "TLS files", "ok",
+                  f"cert {f.cert}, key {f.key}, client CA {f.client_ca}, CRL {f.crl}: load")
+
+
+def _tls_key() -> dict:
+    key = config.tls_files().key
+    try:
+        st = os.lstat(key)
+    except OSError as e:
+        return _check("tls_key", "TLS key", "fail", f"{key}: {e.strerror}")
+    m = stat.S_IMODE(st.st_mode)
+    bad = []
+    if not stat.S_ISREG(st.st_mode):
+        bad.append("not a regular file")
+    if st.st_uid != os.getuid():
+        bad.append("not owned by this user")
+    if m & 0o077:
+        bad.append(f"mode {m:04o} (want 0600 or 0400)")
+    if bad:
+        return _check("tls_key", "TLS key", "warn", f"{key}: " + ", ".join(bad),
+                      steps=[{"text": "Make it private", "cmd": f"chmod 600 {key}"}])
+    return _check("tls_key", "TLS key", "ok", f"{key}: yours, mode {m:04o}")
+
+
+def _server_cert() -> dict:
+    from cryptography import x509
+    path = config.tls_files().cert
+    try:
+        c = x509.load_pem_x509_certificate(path.read_bytes())
+    except (OSError, ValueError) as e:
+        return _check("server_cert", "Server certificate", "fail",
+                      f"{path}: {getattr(e, 'strerror', None) or e}")
+    end = c.not_valid_after_utc
+    left = _days(end - _now())
+    when = f"expires {end:%Y-%m-%d} UTC"
+    renew = [{"text": "Issue a new one (or renew yours and restart)", "cmd": "panescope cert server"}]
+    if end <= _now():
+        return _check("server_cert", "Server certificate", "fail", f"{path}: expired {end:%Y-%m-%d} UTC",
+                      steps=renew)
+    if left < EXPIRY_WARN_DAYS:
+        return _check("server_cert", "Server certificate", "warn", f"{path}: {when}, in {left} days",
+                      steps=renew)
+    return _check("server_cert", "Server certificate", "ok", f"{path}: {when} ({left} days)")
+
+
+def _crl_age() -> dict:
+    from cryptography import x509
+    path = config.tls_files().crl
+    try:
+        crl = x509.load_pem_x509_crl(path.read_bytes())
+    except (OSError, ValueError) as e:
+        return _check("crl", "CRL", "fail", f"{path}: {getattr(e, 'strerror', None) or e}",
+                      steps=[{"text": "Write it again", "cmd": "panescope cert crl"}])
+    now = _now()
+    age = _days(now - crl.last_update_utc)
+    nxt = crl.next_update_utc
+    detail = f"{path}: {len(list(crl))} revoked, written {age} days ago"
+    if nxt is None:
+        return _check("crl", "CRL", "ok", detail)
+    detail += f", next update {nxt:%Y-%m-%d}"
+    if nxt <= now:
+        return _check("crl", "CRL", "fail", detail + " (expired: every certificate is refused)",
+                      steps=[{"text": "Write it again", "cmd": "panescope cert crl"}])
+    if _days(nxt - now) < EXPIRY_WARN_DAYS:
+        return _check("crl", "CRL", "warn", detail,
+                      steps=[{"text": "Write it again", "cmd": "panescope cert crl"}])
+    return _check("crl", "CRL", "ok", detail)
+
+
+def _devices() -> dict:
+    """P58: the device certificates of the instance CA's index; each one ending within 30 days is
+    a step (its renewal), the same list as the panel's banner."""
+    from . import cert
+    now = _now()
+    rows, err = expiry.device_rows()
+    warn = expiry.devices(now)
+    title = "Device certificates"
+    if err:
+        return _check("devices", title, "warn", warn[0]["text"],
+                      steps=[{"text": w["text"], "cmd": w["cmd"]} for w in warn])
+    if not rows:
+        return _check("devices", title, "info", "none issued yet (panescope cert new <device>)")
+    nxt = min(rows, key=lambda r: r["end"])
+    detail = (f"{len(rows)} unrevoked in {cert.ca_dir() / 'index.json'}; first to end: "
+              f"{nxt['name']}, {expiry.when(nxt['end'], now)}")
+    if warn:
+        ids = {w["id"] for w in warn}
+        names = ", ".join(r["name"] for r in rows if f"device:{r['serial']}" in ids)
+        return _check("devices", title, "warn", f"{len(warn)} ending within {EXPIRY_WARN_DAYS} days ({names}); "
+                      + detail, steps=[{"text": w["text"], "cmd": w["cmd"]} for w in warn])
+    return _check("devices", title, "ok", detail)
+
+
+def _origin() -> dict:
+    origin = config.value("server.origin") or ""
+    if origin.startswith("https://"):
+        return _check("origin", "Origin", "ok", origin)
+    if not origin:
+        return _check("origin", "Origin", "fail", "not set: set [server] origin to the https URL you open")
+    return _check("origin", "Origin", "warn",
+                  f"{origin}: standalone serves https, so the browser's Origin is "
+                  "https://…; set [server] origin to the https URL you open")
+
+
+def _google() -> dict:
+    if not config.value("auth.google_client_id"):
+        return _check("google", "Google login", "info", "off: device certificates only "
+                      "([auth] google_client_id turns it on)")
+    bad: list[str] = []
+    sf = config.value("auth.google_secret_file")
+    try:
+        config.google_secret()  # 0600/0400, ours, not empty
+    except config.ConfigError as e:
+        bad.append(str(e))
+    emails = config.value("auth.google_emails") or []
+    if not emails:
+        bad.append("auth.google_emails is empty (nobody could sign in)")
+    origin = config.value("server.origin") or ""
+    if not origin.startswith("https://"):
+        bad.append(f"[server] origin {origin or '(not set)'} is not https://")
+    if bad:
+        return _check("google", "Google login", "fail", "; ".join(bad))
+    return _check("google", "Google login", "ok",
+                  f"client id set, secret {sf} (0600), {len(emails)} allowed email(s), "
+                  f"redirect {origin.rstrip('/')}/auth/callback")
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.rstrip(".").lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _address(bind_host: str) -> dict | None:
+    """P58: ``[server] bind``, the origin's host and the server certificate's names. ``None`` when
+    the origin is not an ``https://`` URL (``_origin`` reports that) or the certificate cannot be
+    read (``server_cert`` reports that).
+
+    fail: a non-loopback bind with a loopback origin (a browser elsewhere sends another Origin
+    and every change is refused); an origin host the certificate does not name (the browser
+    refuses the certificate). warn: a loopback bind with a non-loopback origin (only this machine
+    reaches it), and a bind on one IP with an origin on another IP."""
+    from urllib.parse import urlsplit
+    origin = config.value("server.origin") or ""
+    if not origin.startswith("https://"):
+        return None
+    try:
+        host = urlsplit(origin).hostname or ""
+    except ValueError:
+        host = ""
+    if not host:
+        return _check("address", "Address", "fail", f"[server] origin {origin}: no host")
+    path = config.tls_files().cert
+    try:
+        names = expiry.cert_names(path)
+    except (OSError, ValueError):
+        return None
+    bind_ip = ipaddress.ip_address(bind_host)
+    wildcard = bind_ip.is_unspecified
+    fails: list[str] = []
+    warns: list[str] = []
+    if not bind_ip.is_loopback and _is_loopback_host(host):
+        fails.append(f"bind {bind_host} is reachable from the network, but the origin names this machine only "
+                     f"({host}): a browser on another machine sends another Origin and every change it "
+                     "makes is refused")
+    if not expiry.host_named(host, names):
+        shown = ", ".join(str(g.value) for g in names) or "no names"
+        fails.append(f"the server certificate {path} does not name {host} (it names {shown}): "
+                     "the browser refuses it")
+    if bind_ip.is_loopback and not _is_loopback_host(host):
+        warns.append(f"bind {bind_host} is loopback, so only this machine reaches it, but the origin names {host}")
+    try:
+        origin_ip = ipaddress.ip_address(host)
+    except ValueError:
+        origin_ip = None
+    if origin_ip is not None and not wildcard and not bind_ip.is_loopback and origin_ip != bind_ip:
+        warns.append(f"bind {bind_host} and the origin's address {host} differ")
+    port = config.value("server.port")
+    if not fails and not warns:
+        return _check("address", "Address", "ok",
+                      f"bind {bind_host}, origin host {host}, named by the server certificate")
+    # The three edits for another address: bind, origin, certificate.
+    if not _is_loopback_host(host) or bind_ip.is_loopback:
+        target = host  # the address the origin names (on a loopback bind: the name the cert lacks)
+    elif not wildcard:
+        target = bind_host
+    else:
+        target = "<host-or-ip>"
+    try:
+        target_ip = ipaddress.ip_address(target)
+    except ValueError:
+        target_ip = None
+    if wildcard or (bind_ip.is_loopback and _is_loopback_host(target)):
+        new_bind = bind_host
+    else:
+        new_bind = str(target_ip) if target_ip is not None else "0.0.0.0"
+    cfg, _ = config.config_path()
+    steps = [
+        {"text": f"In {cfg}, [server]: bind on that address (or 0.0.0.0 for every address)",
+         "cmd": f'bind = "{new_bind}"'},
+        {"text": f"In {cfg}, [server]: the origin is the URL the browser opens",
+         "cmd": f'origin = "https://{_url_host(target)}:{port}"'},
+        {"text": "Reissue the server certificate with that name (or put one from elsewhere in [tls] cert / key), "
+                 "then restart",
+         "cmd": f"panescope cert server --name {target} && {expiry.RESTART}"},
+    ]
+    return _check("address", "Address", "fail" if fails else "warn", "; ".join(fails + warns), steps=steps)
+
+
+def _standalone_checks(google: bool) -> list[dict]:
+    """P38 (a): what ``serve.prepare`` needs in standalone, plus expiry, file modes and the address."""
+    out = [_tls_load(), _tls_key(), _server_cert(), _crl_age(), _devices(), _origin(), _google()]
+    try:
+        host = standalone_host(config.value("server.bind"))
+    except BindRefused as e:
+        out.append(_check("bind", "Bind", "fail", str(e)))
+    else:
+        where = ("loopback" if ipaddress.ip_address(host).is_loopback
+                 else "reachable from the network; TLS and a login on every request")
+        out.append(_check("bind", "Bind", "ok", f"{host}:{config.value('server.port')} ({where})"))
+        addr = _address(host)
+        if addr is not None:
+            out.append(addr)
+    return out
+
+
+def _dep_check(name: str, res: dict) -> dict:
+    dep = DEPS[name]
+    detail = res.get("detail") or ""
+    if res.get("ok"):
+        bits = [str(res[k]) for k in ("version", "bin", "url", "commit") if res.get(k)]
+        if res.get("names"):
+            bits.append(", ".join(res["names"]))
+        return _check(name, dep["title"], "ok", " · ".join(bits) or "available", enables=dep["enables"])
+    status = "info" if res.get("enabled") is False else "warn"
+    return _check(name, dep["title"], status, detail or "not available", enables=dep["enables"],
+                  steps=dep["steps"])
+
+
+async def _probe_all() -> dict[str, dict]:
+    from ..instance import PROBES  # imports tmux.cli, which reads the (validated) config
+
+    async def one(name: str, probe) -> tuple[str, dict]:
+        try:
+            return name, await asyncio.wait_for(probe(), PROBE_TIMEOUT)
+        except Exception as e:  # a probe never breaks doctor
+            return name, {"ok": False, "detail": f"check failed ({type(e).__name__})"}
+    return dict(await asyncio.gather(*(one(n, p) for n, p in PROBES.items())))
+
+
+def _service_checks() -> list[dict]:
+    from .service import doctor_checks  # same code as `panescope service status`
+    return doctor_checks()
+
+
+def collect() -> dict:
+    checks = _core_checks()
+    if all(c["id"] != "config" or c["status"] != "fail" for c in checks):
+        features = asyncio.run(_probe_all())
+        checks += [_dep_check(n, features[n]) for n in DEPS if n in features]
+    checks += _service_checks()
+    path, _ = config.config_path()
+    return {"version": __version__, "config": str(path),
+            "ok": not any(c["status"] == "fail" for c in checks), "checks": checks}
+
+
+_MARK = {"ok": "ok  ", "warn": "WARN", "fail": "FAIL", "info": "info"}
+
+
+def render(report: dict) -> str:
+    lines = [f"panescope {report['version']} · config {report['config']}", ""]
+    for c in report["checks"]:
+        lines.append(f"[{_MARK[c['status']]}] {c['title']}: {c['detail']}")
+        if c["status"] in ("warn", "fail", "info") and c.get("enables"):
+            lines.append(f"       enables {c['enables']}")
+        for s in c.get("steps", []) if c["status"] != "ok" else []:
+            lines.append(f"       - {s['text']}")
+            if s.get("cmd"):
+                lines += [f"           {ln}" for ln in s["cmd"].splitlines()]
+            if s.get("href"):
+                lines.append(f"           {s['href']}")
+    lines.append("")
+    lines.append("The panel can start." if report["ok"] else "The panel cannot start: fix the FAIL lines above.")
+    return "\n".join(lines)
+
+
+def run(as_json: bool = False) -> int:
+    report = collect()
+    print(json.dumps(report, indent=2, ensure_ascii=False) if as_json else render(report))
+    return 0 if report["ok"] else 1

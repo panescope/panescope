@@ -1,0 +1,53 @@
+# Panescope packaging (P29). The version has one source: backend/panescope/__init__.py.
+# backend/requirements.txt stays the lock for development and CI; the ranges below start at its pins.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "panescope"
+# readme: backend/hatch_build.py picks README.md at the root, else public/README.md.
+# authors: the same hook, from [tool.panescope] below, once both values are filled in.
+dynamic = ["version", "readme", "authors"]
+description = "A self-hosted web cockpit for one Linux workstation: tmux panes, terminals, metrics, storage, projects."
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.162.2",
+    "starlette>=1.10.0",
+    "pydantic>=2.14.3",
+    "uvicorn[standard]>=0.54.0,<0.55",  # P39: panescope.tls subclasses its protocols
+    "psutil>=7.2.2",
+    "nvidia-ml-py>=13.615.71",
+    "httpx>=0.28.1",
+    "sniffio>=1.3.1",
+    "cryptography>=50.0.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/panescope/panescope"
+Source = "https://github.com/panescope/panescope"
+Issues = "https://github.com/panescope/panescope/issues"
+
+[project.scripts]
+panescope = "panescope.cli:main"
+
+[tool.panescope]
+author = "Abbas Aliyev"
+contact = "alievabbas1@gmail.com"
+
+[tool.hatch.version]
+path = "backend/panescope/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/panescope"]
+# P30: web/dist is gitignored (bin/build-wheel copies frontend/dist there), so it is listed
+# as an artifact; the hook refuses a wheel without web/dist/index.html.
+artifacts = ["backend/panescope/web/dist/**"]
+exclude = ["__pycache__", "*.pyc"]
+
+[tool.hatch.metadata.hooks.custom]
+path = "backend/hatch_build.py"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "backend/hatch_build.py"

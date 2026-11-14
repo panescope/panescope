@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "working",
+ "seconds_since_output": 0.2,
+ "note": "spinner with '\u2193 1.4k tokens' just before streaming",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

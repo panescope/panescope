@@ -1,0 +1,30 @@
+agy                                               
+alice@demo:~/scratch/agy-trial$ agy                                                                 
+
+      ▄▀▀▄        Antigravity CLI 1.4.12          
+     ▀▀▀▀▀▀       alice@example.org (Standard)                                                 
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (High)         
+   ▄▀▀    ▀▀▄     /home/alice/scratch/agy-trial                                                     
+  ▄▀▀      ▀▀▄                                    
+
+────────────────────────────────────────────────────────────                                                                                                                                             
+> Convert 9 feet to metres step by step, then count the lines in NOTES.md and describe how you counted them in 3 sentences.                                                                              
+
+▸ Thought for 4s, 173 tokens                                                                                                                                                                             
+  Let me work out what the folder needs first.    
+
+● Read(~/.gemini/skills/house-style/SKILL.md) (ctrl+o to expand)                                                                                                                                         
+
+▸ Thought for 2s, 188 tokens                                                                                                                                                                             
+  The only skill describes commit message style and a changelog template, which does not fit a unit conversion. A plain directory listing should be enough to find NOTES.md before counting its...       
+
+● Bash(ls -1)                                                                                                                                                                                            
+● Read(/home/alice/scratch/agy-trial/NOTES.md)                                                      
+● Bash(wc -l NOTES.md) (ctrl+o to expand)                                                                                                                                                                
+⢿  Running command...                                                                                                                                                                                    
+└ Tip: In request-review mode, file edits are shown for approval before being applied.                                                                                                                   
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>                                                                                                                                                                                                        
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+demo statusline · Gemini 3.8 Flash · ~/agy                                                                                                                                                               
+

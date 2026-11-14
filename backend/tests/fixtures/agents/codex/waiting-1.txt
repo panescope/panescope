@@ -1,0 +1,30 @@
+› Run this exact shell command (it needs network): curl -sI https://example.com | head -1                                                                                                                
+  └ (no output)                                                                                                                                                                                          
+                                                                                                                                                                                                         
+• The command produced no output.                                                                                                                                                                        
+                                                                                                                                                                                                         
+  Worked for 4s • 9:44 AM                                                                                                                                                                                
+                                                                                                                                                                                                         
+• Permission selection requested: Read Only                                                                                                                                                              
+                                                                                                                                                                                                         
+                                                                                                                                                                                                         
+› Create a file todo2.txt containing the word milk. Do not do anything else.                                                                                                                             
+                                                                                                                                                                                                         
+                                                                                                                                                                                                         
+• Running printf milk > todo2.txt                                                                                                                                                                        
+                                                                                                                                                                                                         
+                                                                                                                                                                                                         
+  Would you like to run the following command?                                                                                                                                                           
+                                                                                                                                                                                                         
+  Environment: local                                                                                                                                                                                     
+                                                                                                                                                                                                         
+  Reason: May I create todo2.txt containing milk? The current sandbox is read-only.                                                                                                                      
+                                                                                                                                                                                                         
+  $ printf milk > todo2.txt                                                                                                                                                                              
+                                                                                                                                                                                                         
+                                                                                                                                                                                                         
+› 1. Yes, proceed (y)                                                                                                                                                                                    
+  2. Yes, and don't ask again for commands that start with `printf milk > todo2.txt` (p)                                                                                                                 
+  3. No, and tell Codex what to do differently (esc)                                                
+                                                                                                                                                                                                         
+  Press enter to confirm or esc to cancel                                                                                                                                                                

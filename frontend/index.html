@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
+    <link id="favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Crect x='5' y='6' width='10' height='9' rx='2' fill='%2338bdf8'/%3E%3Crect x='17' y='6' width='10' height='9' rx='2' fill='%2334d399'/%3E%3Crect x='5' y='17' width='22' height='9' rx='2' fill='%2394a3b8'/%3E%3C/svg%3E" />
+    <title>Panescope</title>
+    <script>
+      // Apply the persisted theme before first paint (no flash). Mirrors src/state/layout.ts;
+      // panel.layout.v1 is the key of versions before 0.1 (lib/storageCarryOver.ts moves it).
+      (function () {
+        var t = "system";
+        try { var l = JSON.parse(localStorage.getItem("panescope.layout.v1") || localStorage.getItem("panel.layout.v1") || "{}"); if (l && (l.theme === "light" || l.theme === "dark")) t = l.theme; } catch (e) {}
+        var dark = t === "dark" || (t === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+        if (dark) document.documentElement.classList.add("dark");
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

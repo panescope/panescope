@@ -1,0 +1,30 @@
+                                                  
+                                                  
+✻ Worked for 9s · done 9:21 AM                                                                      
+                                                                                                    
+❯ Create a file todo.txt containing the word milk. Do not do anything else.                                                                                                                              
+                                                                                                                                                                                                         
+● Write(/home/alice/scratch/cc-trial/todo.txt)                                                                                                                                                           
+  ⎿  User rejected write to /home/alice/scratch/cc-trial/todo.txt                                                                                                                                        
+      1 milk                                                                                                                                                                                             
+                                                                                                                                                                                                         
+✻ Cogitated for 2s · done 9:23 AM                                                                                                                                                                        
+                                                  
+❯ Run the shell command: mkdir -p out                                                                                                                                                                    
+
+● Bash(mkdir -p out)                                                                                
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command                                     
+ Tip: auto mode handles these prompts for you — choose "switch to auto mode" below                                                                                                                       
+ Create the directory out                         
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ mkdir -p out                                                                                                                                                                                            
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?                                                                                                                                                                                 
+ ❯ 1. Yes                                                                                                                                                                                                
+   2. Yes, and always allow access to /home/alice/scratch/cc-trial from this project                                                                                                                     
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you                                                                                                                             
+   4. No                                                                                                                                                                                                 
+                                                                                                    
+ Esc to cancel · Tab to amend                                                                       

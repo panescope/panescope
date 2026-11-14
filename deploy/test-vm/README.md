@@ -1,0 +1,122 @@
+# Fresh-machine check in a KVM test VM (P36, P45)
+
+Proves the install, proxy mode and standalone mode on a machine that has never seen this source tree: a
+real Debian 13 virtual machine that starts from a snapshot. Every run boots a fresh copy-on-write
+overlay of a prepared base disk, so a run never sees the last one. Everything is the user's own:
+`qemu:///session` (never `qemu:///system`, which is shared with other users), user-mode
+networking, no sudo.
+
+```bash
+bin/build-wheel                              # dist/panescope-<version>-py3-none-any.whl
+deploy/test-vm/run.sh <out-dir> [--keep]     # about 3 min; prepares the base on first use; screenshots go to <out-dir>
+deploy/test-vm/run.sh list                   # the VMs of this cache: name, ssh and relay port, state
+deploy/test-vm/run.sh stop [NAME]            # stop that kept VM and drop its run directory; no name: every kept VM of this cache
+deploy/test-vm/ssh.sh [NAME] demo|debian 'command'  # a shell in a kept VM (NAME when more than one is up; debian has sudo, demo has not)
+deploy/test-vm/prepare.sh --force            # rebuild the base disk
+```
+
+**What the host needs** (`run.sh` checks the commands, Chrome, Playwright, tmux and the wheel first, and names what is missing):
+
+- Linux with KVM, and your user in the `kvm` group (see "kvm group" below).
+- qemu and libvirt with the session daemon: on Debian or Ubuntu `sudo apt install qemu-system-x86 qemu-utils
+  libvirt-daemon libvirt-clients`; plus `xorriso`, `curl`, `unzip`, `openssh-client`, `util-linux` (`flock`) and
+  `iproute2` (`ss`).
+- Python 3 with Playwright: `pip install playwright` (no `playwright install`: the checks drive the browser below).
+- Google Chrome at `/usr/bin/google-chrome`: the stable `.deb` from <https://www.google.com/chrome/>.
+- tmux 3.8, relocatable, at `~/.local/opt/tmux-3.8` with its own `lib/` (`libtinfow.so.6`,
+  `libevent_core-2.1.so.7`) and `share/terminfo`, because Debian 13's tmux is older and the guest gets a copy.
+  conda-forge's package is built that way: `conda create -p ~/.local/opt/tmux-3.8 -c conda-forge tmux=3.8`
+  (or the same with `micromamba` or `mamba`).
+- A built wheel: `bin/build-wheel` leaves exactly one `dist/panescope-*.whl`.
+
+**The base** (`prepare.sh`, cache `~/.cache/panescope-test-vm/`, override with `PANESCOPE_TEST_VM_CACHE`):
+the Debian 13 generic cloud image pinned in `lib.sh` (dated release, SHA-512 from Debian's
+`SHA512SUMS`), downloaded once and verified before use; copied to `base.qcow2`, grown to 8 GB and
+booted once with a cloud-init seed (`xorriso`): `python3`, `pipx`, `curl`, `dbus-user-session`, the
+login user `demo` with linger and no sudo, the cloud user `debian` with sudo for the harness, a
+throwaway client key and host key generated in the cache (never the user's keys), then
+cloud-init disabled and the guest powered off. `base.qcow2` is then read-only. `base.stamp`
+holds the image checksum and the hash of `prepare.sh`; a change to either rebuilds the base. An
+interrupted preparation destroys its own guest (`panescope-vmprep-<hash of the cache path>`, no
+forwarded port). The preparation holds `prep.lock` in the cache; a run that finds it held waits
+for it with a message, and the new base replaces the old one by a rename.
+
+What `run.sh` does, each line counted as PASS or FAIL in the final summary:
+
+1. Boots a new overlay of the base as a transient domain (2 vCPU, 2 GB, KVM), the guest's ssh and the harness relay forwarded to
+   two ports of the run's own on the host's `127.0.0.1` only (never `0.0.0.0`, never 8765; see
+   "Side by side"). Checks systemd as
+   PID 1 and `running`, demo's linger and user manager, and that the overlay is fresh (no
+   panescope config, state, pipx, unit, `Projects` or tmux in `~demo`; an ssh failure fails it).
+2. Copies in over ssh (`tar`) the wheel, the tmux 3.8 build from `~/.local/opt/tmux-3.8` (to
+   `~demo/.local/opt/tmux-3.8`, linked from `~demo/.local/bin/tmux`), a seed `~/Projects`, and
+   `socks5.py` (run as root in a transient system unit).
+3. As `demo`: `pipx install ./panescope-*.whl && panescope init && panescope service install`.
+   `init` writes `[auth] mode = "standalone"` (P37), so the unit first runs standalone.
+4. Standalone (P45 a): `doctor` exits 0; with `bind = "0.0.0.0"` planted beside init's `localhost` origin it
+   exits 1 and names the address mismatch with the three edits (P58), and the toml is put back;
+   `panescope cert new laptop` gives a `.p12` and its password, `panescope cert new soon --days 20` a device
+   certificate ending within 30 days; `curl` inside the guest verifies the server certificate against the CA and gets
+   200 with the device certificate, 403 without one, nothing over plain HTTP; a browser navigation without
+   one gets the refusal page naming the CA (P49), whose name has the host, the day and 4 hex digits (P50).
+   The P55 headers on a 200 and on a 403, no HSTS; a marker pasted through `/api/panes/<n>/keys`
+   reaches the pane, and the guest's journal holds its audit line (`text_len`) but not the text (P56).
+   The decision page from the package: `panescope decide post` writes a question, the device
+   certificate answers it through `POST /api/decisions/<id>/answer`, and `panescope decide show` reads the answer
+   by `cert:laptop` back with exit 0; `decide list --open` lists it before the answer and not after.
+5. `check_standalone.py`: headless Chrome holding the `.p12` (Playwright `client_certificates`)
+   loads every view at desktop and phone width and `/api/whoami` says `cert:laptop`; the expiry banner
+   names `soon` and its renewal command (P58); without a
+   certificate it gets the refusal page (403, no script); with `/sessions` open, `panescope cert revoke laptop`
+   (over `ssh.sh`) gets the next fetch refused and every open websocket closed within 2 s, and a
+   new context with the same `.p12` is refused.
+6. Switch to proxy: `mode = "proxy"` and `origin = "http://127.0.0.1:8765"` in the toml, restart.
+7. `curl /api/health` inside the guest: 200 with `X-Panescope-Secret`, 401 without (P35).
+8. `check.py`: the view pass (`deploy/degraded-test/check.py`) over every view, desktop and phone.
+9. `panescope doctor`; then the restart check (P54): demo's tmux server is ended with `kill-server` on demo's
+   own socket, `POST /api/sessions` makes the panel start a new one, its `/proc/<pid>/cgroup` must lie outside
+   the unit's cgroup (the backend's own `systemd-run --user --scope`), and after `systemctl --user restart
+   panescope` the session must still exist. Then a VM reboot (a new boot id; the unit comes back through
+   linger), and `panescope service uninstall` leaves no unit.
+10. Without `--keep`: the VM is destroyed, the overlay and `.work/` deleted, and one more line
+    checks that no qemu process, no session domain and nothing on the run's two ports is left.
+
+The panel binds the guest's `127.0.0.1:8765` and checks `Origin`, so the browser has to load
+`https://localhost:8765` (standalone) or `http://127.0.0.1:8765` (proxy) from inside the guest:
+both checks start Chrome with the relay (stdlib, test harness only, connects to nothing but the
+guest's `127.0.0.1:8765`) as the proxy, loopback included. A preflight through the relay must get
+200 (the CA's device certificate, or the guest's secret) before Chrome runs, so the host's own port
+8765 is never contacted. Playwright's TLS hop for the client certificate trusts the instance CA
+through `NODE_EXTRA_CA_CERTS`. The CA, `.p12`, device key and secret copied to the run's `.work/` are
+deleted with the VM.
+
+**Names.** Each run's VM is `panescope-test-<commit>-<UTC start>`, e.g.
+`panescope-test-0123456789ab-20260101T120000Z`: the first 12 characters of the commit the wheel
+reports (`GIT_HASH`, written by `backend/hatch_build.py`; for a wheel without one, `git rev-parse HEAD`,
+and outside a git checkout the first 12 hex digits of the wheel's SHA-256), so a result is tied to a build. The name is printed in the run's first line and in
+the summary. The run's overlay, domain XML, serial log and `.work/` (CA, `.p12`, secret, logs) live
+in `~/.cache/panescope-test-vm/runs/<name>/`, and a run tears down only that VM and that directory.
+A run, `run.sh stop` and `ssh.sh` only ever act on a VM whose run directory is in their own cache
+(`PANESCOPE_TEST_VM_CACHE`), and destroy a domain only when it runs on that directory's overlay; a name from an argument, a directory or virsh is used only when it matches
+`panescope-test-<12 hex>-<YYYYMMDD>T<HHMMSS>Z`.
+
+**Side by side.** Runs with different names run at the same time (two take about 4 GB of RAM and
+4 vCPUs). Only a start under a name whose VM or run directory exists is refused (exit 75), before it
+touches anything; the name is claimed by creating its run directory. Each run takes the first two
+ports in 8793-8892 that nothing on the host listens on and no run directory of the cache records,
+under `~/.cache/panescope-test-vm-ports.lock`, held from the pick until qemu listens on them, and writes
+them to `runs/<name>/ports` (`ssh=`, `relay=`); `ssh.sh`, `check.py`, `check_standalone.py`, the
+relay preflight, the teardown check and the ssh control socket (`cm-<ssh port>-<user>`) read them
+from there. A run holds `runs/<name>.lock` while it boots and checks; `run.sh stop` without a name
+stops every kept VM of the cache and skips a run in progress, and with a name it refuses one.
+`PANESCOPE_TEST_VM_TIME=YYYYMMDDTHHMMSSZ` replaces the start time in the name, only to test the refusal.
+
+A failed run copies the guest's serial log to `<out-dir>/serial.log` first. A run stopped with
+SIGTERM or Ctrl-C (the scripts supervise their own child, which runs under `sg kvm` until the next
+login) stops its checks and tears down like a finished one; the exit handler ignores further
+signals, so a second one cannot cut the teardown short.
+
+**kvm group:** `/dev/kvm` needs it. Until the next login the scripts re-run themselves under
+`sg kvm`. The session `libvirtd` (started on demand, leaves after 120 s idle) passes its groups to
+qemu, so a run waits up to 150 s for one started without `kvm` to leave.
+

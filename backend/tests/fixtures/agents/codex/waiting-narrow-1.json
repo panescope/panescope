@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "waiting",
+ "seconds_since_output": 8.0,
+ "note": "exec approval at 80x24 (reason and option 2 wrap)",
+ "version": "codex-cli 0.167.0",
+ "size": "80x24"
+}

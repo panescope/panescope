@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Build dist/panescope-<version>-py3-none-any.whl with the SPA inside (P30).
+#
+#   bin/build-wheel
+#
+# Steps: npm ci, npm run build, npm run size (D36/P27 budgets) in frontend/; copy
+# frontend/dist (without .vite/) to backend/panescope/web/dist (gitignored); build the wheel
+# into dist/ with build + hatchling from a throwaway venv at .build-venv/ (gitignored, never
+# backend/.venv). The hatch hook (backend/hatch_build.py) refuses a wheel without the SPA.
+# Env: PYTHON (default python3, >= 3.11) for .build-venv.
+# Install: pipx install ./dist/panescope-<version>-py3-none-any.whl
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${PYTHON:-python3}"
+BUILD_REQS=(build==1.6.1 hatchling==1.33.0)
+SPA="$ROOT/backend/panescope/web/dist"
+VENV="$ROOT/.build-venv"
+
+echo "== frontend: npm ci, build, size"
+cd "$ROOT/frontend"
+npm ci --no-audit --no-fund
+npm run build
+npm run size
+
+echo "== copy the SPA into the package"
+rm -rf "$SPA"
+mkdir -p "$SPA"
+cp -a "$ROOT/frontend/dist/." "$SPA/"
+rm -rf "$SPA/.vite"   # Vite's manifest: only `npm run size` reads it
+[[ -f "$SPA/index.html" ]] || { echo "no index.html in frontend/dist" >&2; exit 1; }
+
+echo "== build venv ($VENV)"
+if [[ ! -x "$VENV/bin/python" ]]; then
+  "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "$PY is older than 3.11" >&2; exit 1; }
+  "$PY" -m venv "$VENV"
+fi
+"$VENV/bin/python" -m pip install -q --disable-pip-version-check "${BUILD_REQS[@]}"
+
+echo "== wheel"
+cd "$ROOT"
+rm -f dist/panescope-*.whl
+"$VENV/bin/python" -m build --wheel --no-isolation --outdir dist .
+ls -l dist/panescope-*-py3-none-any.whl

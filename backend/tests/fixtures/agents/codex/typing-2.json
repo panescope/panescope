@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "idle",
+ "seconds_since_output": 20.0,
+ "note": "multi-line text in input box (Enter treated as newline in paste burst), footer hint hidden",
+ "version": "codex-cli 0.167.0",
+ "size": "201x30"
+}

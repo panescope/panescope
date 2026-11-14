@@ -1,0 +1,87 @@
+{
+ "api": 1,
+ "id": "chart://hosts:demo/instance:system.load",
+ "name": "system.load",
+ "view_update_every": 10,
+ "update_every": 1,
+ "first_entry": 1736708400,
+ "last_entry": 1741978798,
+ "after": 1741978737,
+ "before": 1741978796,
+ "group": "average",
+ "options": [
+  "jsonwrap",
+  "natural-points"
+ ],
+ "dimension_names": [
+  "load1",
+  "load5",
+  "load15"
+ ],
+ "dimension_ids": [
+  "load1",
+  "load5",
+  "load15"
+ ],
+ "latest_values": [
+  7.126688,
+  7.313848,
+  5.922338
+ ],
+ "view_latest_values": [
+  7.126688,
+  7.313848,
+  5.922338
+ ],
+ "dimensions": 3,
+ "points": 6,
+ "format": "json",
+ "result": {
+  "labels": [
+   "time",
+   "load1",
+   "load5",
+   "load15"
+  ],
+  "data": [
+   [
+    1741978796,
+    7.126688,
+    7.313848,
+    5.922338
+   ],
+   [
+    1741978786,
+    7.907981,
+    6.584987,
+    6.231535
+   ],
+   [
+    1741978776,
+    7.545684,
+    6.887098,
+    5.877497
+   ],
+   [
+    1741978766,
+    7.709045,
+    6.646357,
+    6.089717
+   ],
+   [
+    1741978756,
+    7.174217,
+    7.399595,
+    5.641768
+   ],
+   [
+    1741978746,
+    7.097803,
+    7.324121,
+    6.328926
+   ]
+  ]
+ },
+ "min": 5.641768,
+ "max": 7.907981
+}

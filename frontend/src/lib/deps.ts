@@ -1,0 +1,60 @@
+// Optional dependencies (P11/P24): what each enables and how to get it. One place,
+// so every "missing" state in the UI says the same thing (and `panescope doctor`
+// can mirror it).
+import type { FeatureName } from "../api/instance";
+
+export type InstallStep = { text: string; cmd?: string; href?: string };
+export type DepInfo = { title: string; enables: string; steps: InstallStep[] };
+
+export const DEPS: Record<FeatureName, DepInfo> = {
+  tmux: {
+    title: "tmux 3.8 or newer",
+    enables: "the Sessions view: every tmux pane live, agent status, interactive terminals",
+    steps: [
+      { text: "Distribution packages are often older than 3.8. Any of these gives a current tmux:" },
+      { text: "conda-forge (no root needed)", cmd: "conda install -c conda-forge tmux" },
+      { text: "Homebrew / Linuxbrew", cmd: "brew install tmux" },
+      { text: "or build a release from source", href: "https://github.com/tmux/tmux/releases" },
+      { text: "Point the panel at it in panescope.toml, then restart the service:", cmd: '[tmux]\nbin = "/path/to/tmux"' },
+    ],
+  },
+  netdata: {
+    title: "Netdata",
+    enables: "System charts (CPU, memory, disks, network, GPUs), alarms and disk sparklines",
+    steps: [
+      { text: "Install the Netdata agent (it listens on 127.0.0.1:19999 by default):", cmd: "wget -O /tmp/netdata-kickstart.sh https://get.netdata.cloud/kickstart.sh && sh /tmp/netdata-kickstart.sh --stable-channel --disable-telemetry" },
+      { text: "Another address? Set it in panescope.toml:", cmd: '[netdata]\nurl = "http://127.0.0.1:19999"' },
+      { text: "Netdata documentation", href: "https://learn.netdata.cloud/docs/netdata-agent/installation" },
+    ],
+  },
+  gpu: {
+    title: "NVIDIA GPU (NVML)",
+    enables: "GPU memory per process and pane, and the GPU charts",
+    steps: [
+      { text: "Needs an NVIDIA GPU with its driver loaded; check with", cmd: "nvidia-smi" },
+      { text: "Driver installation", href: "https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/" },
+    ],
+  },
+  docker: {
+    title: "Docker",
+    enables: "containers per project (compose labels) and docker disk usage in Storage",
+    steps: [
+      { text: "Install Docker Engine", href: "https://docs.docker.com/engine/install/" },
+      { text: "The panel's user must be able to talk to the daemon (log in again afterwards):", cmd: "sudo usermod -aG docker $USER" },
+    ],
+  },
+  vscode: {
+    title: "VS Code in the browser",
+    enables: "“Open in VS Code” for every project",
+    steps: [
+      { text: "Turn it on in panescope.toml:", cmd: "[vscode]\nenabled = true" },
+      { text: "No installer ships with Panescope yet. Put Microsoft's VS Code CLI (code-<commit>) in [vscode] install_dir and link it as current:", cmd: "ln -sfn code-<commit> ~/.local/opt/panescope-code/current" },
+      { text: "Then add a user systemd unit panescope-code.service that runs `code serve-web` on the [vscode] socket; Panescope starts and stops it on demand." },
+    ],
+  },
+  git: {
+    title: "git",
+    enables: "branch, dirty state and recent commits of each project",
+    steps: [{ text: "Install git with your package manager, e.g.", cmd: "sudo apt install git" }],
+  },
+};

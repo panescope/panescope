@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 4.0,
+ "note": "permission prompt cancelled with Esc: 'Interrupted \u00b7 What should Claude do instead?', empty prompt",
+ "version": "2.1.319 (Claude Code)",
+ "size": "201x30"
+}

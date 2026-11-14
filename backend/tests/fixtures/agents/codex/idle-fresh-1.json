@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "idle",
+ "seconds_since_output": 5.0,
+ "note": "fresh start, empty prompt (no trust dialog shown for a scratch folder)",
+ "version": "codex-cli 0.167.0",
+ "size": "201x30"
+}

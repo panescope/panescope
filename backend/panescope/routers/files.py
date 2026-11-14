@@ -1,0 +1,242 @@
+"""Files REST (D48–D56).
+
+All routes under ``/api/files`` need the D8 secret; mutations also D24 (Origin + JSON;
+``POST /api/files/upload`` is the single exemption: Origin + octet-stream, D54) and are
+audited with the identity and relative paths (D50). Every client path is relative to
+the projects root and validated in ``panescope.files.paths`` (D48); blocking work runs in the
+default executor. Errors are ``{"detail": str, ...}``: 409 on a save adds ``current``,
+a partial delete adds ``entries``.
+
+Several projects roots (P19): every route takes ``?root=<name>`` (omitted = the first
+root; unknown → 404). The router dependency selects it for the request, and every
+executor call runs with it selected (executor threads do not inherit the context).
+Audit lines carry ``root`` when it is not the first one.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from functools import partial
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import ClientDisconnect
+
+from ..files import ops
+from ..files import paths
+from ..files.paths import PathError, last_component
+from ..security import audit as _audit
+
+log = logging.getLogger("panescope.files")
+
+
+
+async def select_root(root: str | None = Query(None, max_length=255)) -> None:
+    """P19: validate ``?root=`` and select it for this request's task."""
+    try:
+        paths.root_named(root)
+    except paths.UnknownRoot:
+        raise HTTPException(404, "unknown projects root") from None
+    paths._ROOT.set(root or None)
+
+
+api = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(select_root)])
+
+
+def audit(request: Request, action: str, **details) -> None:
+    name = paths.current_root_name()
+    if name != paths.roots()[0]["name"]:
+        details["root"] = name
+    _audit(request, action, **details)
+
+PATH_Q = Query("", max_length=8192)
+# D56: on every /download and /raw response (errors included).
+SERVE_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, max-age=60",
+}
+UPLOAD_BUFFER = 1 << 20  # bytes handed to the executor per write
+
+
+class _Fail(Exception):
+    def __init__(self, err: ops.FileOpError) -> None:
+        self.err = err
+
+
+def _error(err: ops.FileOpError, headers: dict[str, str] | None = None) -> JSONResponse:
+    return JSONResponse({"detail": err.detail, **err.extra}, status_code=err.status, headers=headers)
+
+
+async def _run(fn, *args, **kw) -> Any:
+    try:
+        return await asyncio.get_running_loop().run_in_executor(
+            None, partial(paths.call_in_root, paths._ROOT.get(), fn, *args, **kw))
+    except PathError as e:
+        raise _Fail(ops.FileOpError(422, str(e))) from None
+    except ops.FileOpError as e:
+        raise _Fail(e) from None
+
+
+async def _call(fn, *args, headers: dict[str, str] | None = None, **kw) -> Any:
+    """Run ``fn`` in the executor; return its result or the JSON error response."""
+    try:
+        return await _run(fn, *args, **kw)
+    except _Fail as f:
+        return _error(f.err, headers)
+
+
+# --- read -------------------------------------------------------------------------------
+
+@api.get("/list")
+async def list_dir(path: str = PATH_Q):
+    return await _call(ops.list_dir, path)
+
+
+@api.get("/stat")
+async def stat(path: str = PATH_Q):
+    return await _call(ops.stat_path, path)
+
+
+@api.get("/text")
+async def read_text(path: str = PATH_Q):
+    return await _call(ops.read_text, path)
+
+
+@api.get("/download")
+async def download(path: str = PATH_Q):
+    res = await _call(ops.download_info, path, headers=SERVE_HEADERS)
+    if isinstance(res, JSONResponse):
+        return res
+    p, _size = res
+    name = last_component(path) or "download"
+    return FileResponse(p, media_type="application/octet-stream", headers={
+        **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
+
+
+@api.get("/raw")
+async def raw(path: str = PATH_Q):
+    res = await _call(ops.raw_info, path, headers=SERVE_HEADERS)
+    if isinstance(res, JSONResponse):
+        return res
+    p, media = res
+    return FileResponse(p, media_type=media, headers={**SERVE_HEADERS, "Content-Disposition": "inline"})
+
+
+# --- write ------------------------------------------------------------------------------
+
+class WriteBody(BaseModel):
+    path: str = Field(max_length=8192)
+    content: str
+    base: str | None  # required: null = "create, must not exist" (D52)
+    force: bool = False
+
+
+class PathBody(BaseModel):
+    path: str = Field(max_length=8192)
+
+
+class RenameBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    src: str = Field(alias="from", max_length=8192)
+    to: str = Field(max_length=8192)
+
+
+class DeleteBody(BaseModel):
+    path: str = Field(max_length=8192)
+    confirm: str = Field(max_length=1024)
+
+
+@api.put("/text")
+async def write_text(request: Request, body: WriteBody):
+    res = await _call(ops.write_text, body.path, body.content, body.base, body.force)
+    if isinstance(res, JSONResponse):
+        return res
+    audit(request, "files.write", path=body.path, bytes=res["size"], base=body.base, version=res["version"],
+          forced=body.force, created=res["created"], real=res["real"])
+    return {"version": res["version"], "size": res["size"], "mtime": res["mtime"]}
+
+
+@api.post("/mkdir", status_code=201)
+async def mkdir(request: Request, body: PathBody):
+    res = await _call(ops.mkdir, body.path)
+    if isinstance(res, JSONResponse):
+        return res
+    audit(request, "files.mkdir", path=body.path)
+    return res
+
+
+@api.post("/rename")
+async def rename(request: Request, body: RenameBody):
+    res = await _call(ops.rename, body.src, body.to)
+    if isinstance(res, JSONResponse):
+        return res
+    audit(request, "files.rename", **{"from": body.src, "to": body.to})
+    return res
+
+
+@api.post("/delete")
+async def delete(request: Request, body: DeleteBody):
+    try:
+        res = await _run(ops.delete, body.path, body.confirm)
+    except _Fail as f:
+        if "entries" in f.err.extra:  # part-way: some entries are gone, audit that too
+            audit(request, "files.delete", path=body.path, type="dir", recursive=True,
+                  entries=f.err.extra["entries"], error=f.err.detail)
+        return _error(f.err)
+    audit(request, "files.delete", path=body.path, type=res["type"], recursive=res["recursive"],
+          entries=res["entries"])
+    return {"deleted": res["deleted"], "entries": res["entries"]}
+
+
+@api.post("/upload", status_code=201)
+async def upload(request: Request, dir: str = Query("", max_length=8192), name: str = Query(..., max_length=1024),
+                 overwrite: int = Query(0, ge=0, le=1)):
+    """D54: the raw body is streamed into a temp file next to the target; never held whole."""
+    cap = ops.upload_max()
+    cl = request.headers.get("content-length")
+    if cl is not None:
+        try:
+            declared = int(cl)
+        except ValueError:
+            return _error(ops.FileOpError(400, "invalid Content-Length"))
+        if declared > cap:
+            return _error(ops.FileOpError(413, f"upload larger than {cap} bytes"))
+    sink = ops.UploadSink(dir, name, bool(overwrite))
+    try:
+        await _run(sink.open)
+    except _Fail as f:
+        return _error(f.err)
+    loop = asyncio.get_running_loop()
+    total = 0
+    buf = bytearray()
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > cap:
+                raise _Fail(ops.FileOpError(413, f"upload larger than {cap} bytes"))
+            buf += chunk
+            if len(buf) >= UPLOAD_BUFFER:
+                data, buf = bytes(buf), bytearray()
+                await _run(sink.write, data)
+        if buf:
+            data, buf = bytes(buf), bytearray()
+            await _run(sink.write, data)
+        res = await _run(sink.commit)
+    except _Fail as f:
+        await loop.run_in_executor(None, partial(paths.call_in_root, paths._ROOT.get(), sink.abort))
+        return _error(f.err)
+    except ClientDisconnect:
+        await loop.run_in_executor(None, partial(paths.call_in_root, paths._ROOT.get(), sink.abort))
+        log.info("upload of %r aborted: client disconnected after %d bytes", sink.rel, total)
+        return _error(ops.FileOpError(400, "client disconnected"))
+    except BaseException:
+        sink.abort()  # cancelled / unexpected: clean up synchronously, it's two syscalls
+        raise
+    audit(request, "files.upload", path=res["path"], bytes=res["size"], overwrite=bool(overwrite))
+    return JSONResponse(res, status_code=201)

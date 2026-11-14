@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "idle",
+ "seconds_since_output": 2.0,
+ "note": "Esc during work: '\u25a0 Conversation interrupted'",
+ "version": "codex-cli 0.167.0",
+ "size": "200x50"
+}

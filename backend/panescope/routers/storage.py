@@ -1,0 +1,345 @@
+"""Storage REST (D41–D45).
+
+All routes under ``/api/storage`` need the D8 secret; POSTs also the D24 Origin + JSON
+rules (middleware) and are audited. Everything blocking (SQLite, tree parsing,
+``statvfs``, mountinfo) runs in the default executor. The API never touches the
+filesystem with client input (D44): ``mount`` must be a configured mount (exact
+string) and ``path`` is only looked up in stored trees.
+
+Settings: ``[storage]`` in panescope.toml (P18); ``enabled = false`` disables the
+scheduler (reads still work).
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import sqlite3
+import time
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from .. import config
+from ..security import audit
+from ..storage import mounts as mounts_mod
+from ..storage import scan as scan_mod
+from ..storage import tree as tree_mod
+from ..storage.scheduler import (AlreadyQueued, NothingToCancel, Scheduler, StatvfsCache, df_public)
+from ..storage.store import DEFAULT_CAP, Store, public_scan, slug
+from .procs import resolve_range
+
+log = logging.getLogger("panescope.storage")
+
+TREND_DEFAULT_AFTER = -365 * 86400
+NETDATA_TTL = 60.0
+NETDATA_WAIT = 3.0
+ID_RE = re.compile(r"[0-9]{1,15}")
+COMPARE_SPECS = ("prev", "1d", "7d", "30d")
+
+
+class StorageConfigError(RuntimeError):
+    pass
+
+
+def _mount_list(raw: list[str], what: str) -> list[str]:
+    out: list[str] = []
+    for m in raw:
+        m = m.strip()
+        if not m:
+            continue
+        if not m.startswith("/") or (m != "/" and m.endswith("/")) or "//" in m or "\0" in m \
+                or any(p in (".", "..") for p in m.split("/")):
+            raise StorageConfigError(f"{what}: {m!r} is not a normalized absolute path")
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def detect_mounts(weekly: list[str]) -> list[str]:
+    """P20 auto-detection with ``[storage] include/exclude``; weekly mounts are never daily.
+    Detected paths that fail the D44 normalization are skipped, configured ones refuse."""
+    include = _mount_list(config.value("storage.include"), "storage.include")
+    exclude = _mount_list(config.value("storage.exclude"), "storage.exclude")
+    out = []
+    for m in mounts_mod.detect(include=include, exclude=exclude + weekly):
+        try:
+            out += _mount_list([m], "detected")
+        except StorageConfigError:
+            log.warning("storage: skipping mount %r (not a normalized path)", m)
+    return out
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    enabled: bool
+    dir: Path
+    mounts: list[str]
+    weekly: list[str]
+    hour: int
+    cap_bytes: int
+    auto: bool = False   # P20: mounts were auto-detected (re-detected nightly)
+
+    @classmethod
+    def from_env(cls) -> "StorageConfig":
+        explicit = config.value("storage.mounts")
+        if explicit is not None:
+            mounts = _mount_list(explicit, "storage.mounts")
+            weekly = [m for m in _mount_list(config.value("storage.weekly"), "storage.weekly") if m not in mounts]
+        else:
+            weekly = _mount_list(config.value("storage.weekly"), "storage.weekly")
+            mounts = detect_mounts(weekly)
+        return cls(enabled=config.value("storage.enabled"), dir=config.state_path("storage.dir", "storage"),
+                   mounts=mounts, weekly=weekly, hour=config.value("storage.hour"),
+                   cap_bytes=config.value("storage.cap_bytes") or DEFAULT_CAP, auto=explicit is None)
+
+
+class StorageState:
+    """Held on ``app.state.storage``; the router lifespan opens the store and starts the scheduler."""
+
+    def __init__(self, config: StorageConfig | None = None, *, store: Store | None = None,
+                 scheduler: Scheduler | None = None) -> None:
+        self.config = config or StorageConfig.from_env()
+        self.store = store or Store(self.config.dir, cap_bytes=self.config.cap_bytes)
+        self.scheduler = scheduler
+        if scheduler is None and self.config.enabled:
+            self.scheduler = Scheduler(self.store, mounts=self.config.mounts, weekly=self.config.weekly,
+                                       hour=self.config.hour,
+                                       redetect=partial(detect_mounts, self.config.weekly) if self.config.auto else None)
+        self.statvfs = self.scheduler.statvfs if self.scheduler else StatvfsCache()
+        self._netdata: tuple[float, set[str]] | None = None
+
+    @property
+    def all_mounts(self) -> list[str]:
+        if self.scheduler is not None:   # its daily list follows nightly re-detection (P20)
+            return self.scheduler.all_mounts
+        return self.config.mounts + [m for m in self.config.weekly if m not in self.config.mounts]
+
+    def schedule_of(self, mount: str) -> str:
+        daily = self.scheduler.mounts if self.scheduler is not None else self.config.mounts
+        return "daily" if mount in daily else "weekly"
+
+
+def get_state(app) -> StorageState:
+    st = getattr(app.state, "storage", None)
+    if st is None:
+        st = app.state.storage = StorageState()
+    return st
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    st = get_state(app)
+    try:
+        await asyncio.to_thread(st.store.open)
+        if st.scheduler is not None:
+            n = await asyncio.to_thread(st.store.recover)
+            if n:
+                log.warning("storage: %d scan(s) left running by a previous backend marked failed", n)
+            await st.scheduler.start()
+    except Exception:
+        log.exception("storage: cannot start (the API will answer 503)")
+    try:
+        yield
+    finally:
+        if st.scheduler is not None:
+            await st.scheduler.stop()
+        await asyncio.to_thread(st.store.close)
+
+
+api = APIRouter(prefix="/api/storage", tags=["storage"], lifespan=lifespan)
+
+
+async def _run(fn, *args, **kw):
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, partial(fn, *args, **kw))
+    except sqlite3.Error as e:
+        log.warning("storage query failed: %s", e)
+        raise HTTPException(503, "storage database unavailable") from None
+
+
+def _mount(st: StorageState, mount: str | None) -> str:
+    if mount is None or mount not in st.all_mounts:
+        raise HTTPException(422, "unknown mount")
+    return mount
+
+
+def _path(mount: str, path: str | None) -> str:
+    try:
+        return tree_mod.validate_path(mount, path)
+    except tree_mod.InvalidPath as e:
+        raise HTTPException(422, str(e)) from None
+
+
+# --- /mounts ---------------------------------------------------------------------------------
+
+async def _netdata_charts(request: Request, st: StorageState) -> set[str]:
+    now = time.monotonic()
+    c = st._netdata
+    if c and now - c[0] < NETDATA_TTL:
+        return c[1]
+    ids: set[str] = set()
+    try:
+        from ..system import netdata as nd
+        charts = await asyncio.wait_for(nd.get_netdata(request.app).charts(), NETDATA_WAIT)
+        ids = {k for k in charts if k.startswith("disk_space.")}
+    except Exception as e:   # Netdata down: the cards just have no sparkline
+        log.debug("netdata charts unavailable: %s", e)
+        ids = c[1] if c else set()
+    st._netdata = (now, ids)
+    return ids
+
+
+def _mounts_blocking(st: StorageState) -> list[dict]:
+    last, ok = st.store.last_by_mount()
+    points = scan_mod.mount_points()
+    out = []
+    for m in st.all_mounts:
+        present = m == "/" or m in points
+        df = df_public(st.statvfs.get(m)) if present else None
+        out.append({"mount": m, "slug": slug(m), "schedule": st.schedule_of(m), "present": present, "df": df,
+                    "last": public_scan(last.get(m)), "last_ok": public_scan(ok.get(m))})
+    return out
+
+
+@api.get("/mounts")
+async def mounts(request: Request) -> dict:
+    st = get_state(request.app)
+    rows = await _run(_mounts_blocking, st)
+    charts = await _netdata_charts(request, st)
+    sch = st.scheduler
+    for r in rows:
+        r["scan"] = sch.state(r["mount"]) if sch else {"state": "idle"}
+        cid = f"disk_space.{r['mount']}"
+        r["netdata_chart"] = cid if cid in charts else None
+    return {"ts": int(time.time()), "mounts": rows, "queue": sch.queue_list() if sch else []}
+
+
+# --- /tree -----------------------------------------------------------------------------------
+
+def _scan_with_tree(store: Store, mount: str, spec: str) -> dict:
+    if spec == "latest":
+        row = store.last(mount, ok=True, with_tree=True)
+        if row is None:
+            raise HTTPException(404, "no successful scan yet")
+        return row
+    row = store.get_scan(int(spec))
+    if row is None or row["mount"] != mount or row["status"] != "ok" or not row["tree_file"]:
+        raise HTTPException(404, "unknown scan")
+    return row
+
+
+def _docker(row: dict | None) -> dict | None:
+    if not row or not row.get("docker"):
+        return None
+    try:
+        return json.loads(row["docker"])
+    except ValueError:
+        return None
+
+
+def _tree_blocking(store: Store, mount: str, path: str, scan: str, compare: str, depth: int) -> dict:
+    row = _scan_with_tree(store, mount, scan)
+    cmp_row = None
+    comparing = compare != "none"
+    if compare.isdigit():
+        cmp_row = _scan_with_tree(store, mount, compare)
+    elif comparing:
+        cmp_row = store.compare_scan(row, compare)
+    try:
+        tree = store.load_tree(row)
+    except (FileNotFoundError, ValueError, OSError):
+        raise HTTPException(404, "scan tree no longer stored") from None
+    old_tree = None
+    if cmp_row is not None:
+        try:
+            old_tree = store.load_tree(cmp_row)
+        except (FileNotFoundError, ValueError, OSError):
+            cmp_row = None
+    res = tree_mod.build(mount, path, tree, depth, _docker(row), old_tree, _docker(cmp_row),
+                         comparing=cmp_row is not None)
+    if res is None:
+        raise HTTPException(404, "path not in this scan")
+    node, removed = res
+    return {"mount": mount, "scan": public_scan(row), "compare": public_scan(cmp_row), "node": node,
+            "removed": removed, "crumbs": tree_mod.crumbs(mount, path)}
+
+
+@api.get("/tree")
+async def tree(request: Request, mount: str = Query(..., max_length=tree_mod.PATH_MAX),
+               path: str | None = Query(None, max_length=tree_mod.PATH_MAX), scan: str = "latest",
+               compare: str = "none", depth: int = Query(1, ge=1, le=2)) -> dict:
+    st = get_state(request.app)
+    mount = _mount(st, mount)
+    path = _path(mount, path)
+    if scan != "latest" and not ID_RE.fullmatch(scan):
+        raise HTTPException(422, "scan must be 'latest' or a scan id")
+    if compare != "none" and compare not in COMPARE_SPECS and not ID_RE.fullmatch(compare):
+        raise HTTPException(422, "compare must be none, prev, 1d, 7d, 30d or a scan id")
+    return await _run(_tree_blocking, st.store, mount, path, scan, compare, depth)
+
+
+# --- /trend, /scans --------------------------------------------------------------------------
+
+@api.get("/trend")
+async def trend(request: Request, mount: str = Query(..., max_length=tree_mod.PATH_MAX),
+                path: str | None = Query(None, max_length=tree_mod.PATH_MAX),
+                after: int | None = None, before: int | None = None) -> dict:
+    st = get_state(request.app)
+    mount = _mount(st, mount)
+    path = _path(mount, path)
+    a, b = resolve_range(TREND_DEFAULT_AFTER if after is None else after, before)
+    points = await _run(st.store.trend, mount, path, a, b)
+    return {"path": path, "points": points}
+
+
+@api.get("/scans")
+async def scans(request: Request, mount: str | None = Query(None, max_length=tree_mod.PATH_MAX),
+                limit: int = Query(50, ge=1, le=500)) -> dict:
+    st = get_state(request.app)
+    if mount is not None:
+        mount = _mount(st, mount)
+    rows = await _run(st.store.scans, mount, limit)
+    return {"scans": [public_scan(r) for r in rows]}
+
+
+# --- POST /scan, /scan/cancel ----------------------------------------------------------------
+
+class MountBody(BaseModel):
+    mount: str = Field(..., max_length=tree_mod.PATH_MAX)
+
+
+@api.post("/scan", status_code=202)
+async def scan_now(request: Request, body: MountBody):
+    st = get_state(request.app)
+    mount = _mount(st, body.mount)
+    if st.scheduler is None:
+        raise HTTPException(503, "storage scheduler disabled")
+    who = getattr(request.state, "identity", "unknown")
+    try:
+        pos = st.scheduler.enqueue(mount, who)
+    except AlreadyQueued:
+        raise HTTPException(409, "already queued or running") from None
+    audit(request, "storage.scan", mount=mount, position=pos)
+    return JSONResponse({"queued": True, "position": pos}, status_code=202)
+
+
+@api.post("/scan/cancel")
+async def scan_cancel(request: Request, body: MountBody) -> dict:
+    st = get_state(request.app)
+    mount = _mount(st, body.mount)
+    if st.scheduler is None:
+        raise HTTPException(503, "storage scheduler disabled")
+    try:
+        st.scheduler.cancel(mount)
+    except NothingToCancel:
+        raise HTTPException(409, "nothing to cancel") from None
+    audit(request, "storage.cancel", mount=mount)
+    return {"cancelled": True}

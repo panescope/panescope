@@ -1,0 +1,24 @@
+  Agent command center  Group: Project  g                                       
+   All 10   Needs you 0   Working 0   Ready 1   Inactive 9                      
+  ────────────────────────────────────────────────────────────────────────────  
+      Tasks                                            Status         Updated   
+  ~/src/webapp  5                                 
+    ○ Task 1                                           Inactive        3h ago   
+    ○ Task 2                                           Inactive        4h ago   
+    ○ Task 3                                           Inactive        2d ago   
+    ○ Task 4                                           Inactive        2d ago   
+    ○ Task 5                                           Inactive        2d ago   
+                    
+  ~/src/ml-train  4           
+    ○ Task 6                                           Inactive        2d ago   
+    ● Task 7                                           Inactive        2d ago   
+    ● Task 8                                           Inactive        6d ago   
+    ● Task 9                                           Inactive        6d ago   
+                    
+  /home/alice/scratch/codex-trial  1                                            
+  › ○ Task 10                                          Ready           1m ago   
+                    
+      Show more                         
+                    
+                    
+  ? help  esc back  ↑/↓ move  enter open  n new                                 

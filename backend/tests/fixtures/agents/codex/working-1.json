@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "working",
+ "seconds_since_output": 0.2,
+ "note": "'\u2022 Working (1s \u2022 esc to interrupt)'",
+ "version": "codex-cli 0.167.0",
+ "size": "200x50"
+}

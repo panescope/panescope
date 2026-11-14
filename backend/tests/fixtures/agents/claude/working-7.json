@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "working",
+ "seconds_since_output": 0.1,
+ "note": "streaming poem; spinner gone; a STALE '\u273b Crunched for 4s \u00b7 done' line from the previous turn is still visible above",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

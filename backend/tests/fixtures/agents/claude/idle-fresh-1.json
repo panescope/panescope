@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 4.0,
+ "note": "fresh start after trust, empty prompt, auto mode",
+ "version": "2.1.319 (Claude Code)",
+ "size": "201x30"
+}

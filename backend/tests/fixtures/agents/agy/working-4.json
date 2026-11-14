@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "working",
+ "seconds_since_output": 0.1,
+ "note": "'\u28fe  Loading...' right after submit",
+ "version": "1.5.3",
+ "size": "200x50"
+}

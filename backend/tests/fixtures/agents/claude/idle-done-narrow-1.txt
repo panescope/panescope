@@ -1,0 +1,24 @@
+  4. 486 + 739 = 1225.
+
+  Lines in NOTES.md: 6                                                          
+  - The heading "Groceries" is 1 line.                                          
+  - The list of bread, eggs and apples is 3 lines.                              
+  - "Shop closes at six." and the blank line after it are 2 lines.              
+                                                                                
+  How I counted: Earlier I ran wc -l NOTES.md, which counts newline characters, 
+  so every line that ends in a line break counts once. I also grouped the lines 
+  myself, getting 1 + 3 + 2 = 6, which matched wc. A blank line still ends in a 
+  line break, so it counts like any other line even though it holds no text, as
+  the last one does.
+
+  I didn't re-read NOTES.md this time, so this count is from that earlier read.
+  You rejected both of the last two tool calls, so neither todo.txt nor out/    
+  was created.                                                                  
+
+✻ Worked for 5s · done 9:27 AM                                                  
+                                                                  32540 tokens  
+────────────────────────────────────────────────────────────────────────────────
+❯                                       
+────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/claude                                         
+  ⏸ manual mode on  

@@ -1,0 +1,132 @@
+// Typed client for the file routes (backend/panescope/routers/files.py).
+// The types mirror the backend's responses; change both together. Mutations are
+// same-origin fetches (the browser sends Origin) with a JSON body (D24); the
+// upload is an XHR with application/octet-stream for progress (D54). A 409 is a
+// typed result, not an exception string.
+import { ApiError, getJson, postJson, readJson } from "./client";
+import { urlRoot } from "../lib/roots";
+import { transport } from "./transport";
+
+export type EntryType = "file" | "dir" | "symlink" | "other";
+export type Entry = {
+  name: string;
+  type: EntryType; // lstat type
+  target?: string; // symlink: raw link text
+  target_type?: "file" | "dir" | "other" | "missing"; // symlink: what it points to
+  outside?: boolean; // symlink: its real path is outside the root
+  size: number | null; // bytes (lstat for links, stat for files); null for dirs
+  mtime: number; // unix seconds (float)
+  mode: string; // "rw-r--r--"
+  hidden: boolean; // name starts with "."
+};
+export type FileVersion = { version: string; size: number; mtime: number };
+export type TextFile = FileVersion & {
+  path: string;
+  content: string;
+  real: string | null; // set when a symlink led elsewhere (absolute real path)
+  writable: boolean; // owned by the backend user and not under .git
+  language: string | null; // hint from the extension ("python", "markdown", …)
+};
+export type ListResult = { path: string; real: string | null; entries: Entry[]; truncated: boolean };
+
+export type SaveResult = { ok: true; version: FileVersion } | { ok: false; conflict: true; current: FileVersion | null };
+export type UploadResult = { ok: true; file: FileVersion & { path: string } } | { ok: false; conflict: true; detail: string };
+
+/** Query string with the current URL's projects root (P19; the default root sends none). */
+const q = (params: Record<string, string> = {}) => {
+  const root = urlRoot();
+  return "?" + new URLSearchParams(root ? { ...params, root } : params).toString();
+};
+/** A JSON mutation URL (body carries the paths; the root goes in the query). */
+const mu = (path: string) => {
+  const s = q();
+  return s === "?" ? path : path + s;
+};
+
+/** A JSON mutation whose 409 is part of the result. */
+async function sendJson(method: string, path: string, body: unknown): Promise<{ conflict: true; body: Record<string, unknown> } | { conflict: false; body: unknown }> {
+  let r: Response;
+  try {
+    r = await transport().fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch (e) {
+    throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
+  }
+  if (r.status === 409 && (r.headers.get("content-type") ?? "").includes("json")) {
+    const b = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    return { conflict: true, body: b && typeof b === "object" ? b : {} };
+  }
+  return { conflict: false, body: await readJson<unknown>(r) };
+}
+
+/** URL for an <img> / download link (mock mode maps it to a blob URL). */
+function fileUrl(path: string): string {
+  return transport().fileUrl?.(path) ?? path;
+}
+
+export const filesApi = {
+  list: (path: string) => getJson<ListResult>("/api/files/list" + q({ path })),
+  stat: (path: string) => getJson<Entry & { path: string }>("/api/files/stat" + q({ path })),
+  text: (path: string) => getJson<TextFile>("/api/files/text" + q({ path })),
+  rawUrl: (path: string) => fileUrl("/api/files/raw" + q({ path })),
+  downloadUrl: (path: string) => fileUrl("/api/files/download" + q({ path })),
+
+  /** Save with edit safety (D52): base = the loaded version, null = must not exist; force skips the check. */
+  async save(path: string, content: string, base: string | null, force = false): Promise<SaveResult> {
+    const r = await sendJson("PUT", mu("/api/files/text"), force ? { path, content, base, force: true } : { path, content, base });
+    if (r.conflict) return { ok: false, conflict: true, current: (r.body.current as FileVersion | null | undefined) ?? null };
+    return { ok: true, version: r.body as FileVersion };
+  },
+  mkdir: (path: string) => postJson<{ path: string }>(mu("/api/files/mkdir"), { path }),
+  rename: (from: string, to: string) => postJson<{ path: string }>(mu("/api/files/rename"), { from, to }),
+  delete: (path: string, confirm: string) => postJson<{ deleted: string; entries: number }>(mu("/api/files/delete"), { path, confirm }),
+
+  /** One file per request, streamed body (D54); 409 (name exists) → {conflict}. */
+  upload(dir: string, name: string, body: Blob, opts: { overwrite?: boolean; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal } = {}): Promise<UploadResult> {
+    const url = "/api/files/upload" + q({ dir, name, overwrite: opts.overwrite ? "1" : "0" });
+    const progress = opts.onProgress ?? (() => undefined);
+    const finish = async (r: Response): Promise<UploadResult> => {
+      if (r.status === 409) {
+        const b = (await r.json().catch(() => ({}))) as { detail?: unknown };
+        return { ok: false, conflict: true, detail: typeof b.detail === "string" ? b.detail : "exists" };
+      }
+      return { ok: true, file: await readJson<FileVersion & { path: string }>(r) };
+    };
+    const t = transport();
+    if (t.upload) return t.upload(url, body, progress).then(finish);
+    return new Promise<Response>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = (e) => progress(e.loaded, e.lengthComputable ? e.total : body.size);
+      xhr.onload = () => {
+        const ct = xhr.getResponseHeader("content-type") ?? "";
+        // Response() refuses 1xx/0; anything the server answered is ≥ 200.
+        resolve(new Response(xhr.status === 204 ? null : xhr.responseText, { status: xhr.status, headers: ct ? { "content-type": ct } : {} }));
+      };
+      xhr.onerror = () => reject(new ApiError("Network error during upload", 0, "network"));
+      xhr.onabort = () => reject(new ApiError("Upload cancelled", 0, "network"));
+      opts.signal?.addEventListener("abort", () => xhr.abort());
+      xhr.send(body);
+    }).then(finish);
+  },
+};
+
+/** Human text for a file-route error status (D51–D56). */
+export function fileErrorText(e: unknown): string {
+  if (e instanceof ApiError) {
+    switch (e.status) {
+      case 403:
+        return `Not allowed: ${e.message}`;
+      case 404:
+        return `Not found: ${e.message}`;
+      case 413:
+        return `Too large: ${e.message}`;
+      case 415:
+        return `Not a text file / unsupported type: ${e.message}`;
+      case 422:
+        return `Invalid path or name: ${e.message}`;
+    }
+    return e.message;
+  }
+  return String((e as Error)?.message ?? e);
+}

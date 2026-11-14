@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "waiting",
+ "seconds_since_output": 8.0,
+ "note": "Write permission menu at 80x24 (option 2 wraps)",
+ "version": "2.1.319 (Claude Code)",
+ "size": "80x24"
+}

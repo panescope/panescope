@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "waiting",
+ "seconds_since_output": 1.0,
+ "note": "ExitPlanMode: 'Ready to code? \u2026 Would you like to proceed?' numbered menu (no Esc footer), plus weekly-limit banner",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

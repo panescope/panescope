@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "idle",
+ "seconds_since_output": 2.0,
+ "note": "Esc during work: 'Interrupted \u00b7 What should Antigravity CLI do instead?'",
+ "version": "1.5.3",
+ "size": "200x50"
+}

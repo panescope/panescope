@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "working",
+ "seconds_since_output": 0.5,
+ "note": "main idle prompt but background agents running ('is waiting on its own background work', background-agent rows with ticking timers); content invented (P57)",
+ "version": "2.1.319 (Claude Code)",
+ "size": "201x40"
+}

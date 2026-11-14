@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "working",
+ "seconds_since_output": 0.1,
+ "note": "streaming poem, no spinner, no done line",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

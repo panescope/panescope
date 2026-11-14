@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "waiting",
+ "seconds_since_output": 2.0,
+ "note": "AskUserQuestion choice menu: '\u2610 Drink', numbered options, 'Enter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Esc to cancel'",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

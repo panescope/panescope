@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "working",
+ "seconds_since_output": 0.1,
+ "note": "spinner line with streaming thought summary",
+ "version": "1.5.3",
+ "size": "200x50"
+}

@@ -1,0 +1,24 @@
+
+❯ Create a file todo.txt containing the word milk. Do not do anything else.     
+
+● Write(/home/alice/scratch/cc-trial/todo.txt)
+                                                                                
+  ⎿  User rejected     /home/alice/scratch/cc-trial/todo.txt
+     write to                                                                   
+      1 milk                                                                    
+                    
+✻ Cogitated for 2s · done 9:23 AM       
+
+❯ Run the shell command: mkdir -p out                                           
+
+● Bash(mkdir -p out)
+  ⎿  Interrupted · What should Claude do instead?                               
+
+✻ Worked for 2s · done 9:24 AM          
+                                                                  32118 tokens  
+────────────────────────────────────────────────────────────────────────────────
+❯ Add 486 and 739 step by step, then count the lines in NOTES.md and explain    
+  your counting method in 3 sentences.  
+────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/claude                                         
+  ⏸ manual mode on  

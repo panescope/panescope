@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "waiting",
+ "seconds_since_output": 0.5,
+ "note": "question pending 28s, Working timer still ticking (output each second) \u2014 must still be waiting",
+ "version": "codex-cli 0.167.0",
+ "size": "200x50"
+}

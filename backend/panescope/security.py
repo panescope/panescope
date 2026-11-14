@@ -1,0 +1,371 @@
+"""The auth gate, in two modes (P37, ``settings.auth_mode``).
+
+``standalone`` (P38 b, P40 (2), P42): the backend terminates TLS itself; ``X-Panescope-Secret``
+and the ``X-Auth-*`` headers play no part and are never trusted. A scope without the ASGI TLS
+extension (``panescope/tls.py``, P39) is refused with 403 whatever its client address (a
+websocket is closed before accept, which uvicorn answers with 403). With TLS, the leaf of
+``client_cert_chain`` must be present without ``client_cert_error`` and pass
+``revocation.Revocation.check`` (CRL, issuer, dates) on every request and websocket open;
+the identity is ``cert:<device>`` from its CN (D71). An admitted websocket stays registered
+with ``revocation.SocketWatcher``, which closes it when its certificate stops passing (P40 (3)).
+Without a certificate, only a Google session (P42, P43, ``panescope/oidc.py``, when
+``[auth] google_client_id`` is set) admits the request, as the email (D71) with ``auth`` =
+``google``; its websockets are registered with the same watcher and closed when the session
+ends. With Google on, the exact paths ``/auth/login``, ``/auth/callback`` and ``/auth/logout``
+are answered by ``oidc.GoogleAuth`` before authentication (still TLS only), and a browser
+navigation without credentials gets its login page (401). With Google off, such a navigation
+gets the readable refusal instead (P49, ``refusal.py``, 403): the TLS context asks for the
+certificate as optional, so the handshake no longer refuses on its own and this gate is what
+refuses a request without one, on every route; API and websocket clients get the plain 403.
+The Origin, content-type and audit rules below apply unchanged in both modes.
+
+Standalone only (P55): every HTTP response, the gate's refusals, the login pages and the SPA
+included, leaves with ``X-Content-Type-Options: nosniff``, ``Referrer-Policy: same-origin``,
+``X-Frame-Options: DENY`` and, when the response sets no CSP of its own,
+``Content-Security-Policy: frame-ancestors 'none'`` (``_Hardened``). A header the response already
+set keeps its value (file previews D56, login pages). Under ``/code/`` the two frame headers are
+left out: the editor frames its own pages. No HSTS (P55). Websockets are not touched. ``proxy``
+mode adds nothing: the proxy owns these headers.
+
+``proxy`` (D8 — defence in depth behind the reverse proxy's auth gate):
+
+* Every HTTP request and websocket must carry ``X-Panescope-Secret`` (added by
+  the reverse proxy); compared in constant time. Deny by default: this applies to
+  every path, not just /api and /ws (there is nothing else to serve).
+* Websockets must additionally come from ``PANESCOPE_ALLOWED_ORIGIN``.
+* Mutating HTTP requests (every method but GET/HEAD/OPTIONS, any case) must also come from that
+  Origin (403) and carry ``Content-Type: application/json`` (415; a DELETE
+  without a body is exempt from the content-type rule) — D24, CSRF defence.
+  One exemption (D54): exactly ``POST /api/files/upload`` must carry
+  ``application/octet-stream`` instead of JSON; its Origin check is unchanged.
+  Second exemption (D78): everything under ``/code/`` (the VS Code proxy, the only
+  handler for that prefix) is free of the content-type rule, keeps the Origin rule,
+  and is not audited per request (the proxy audits editor open/close instead).
+* The authenticated identity is put on ``request.state.identity``: the email from
+  oauth2-proxy (``X-Auth-Email``), or ``cert:<device>`` from a verified client
+  certificate (``X-Auth-Cert-Subject`` = nginx ``$ssl_client_s_dn``, sent only when
+  ``$ssl_client_verify = SUCCESS``; D7, D71). ``request.state.auth`` says which.
+* Mutating requests are logged with that identity (``audit`` for explicit
+  per-action records from routers).
+
+Implemented as a pure ASGI middleware so it covers websockets too (Starlette's
+BaseHTTPMiddleware does not see websocket scopes).
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import re
+
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .config import Settings
+
+log = logging.getLogger("panescope.security")
+audit_log = logging.getLogger("panescope.audit")
+
+SECRET_HEADER = b"x-panescope-secret"
+EMAIL_HEADER = b"x-auth-email"
+CERT_HEADER = b"x-auth-cert-subject"  # D7, set by nginx from $ssl_client_s_dn
+MUTATING = {"POST", "PUT", "PATCH", "DELETE"}  # the methods our routes use (the tests' table)
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}  # D24: every other method is mutating
+WS_POLICY_VIOLATION = 1008
+UPLOAD_PATH = "/api/files/upload"  # D54 content-type exemption (exact path, POST only)
+CODE_PREFIX = "/code/"  # D78: VS Code proxy; Origin checked, content type free, no per-request audit
+GOOGLE_PATHS = ("/auth/login", "/auth/callback", "/auth/logout")  # P43, exact paths (oidc.PATHS)
+# P55, standalone only: (name, value) added when the response lacks the name.
+HARDENING = ((b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"same-origin"))
+FRAME_HARDENING = ((b"x-frame-options", b"DENY"), (b"content-security-policy", b"frame-ancestors 'none'"))
+
+
+def _header(scope: Scope, name: bytes) -> str | None:
+    for k, v in scope.get("headers", []):
+        if k == name:
+            return v.decode("latin-1")
+    return None
+
+
+_DEVICE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # device names the CA issues (D66)
+
+
+def cert_device(dn: str) -> str:
+    """The device name (CN) from an RFC 2253 DN such as ``O=panescope,CN=alice-laptop``.
+
+    The CA only issues CNs matching ``_DEVICE_RE``; anything else (a CA we did not
+    expect, escaped commas, multi-valued RDNs) becomes ``?`` rather than being guessed at.
+    """
+    cns = [part[3:] for part in dn.split(",") if part.startswith("CN=")]
+    if len(cns) == 1 and _DEVICE_RE.fullmatch(cns[0]):
+        return cns[0]
+    return "?"
+
+
+def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str]:
+    """Proxy mode only (D8, D71): (identity, method) from the headers the reverse proxy sets.
+    Never called in standalone, where a client could forge them (P42)."""
+    email = (_header(scope, EMAIL_HEADER) or "").strip()
+    if email:
+        return email, "google"
+    dn = (_header(scope, CERT_HEADER) or "").strip()
+    if dn:
+        return f"cert:{cert_device(dn)}", "cert"
+    return "unknown", "unknown"
+
+
+def auth_from_scope(scope: Scope) -> tuple[str, str]:
+    """(identity, method) the gate authenticated: method is ``google``, ``cert``, or ``unknown``
+    when the scope never passed ``GateMiddleware``. Read from ``scope["state"]``, which
+    the middleware always overwrites before the app runs; never from the request headers."""
+    state = scope.get("state")
+    if not isinstance(state, dict):
+        return "unknown", "unknown"
+    return state.get("identity") or "unknown", state.get("auth") or "unknown"
+
+
+def identity_from_scope(scope: Scope) -> str:
+    return auth_from_scope(scope)[0]
+
+
+def audit(conn: HTTPConnection, action: str, **details) -> None:
+    """Record a mutating action with the caller's identity. Routers call this."""
+    who = getattr(conn.state, "identity", "unknown")
+    audit_log.info("%s %s %s", who, action, json.dumps(details, default=str, sort_keys=True))
+
+
+class _Refused(Exception):
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
+
+_FROM_CONFIG = object()
+
+
+def _wants_login_page(scope: Scope) -> bool:
+    """A browser navigation (GET, accepts HTML) outside the API: gets the login page, not JSON."""
+    return (scope["type"] == "http" and scope.get("method") == "GET"
+            and not scope.get("path", "").startswith(("/api/", "/ws/"))
+            and "text/html" in (_header(scope, b"accept") or ""))
+
+
+class GateMiddleware:
+    """The auth gate, split by ``settings.auth_mode`` (P37): ``proxy`` (D8, the secret header and
+    the proxy's identity headers) or ``standalone`` (P38 b, P40 (2), P42: the TLS client certificate
+    in the ASGI scope, P39). Origin, content-type and audit rules are the same in both."""
+
+    def __init__(self, app: ASGIApp, settings: Settings, revocation=None, google=_FROM_CONFIG) -> None:
+        self.app = app
+        self._mode = settings.auth_mode
+        if self._mode not in ("proxy", "standalone"):
+            raise ValueError(f"auth mode {self._mode!r}")
+        self._secret = settings.secret.encode()
+        self._origin = settings.allowed_origin
+        self._revocation = revocation
+        if self._mode == "standalone" and revocation is None:
+            from .revocation import Revocation
+            self._revocation = Revocation.from_config()
+        self._google = None  # P43: standalone only; proxy mode keeps oauth2-proxy (P8)
+        if self._mode == "standalone":
+            if google is _FROM_CONFIG:
+                from . import config
+                if config.google_enabled():
+                    from .oidc import GoogleAuth
+                    google = GoogleAuth.from_config(settings)
+                else:
+                    google = None
+            self._google = google
+        self._watcher = None  # P40 (3): standalone only; proxy mode has no watcher
+        if self._mode == "standalone":
+            from .revocation import SocketWatcher
+            self._watcher = SocketWatcher(self._revocation, self._google)
+
+    def _secret_ok(self, scope: Scope) -> bool | None:
+        """None = header missing, False = wrong, True = correct."""
+        got = _header(scope, SECRET_HEADER)
+        if got is None or got == "":
+            return None
+        return hmac.compare_digest(got.encode("latin-1"), self._secret)
+
+    @staticmethod
+    def _tls(scope: Scope) -> dict | None:
+        ext = scope.get("extensions")
+        tls = ext.get("tls") if isinstance(ext, dict) else None
+        return tls if isinstance(tls, dict) else None
+
+    def _authenticate(self, scope: Scope) -> tuple[str, str, str | None]:
+        """(identity, method, Google session id or None), or ``_Refused``."""
+        if self._mode == "proxy":
+            ok = self._secret_ok(scope)
+            if ok is None:
+                raise _Refused(401, "missing secret")
+            if ok is False:
+                raise _Refused(403, "bad secret")
+            return (*_auth_from_proxy_headers(scope), None)
+        # standalone: X-Panescope-Secret and X-Auth-* are never looked at.
+        tls = self._tls(scope)
+        if tls is None:
+            raise _Refused(403, "not TLS (standalone)")  # P38 b, whatever the client address
+        if tls.get("client_cert_error") is not None:
+            raise _Refused(403, f"client certificate error: {tls.get('client_cert_error')}")
+        chain = tls.get("client_cert_chain") or []
+        if not chain:
+            session = self._google.session(scope) if self._google is not None else None
+            if session is None:
+                raise _Refused(403, "no client certificate or session")
+            return session[0], "google", session[1]
+        leaf = chain[0]
+        if not isinstance(leaf, str):
+            raise _Refused(403, "client certificate not PEM")
+        why = self._revocation.check(leaf)
+        if why is not None:
+            raise _Refused(403, why)
+        return f"cert:{self._revocation.device(leaf)}", "cert", None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        kind = scope["type"]
+        if kind not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        client = scope.get("client") or ("?", 0)
+        if kind == "http" and self._mode == "standalone":
+            send = _Hardened(send, path)  # P55: before anything can answer
+            try:
+                await self._gate(scope, receive, send, kind, path, client)
+            except Exception:
+                if not send.started:  # the framework's 500 page, outside the gate, would go out bare
+                    await _plain(send, 500, "internal server error")
+                raise
+            return
+        await self._gate(scope, receive, send, kind, path, client)
+
+    async def _gate(self, scope: Scope, receive: Receive, send: Send, kind: str, path: str, client) -> None:
+        if (self._google is not None and kind == "http" and path in GOOGLE_PATHS
+                and self._tls(scope) is not None):
+            await self._google.handle(scope, receive, send)  # P43: before auth, TLS only (P38 b)
+            return
+        try:
+            identity, method, sid = self._authenticate(scope)
+            refused = None
+        except _Refused as r:
+            refused = r
+
+        if kind == "http":
+            if refused is not None:
+                log.warning("reject http %s %s from %s: %s", scope.get("method"), path, client[0], refused.reason)
+                tls = self._tls(scope) if self._mode == "standalone" else None
+                if tls is not None and refused.status == 403 and _wants_login_page(scope):
+                    if self._google is not None:
+                        from .oidc import login_page_response
+                        await login_page_response(send)
+                    else:  # P49: the readable refusal, still a 403
+                        from . import refusal
+                        sent = bool(tls.get("client_cert_chain")) or tls.get("client_cert_error") is not None
+                        await refusal.respond(send, self._revocation.ca_name(), sent)
+                    return
+                await _plain(send, refused.status, "unauthorized" if refused.status == 401 else "forbidden")
+                return
+            if _mutating(scope):
+                # D24: CSRF defence for mutating REST — same Origin as websockets, JSON body.
+                origin = (_header(scope, b"origin") or "").rstrip("/")
+                if not hmac.compare_digest(origin.encode("latin-1"), self._origin.encode("latin-1")):
+                    log.warning("reject http %s %s from %s: bad origin %r", scope.get("method"), path,
+                                client[0], origin)
+                    await _plain(send, 403, "forbidden origin")
+                    return
+                if path.startswith(CODE_PREFIX):
+                    pass  # D78
+                elif _has_body(scope) or _method(scope) != "DELETE":
+                    ctype = (_header(scope, b"content-type") or "").split(";")[0].strip().lower()
+                    allowed = _allowed_ctype(_method(scope), path)
+                    if ctype != allowed:
+                        log.warning("reject http %s %s from %s: content-type %r", scope.get("method"),
+                                    path, client[0], ctype)
+                        await _plain(send, 415, f"content-type must be {allowed}")
+                        return
+        else:  # websocket
+            origin = (_header(scope, b"origin") or "").rstrip("/")
+            reason = refused.reason if refused is not None else None
+            if reason is None and not hmac.compare_digest(origin.encode("latin-1"), self._origin.encode("latin-1")):
+                reason = f"bad origin {origin!r}"
+            if reason:
+                log.warning("reject ws %s from %s: %s", path, client[0], reason)
+                # Closing before accept makes uvicorn answer the handshake with HTTP 403.
+                await receive()  # websocket.connect
+                await send({"type": "websocket.close", "code": WS_POLICY_VIOLATION})
+                return
+
+        state = scope.setdefault("state", {})
+        state["identity"] = identity
+        state["auth"] = method
+        if kind == "http" and _mutating(scope) and not path.startswith(CODE_PREFIX):
+            audit_log.info("%s %s %s", identity, scope.get("method"), path)
+        if kind == "websocket" and self._watcher is not None and method in ("cert", "google"):
+            # P40 (3): every websocket route (terminals, /ws/events, the /code proxy, …) is
+            # registered here by the leaf or session just checked, with no await in between.
+            if method == "cert":
+                leaf = scope["extensions"]["tls"]["client_cert_chain"][0]
+                await self._watcher.serve(self.app, scope, receive, send, leaf, identity)
+            else:
+                await self._watcher.serve(self.app, scope, receive, send, None, identity, sid=sid)
+            return
+        await self.app(scope, receive, send)
+
+
+def _method(scope: Scope) -> str:
+    return str(scope.get("method") or "").upper()
+
+
+def _mutating(scope: Scope) -> bool:
+    """D24 fails closed: any method but GET/HEAD/OPTIONS, in any case (h11 passes a lowercase
+    ``post`` or a WebDAV ``PROPFIND`` through), needs the Origin and, outside ``/code``, the
+    content type."""
+    return _method(scope) not in SAFE_METHODS
+
+
+def _allowed_ctype(method: str | None, path: str) -> str:
+    """D54: the single exemption from the JSON rule — exactly ``POST /api/files/upload``
+    takes the raw file as ``application/octet-stream`` (and nothing else). Exact string
+    match on the decoded path: no prefix, no trailing slash, no other method."""
+    if method == "POST" and path == UPLOAD_PATH:
+        return "application/octet-stream"
+    return "application/json"
+
+
+def _has_body(scope: Scope) -> bool:
+    cl = _header(scope, b"content-length")
+    if cl is not None:
+        return cl.strip() not in ("", "0")
+    return _header(scope, b"transfer-encoding") is not None
+
+
+class _Hardened:
+    """P55: wraps ``send`` for one standalone HTTP request and adds the hardening headers the
+    response does not set itself; ``started`` says whether the response has begun."""
+
+    def __init__(self, send: Send, path: str) -> None:
+        self._send = send
+        self._add = HARDENING if path.startswith(CODE_PREFIX) else HARDENING + FRAME_HARDENING
+        self.started = False
+
+    async def __call__(self, message) -> None:
+        if message["type"] == "http.response.start":
+            self.started = True
+            headers = list(message.get("headers") or [])
+            have = {bytes(k).lower() for k, _ in headers}
+            headers += [(k, v) for k, v in self._add if k not in have]
+            message = {**message, "headers": headers}
+        await self._send(message)
+
+
+async def _plain(send: Send, status: int, body: str) -> None:
+    data = json.dumps({"detail": body}).encode()
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(data)).encode())],
+    })
+    await send({"type": "http.response.body", "body": data})

@@ -1,0 +1,30 @@
+{
+ "hostname": "demo",
+ "latest_alarm_log_unique_id": 52782,
+ "status": true,
+ "now": 1741978800,
+ "alarms": {
+  "disk_space./srv/media.disk_space_usage": {
+   "id": 3016,
+   "name": "disk_space_usage",
+   "chart": "disk_space./srv/media",
+   "class": "Utilization",
+   "component": "Disk",
+   "type": "System",
+   "active": true,
+   "disabled": false,
+   "silenced": false,
+   "recipient": "sysadmin",
+   "units": "%",
+   "summary": "Disk /srv/media space usage",
+   "info": "Percentage of used space of the file system",
+   "status": "WARNING",
+   "last_status_change": 1741943094,
+   "last_updated": 1741978796,
+   "next_update": 1741978856,
+   "update_every": 60,
+   "value_string": "86.4%",
+   "value": 86.4
+  }
+ }
+}

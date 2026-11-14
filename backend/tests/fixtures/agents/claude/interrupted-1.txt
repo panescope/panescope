@@ -1,0 +1,30 @@
+  Lines in NOTES.md: 6                            
+  - The heading "Groceries" is 1 line.            
+  - The list of bread, eggs and apples is 3 lines.                                                  
+  - "Shop closes at six." and the blank line after it are 2 lines.                                  
+
+  How I counted: I ran wc -l NOTES.md, which counts newline characters, so every line that ends in a line break counts once. I then read the file and grouped the lines myself, getting 1 + 3 + 2 = 6,   
+  which matches wc. A blank line still ends in a line break, so it counts like any other line even though it holds no text.                                                                              
+
+✻ Worked for 9s · done 9:21 AM                                                                                                                                                                           
+                                                                                                                                                                                                         
+❯ Create a file todo.txt containing the word milk. Do not do anything else.                                                                                                                              
+                                                  
+● Write(/home/alice/scratch/cc-trial/todo.txt)                                                                                                                                                           
+  ⎿  User rejected write to /home/alice/scratch/cc-trial/todo.txt                                                                                                                                        
+      1 milk                                                                                        
+
+✻ Cogitated for 2s · done 9:23 AM                                                                                                                                                                        
+                                                  
+❯ Run the shell command: mkdir -p out                                                                                                                                                                    
+                                                  
+● Bash(mkdir -p out)                                                                                                                                                                                     
+  ⎿  Interrupted · What should Claude do instead?                                                                                                                                                        
+
+✻ Worked for 2s · done 9:24 AM                                                                                                                                                                           
+                                                                                                                                                                                           32118 tokens  
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                                                                                                                                                                        
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/claude                                                             
+  ⏸ manual mode on                                                                                  

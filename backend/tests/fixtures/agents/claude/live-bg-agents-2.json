@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "working",
+ "seconds_since_output": 0.5,
+ "note": "'\u273b Waiting for 4 background agents to finish', background-agent rows below the input box; content invented (P57)",
+ "version": "2.1.319 (Claude Code)",
+ "size": "201x36"
+}

@@ -1,0 +1,944 @@
+"""P44: every route refuses, in every auth mode.
+
+``TABLE`` lists every route of the app: each HTTP method of each path, each websocket, the
+``/code`` mount, the SPA fallback, and the Google paths ``/auth/*`` (answered by the
+middleware, ``oidc.PATHS``). ``test_table_covers_every_route`` walks ``app.routes`` and fails
+on a route without an entry (or an entry without a route), so a new route cannot skip this file.
+
+Three modes, one app each, built once per module in a temp $HOME (CA, server cert, devices
+``alice`` and revoked ``old-phone``, a device ``alice`` of a foreign CA) and a temp toml that
+turns the SPA on: ``proxy`` (D8), ``standalone`` with certificates only (P38, P40 (2), P42) and
+``google`` (standalone plus the fake provider of test_google_login.py, P42, P43).
+
+A probe replaces the app behind ``GateMiddleware``: it never runs a handler, it records
+that a request got past the gate and answers 200 (``x-probe: reached``) or accepts the
+websocket. A refusal is the gate's status (or a websocket close before accept) **and** an
+untouched probe; each mode's control case (valid credentials, right Origin and content type)
+reaches the probe on every route, so no refusal is vacuous. The gate must be the only user
+middleware with nothing but the framework's own layers outside it, so no endpoint can be served
+before it without failing the run.
+
+P49: with Google off, standalone asks for the certificate as optional, so a browser without one
+is refused here and not at the handshake. ``none`` is that case on every route; a refused browser
+navigation must get the readable refusal page (403, no script, the CA's name), everything else the
+plain JSON 403 (``refusal_kind``), and ``test_real_server_standalone`` repeats it over real TLS.
+
+P55 rides along: every HTTP answer above (refusals, the probe, the login page) is checked for the
+hardening headers, present in standalone and google (without the frame pair under ``/code/``), absent
+in proxy; a value the response set itself stays (``test_p55_*``).
+
+ASGI-level cases inject the TLS scope extension (P39) directly; ``test_real_server_*`` repeat
+the core cases per mode against uvicorn on 127.0.0.1:<ephemeral> (never 0.0.0.0 or a LAN address):
+plain HTTP for proxy and for the P38 (b) refusal of standalone, real TLS with the P39
+protocols for standalone and google.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import io
+import socket
+import ssl
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+import pytest
+import uvicorn
+from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi import FastAPI
+from starlette.routing import Mount, Route, WebSocketRoute, compile_path
+from websockets.exceptions import InvalidStatus
+from websockets.sync.client import connect as ws_connect
+
+from panescope import config, oidc, tls, tlsctx
+from panescope.cli import cert
+from panescope.config import Settings
+from panescope.main import create_app
+from panescope.security import GOOGLE_PATHS, MUTATING, GateMiddleware
+from tests.conftest import ORIGIN, SECRET
+from tests.test_google_login import ALICE, CLIENT_ID, CLIENT_SECRET, FakeGoogle
+from tests.test_standalone_auth import _leaf
+
+# ------------------------------------------------------------------ the coverage table
+# key: "<METHOD> <path>" for HTTP, "WS <path>", "MOUNT <path>", "AUTH <path>" (oidc.PATHS).
+# value: None = probe the path with its {params} filled in; else the list of (method, sample).
+TABLE: dict[str, list[tuple[str, str]] | None] = {
+    "GET /api/health": None,
+    "GET /api/whoami": None,
+    "GET /api/instance": None,
+    "WS /ws/echo": None,
+    "GET /api/sessions": None,
+    "POST /api/sessions": None,
+    "GET /api/panes/{n}/capture": None,
+    "POST /api/panes/{n}/keys": None,
+    "PATCH /api/sessions/{n}": None,
+    "DELETE /api/sessions/{n}": None,
+    "PATCH /api/windows/{n}": None,
+    "DELETE /api/windows/{n}": None,
+    "DELETE /api/panes/{n}": None,
+    "WS /ws/events": None,
+    "WS /ws/term/{n}": None,
+    "GET /api/system/catalog": None,
+    "GET /api/system/data": None,
+    "GET /api/system/alarms": None,
+    "GET /api/system/processes": None,
+    "GET /api/system/history/search": None,
+    "GET /api/system/history/proc/{proc_id}": None,
+    "GET /api/system/history/runs": None,
+    "GET /api/system/history/facets": None,
+    "GET /api/system/recorder": None,
+    "GET /api/storage/mounts": None,
+    "GET /api/storage/tree": None,
+    "GET /api/storage/trend": None,
+    "GET /api/storage/scans": None,
+    "POST /api/storage/scan": None,
+    "POST /api/storage/scan/cancel": None,
+    "GET /api/files/list": None,
+    "GET /api/files/stat": None,
+    "GET /api/files/text": None,
+    "PUT /api/files/text": None,
+    "GET /api/files/download": None,
+    "GET /api/files/raw": None,
+    "POST /api/files/mkdir": None,
+    "POST /api/files/rename": None,
+    "POST /api/files/delete": None,
+    "POST /api/files/upload": None,  # D54: octet-stream, Origin still checked
+    "GET /api/projects": None,
+    "GET /api/projects/detail": None,
+    "PUT /api/projects/override": None,
+    "GET /api/code/status": None,
+    "POST /api/code/stop": None,
+    "GET /api/decisions": [("GET", "/api/decisions"), ("GET", "/api/decisions?folder=/home/demo/x")],  # the folder filter
+    "GET /api/decisions/{did}": None,
+    "POST /api/decisions/{did}/answer": None,
+    "POST /api/decisions/{did}/object": None,  # a flag's objection
+    "MOUNT /code": [("GET", "/code/"), ("POST", "/code/stable-x/upload"), ("WS", "/code/stable-x")],  # D78
+    "GET /": None,
+    "HEAD /": None,
+    "GET /{path:path}": [("GET", "/projects/demo"), ("GET", "/assets/index.js")],  # SPA fallback (P23)
+    "HEAD /{path:path}": [("HEAD", "/projects/demo")],
+    "AUTH /auth/login": [("GET", "/auth/login")],  # P43: answered by the middleware, not a route
+    "AUTH /auth/callback": [("GET", "/auth/callback")],
+    "AUTH /auth/logout": [("POST", "/auth/logout")],
+}
+
+
+def walk(routes, prefix: str = "") -> list[str]:
+    """Every route as a TABLE key; an unknown route type fails rather than being skipped."""
+    out: list[str] = []
+    for r in routes:
+        if hasattr(r, "original_router") and hasattr(r, "include_context"):  # FastAPI >= 0.16x include
+            out += walk(r.original_router.routes, prefix + r.include_context.prefix)
+        elif isinstance(r, Mount):
+            out.append(f"MOUNT {prefix}{r.path}")
+        elif isinstance(r, WebSocketRoute) or type(r).__name__ == "APIWebSocketRoute":
+            out.append(f"WS {prefix}{r.path}")
+        elif isinstance(r, Route) or type(r).__name__ == "APIRoute":
+            out += [f"{m} {prefix}{r.path}" for m in sorted(r.methods or ())]
+        else:
+            raise AssertionError(f"route type {type(r).__name__} at {prefix}: teach walk() and TABLE about it")
+    return out
+
+
+assert GOOGLE_PATHS == oidc.PATHS  # the middleware dispatches exactly the paths oidc answers
+
+
+def missing_from_table(app: FastAPI) -> tuple[set[str], set[str]]:
+    """(routes without a TABLE entry, TABLE entries without a route)."""
+    walked = set(walk(app.routes)) | {f"AUTH {p}" for p in GOOGLE_PATHS}
+    return walked - set(TABLE), set(TABLE) - walked
+
+
+def _fill(pattern: str) -> str:
+    _, _, conv = compile_path(pattern)
+    sample = pattern
+    for name in conv:
+        sample = sample.replace(f"{{{name}:path}}", "x/y").replace(f"{{{name}}}", "1")
+    return sample
+
+
+def targets() -> list[tuple[str, str, str]]:
+    """(TABLE key, method or WS, sample path)."""
+    out = []
+    for key, samples in TABLE.items():
+        kind, pattern = key.split(" ", 1)
+        if samples is None:
+            samples = [(kind if kind != "WS" else "WS", _fill(pattern))]
+        out += [(key, m, p) for m, p in samples]
+    return out
+
+
+TARGETS = targets()
+ROUTE_TARGETS = [t for t in TARGETS if not t[0].startswith("AUTH ")]
+AUTH_TARGETS = [t for t in TARGETS if t[0].startswith("AUTH ")]
+
+
+# ------------------------------------------------------------------ the world: PKI, toml, apps
+
+class Probe:
+    """Stands in for the app behind the gate: records what got past, never runs a handler.
+    ``own``: headers the probe's HTTP answer sets itself (P55: the gate must keep them)."""
+
+    def __init__(self):
+        self.reached: list[tuple] = []
+        self.own: list[tuple[bytes, bytes]] = []
+
+    async def __call__(self, scope, receive, send):
+        self.reached.append((scope["type"], scope.get("method"), scope["path"], dict(scope.get("state") or {})))
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"x-probe", b"reached"), (b"content-length", b"7"), *self.own]})
+            await send({"type": "http.response.body", "body": b"reached"})
+        elif scope["type"] == "websocket":
+            await receive()
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.close", "code": 1000})
+
+
+FRAMEWORK_OUTSIDE = ["ServerErrorMiddleware", "ExceptionTelemetryMiddleware"]  # Starlette, FastAPI 0.16x
+
+
+def _install_probe(app: FastAPI) -> Probe:
+    # the gate is the only user middleware, so nothing but Starlette's ServerErrorMiddleware wraps it:
+    # an endpoint answered by a middleware outside the gate would never reach a TABLE row
+    assert [m.cls for m in app.user_middleware] == [GateMiddleware], app.user_middleware
+    app.middleware_stack = app.build_middleware_stack()
+    node, outside = app.middleware_stack, []
+    while not isinstance(node, GateMiddleware):
+        outside.append(type(node).__name__)
+        node = node.app
+    assert outside == FRAMEWORK_OUTSIDE, f"only the framework's own layers may wrap the gate: {outside}"
+    probe = Probe()
+    node.app = probe
+    return probe
+
+
+@dataclass
+class World:
+    pki: dict
+    apps: dict
+    probes: dict
+    google: oidc.GoogleAuth
+    fake: FakeGoogle
+    pems: dict
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    mp = pytest.MonkeyPatch()
+    root = tmp_path_factory.mktemp("routesec")
+    q = io.StringIO()
+    try:
+        mp.setenv("HOME", str(root / "foreign"))
+        (root / "foreign").mkdir()
+        cert.init(out=q)
+        foreign = cert.new("alice", out=q)["dir"]  # same name, another CA
+        mp.setenv("HOME", str(root / "home"))
+        (root / "home").mkdir()
+        spa = root / "spa"
+        (spa / "assets").mkdir(parents=True)
+        (spa / "index.html").write_text("<!doctype html><title>spa</title>")
+        (spa / "assets" / "index.js").write_text("x")
+        cfg = root / "panescope.toml"
+        cfg.write_text(f'[web]\nstatic_dir = "{spa}"\n')
+        mp.setenv("PANESCOPE_CONFIG", str(cfg))
+        config.reload()
+        ca = cert.init(out=q)
+        cert.server([], out=q)
+        alice = cert.new("alice", out=q)["dir"]
+        old = cert.new("old-phone", out=q)["dir"]
+        cert.revoke("old-phone", out=q)
+        pki = {"ca": ca, "device": alice, "revoked": old, "foreign": foreign}
+        pems = {
+            "device": (alice / "cert.pem").read_text(),
+            "revoked": (old / "cert.pem").read_text(),
+            "foreign": (foreign / "cert.pem").read_text(),
+            "expired": _leaf(None, days=(-10, -1)),
+            "forged": _leaf(None, key=ec.generate_private_key(ec.SECP256R1())),  # our issuer name, not our key
+        }
+        fake = FakeGoogle()
+        g = oidc.GoogleAuth(CLIENT_ID, CLIENT_SECRET, ORIGIN, oidc.AllowList([ALICE]), fake.provider)
+        standalone = Settings(secret="", allowed_origin=ORIGIN, auth_mode="standalone")
+        apps = {"proxy": create_app(Settings(SECRET, ORIGIN)),
+                "standalone": create_app(standalone, google=None),
+                "google": create_app(standalone, google=g)}
+        probes = {m: _install_probe(a) for m, a in apps.items()}
+        yield World(pki, apps, probes, g, fake, pems)
+    finally:
+        mp.undo()
+        config.reload()
+
+
+# ------------------------------------------------------------------ an ASGI request, by hand
+
+@dataclass
+class Result:
+    status: int | str  # HTTP status, or "close" / "accept" for a websocket
+    reached: bool
+    body: bytes
+    headers: list
+
+
+def _tls(chain=(), error=None) -> dict:
+    return {"client_cert_chain": list(chain), "client_cert_name": None, "client_cert_error": error,
+            "tls_version": 0x0304, "server_cert": None, "cipher_suite": None}
+
+
+def call(w: World, mode: str, method: str, path: str, headers: dict, tls_ext, qs: bytes = b"") -> Result:
+    probe = w.probes[mode]
+    probe.reached.clear()
+    if "?" in path and not qs:  # a TABLE sample with a query (the real-server cases send it in the URL)
+        path, q = path.split("?", 1)
+        qs = q.encode()
+    out, exc = asgi(w.apps[mode], method, path, headers, tls_ext, qs)
+    if exc is not None:
+        raise exc
+    first = out[0]
+    if method == "WS":
+        status = first["type"].split(".")[1]
+        assert not _named(first.get("headers") or [], P55), first  # P55 leaves websockets alone
+        return Result(status, bool(probe.reached), b"", [])
+    body = b"".join(m.get("body", b"") for m in out if m["type"] == "http.response.body")
+    return Result(first["status"], bool(probe.reached), body, first.get("headers", []))
+
+
+def asgi(app, method: str, path: str, headers: dict, tls_ext, qs: bytes = b"") -> tuple[list, Exception | None]:
+    """Run one request through ``app``: (the messages it sent, the exception it raised or None)."""
+    h = [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in headers.items()]
+    kind = "websocket" if method == "WS" else "http"
+    scope = {"type": kind, "asgi": {"version": "3.0"}, "http_version": "1.1", "path": path,
+             "raw_path": path.encode(), "root_path": "", "query_string": qs, "headers": h,
+             "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8765),
+             "scheme": ("https" if kind == "http" else "wss") if tls_ext is not None else
+             ("http" if kind == "http" else "ws")}
+    if kind == "http":
+        scope["method"] = method
+    else:
+        scope["subprotocols"] = []
+    if tls_ext is not None:
+        scope["extensions"] = {"tls": tls_ext}
+    out: list = []
+    sent_request = False
+
+    async def receive():
+        nonlocal sent_request
+        if kind == "websocket":
+            if not sent_request:
+                sent_request = True
+                return {"type": "websocket.connect"}
+            return {"type": "websocket.disconnect", "code": 1000}
+        if not sent_request:
+            sent_request = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        out.append(msg)
+
+    try:
+        asyncio.run(app(scope, receive, send))
+    except Exception as e:  # noqa: BLE001 - handed to the caller
+        return out, e
+    return out, None
+
+
+# ------------------------------------------------------------------ P55: the hardening headers
+
+P55 = {b"x-content-type-options": b"nosniff", b"referrer-policy": b"same-origin", b"x-frame-options": b"DENY",
+       b"content-security-policy": b"frame-ancestors 'none'"}
+FRAME = (b"x-frame-options", b"content-security-policy")  # left out under /code/ (the editor frames itself)
+LOGIN_OWN = {k: v for k, v in oidc._PAGE_HEADERS if k in P55}  # oidc pages set all four themselves
+
+
+def _named(headers, names) -> dict[bytes, bytes]:
+    """The headers called one of ``names``; a name sent twice fails (a duplicate is no kept value)."""
+    got: dict[bytes, bytes] = {}
+    for k, v in headers:
+        k = bytes(k).lower()
+        if k in names:
+            assert k not in got, f"{k!r} sent twice: {got[k]!r}, {v!r}"
+            got[k] = bytes(v)
+    return got
+
+
+def assert_p55(mode: str, path: str, headers, own: dict | None = None) -> None:
+    """P55 on one HTTP answer: proxy adds nothing; standalone (with or without Google) adds the four,
+    the frame pair not under /code/, and keeps every one the answer set itself (``own``)."""
+    own = dict(own or {})
+    if mode == "proxy":
+        want = own
+    else:
+        want = {k: v for k, v in P55.items() if not (path.startswith("/code/") and k in FRAME)}
+        if b"content-security-policy" in own:
+            want.pop(b"content-security-policy", None)
+        want.update(own)
+    assert _named(headers, P55) == want, (mode, path, headers)
+
+
+def _ctype(method: str, path: str) -> dict:
+    if method not in MUTATING:
+        return {}
+    if path.startswith("/code/"):
+        return {"Content-Type": "multipart/form-data"}  # D78: free
+    if method == "POST" and path == "/api/files/upload":
+        return {"Content-Type": "application/octet-stream"}  # D54
+    return {"Content-Type": "application/json"}
+
+
+FORGED_PROXY = {"X-Panescope-Secret": SECRET, "X-Auth-Email": ALICE, "X-Auth-Cert-Subject": "O=panescope,CN=alice"}
+
+
+def _session(w: World, email: str = ALICE) -> str:
+    return w.google._new_session(email)
+
+
+def _sid(w: World, cookie: str) -> str:
+    return w.google._unsign("session", cookie)["sid"]
+
+
+# Each case: (headers, tls extension or None) for a mode; ``origin`` False = the case sets its own.
+def creds(w: World, mode: str, case: str) -> tuple[dict, dict | None]:
+    dev = [w.pems["device"]]
+    if case == "control":
+        if mode == "proxy":
+            return {"X-Panescope-Secret": SECRET}, None
+        if mode == "standalone":
+            return {}, _tls(dev)
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls()
+    if case == "control_cert":  # google mode, a device certificate instead of a session
+        return {}, _tls(dev)
+    if case == "none":
+        return {}, (None if mode == "proxy" else _tls())
+    if case == "old_header":  # the right secret under the header's name of versions before 0.1: refused
+        return {"X-Panel-Secret": SECRET, "X-Auth-Email": ALICE}, None
+    if case == "wrong_secret":
+        return {"X-Panescope-Secret": "x" * 40, "X-Auth-Email": ALICE}, None
+    if case == "standalone_creds":  # proxy mode: a verified cert and a session cookie, no secret
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls(dev)
+    if case == "plain_http":  # no TLS extension: forged proxy headers and a valid session cookie
+        return {**FORGED_PROXY, "Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, None
+    if case == "proxy_headers":
+        return dict(FORGED_PROXY), _tls()
+    if case in ("foreign_ca", "revoked", "expired_cert", "forged_cert"):
+        return {}, _tls([w.pems[case.removesuffix("_ca").removesuffix("_cert")]])
+    if case == "cert_error":
+        return {}, _tls(dev, error="SSLError: certificate verify failed")
+    if case == "session_expired":
+        c = _session(w)
+        w.google._sessions[_sid(w, c)].expires = time.time() - 1
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={c}"}, _tls()
+    if case == "session_forged":
+        other = oidc.GoogleAuth(CLIENT_ID, CLIENT_SECRET, ORIGIN, oidc.AllowList([ALICE]), w.fake.provider)
+        c = _session(w)
+        data = w.google._unsign("session", c)
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={other._sign('session', data)}"}, _tls()
+    if case == "session_tampered":  # a real session's body with another email, the old MAC
+        c = _session(w)
+        data = w.google._unsign("session", c)
+        body = oidc._b64e(oidc.json.dumps({**data, "email": "mallory@example.com"}, separators=(",", ":")).encode())
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={body}.{c.split('.')[1]}"}, _tls()
+    if case == "session_logged_out":
+        c = _session(w)
+        del w.google._sessions[_sid(w, c)]
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={c}"}, _tls()
+    if case == "session_disallowed":  # a session whose email is not on the allow-list
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w, 'mallory@example.com')}"}, _tls()
+    if case == "session_no_google":  # certs-only mode ignores a well-formed session cookie
+        return {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls()
+    raise AssertionError(case)
+
+
+CRED_CASES = {
+    "proxy": ["none", "old_header", "wrong_secret", "standalone_creds"],
+    "standalone": ["none", "plain_http", "proxy_headers", "foreign_ca", "revoked", "expired_cert", "forged_cert",
+                   "cert_error", "session_no_google"],
+    "google": ["none", "plain_http", "proxy_headers", "foreign_ca", "revoked", "expired_cert", "forged_cert",
+               "cert_error", "session_expired", "session_forged", "session_tampered", "session_logged_out",
+               "session_disallowed"],
+}
+ORIGINS = {"origin_missing": None, "origin_evil": "https://evil.example",
+           "origin_http": ORIGIN.replace("https://", "http://"), "origin_suffix": ORIGIN + ".evil.example"}
+CONTROLS = {"proxy": ["control"], "standalone": ["control"], "google": ["control", "control_cert"]}
+
+
+def expected_refusal(mode: str, case: str, method: str, path: str, tls_ext) -> int | str:
+    if method == "WS":
+        return "close"
+    if case.startswith("origin_"):
+        return 403
+    if mode == "proxy":
+        return 403 if case == "wrong_secret" else 401
+    if (mode == "google" and method == "GET" and tls_ext is not None
+            and not path.startswith(("/api/", "/ws/"))):
+        return 401  # a browser navigation gets the login page (P43)
+    return 403
+
+
+def refusal_kind(mode: str, case: str, method: str, path: str, tls_ext) -> str | None:
+    """P49, standalone with Google off: "page" for a refused browser navigation over TLS,
+    "json" for every other HTTP refusal of the gate; None where this does not apply."""
+    if mode != "standalone" or method == "WS" or case.startswith("origin_"):
+        return None
+    if tls_ext is not None and method == "GET" and not path.startswith(("/api/", "/ws/")):
+        return "page"
+    return "json"
+
+
+def ca_cn(w: World) -> str:
+    from cryptography import x509 as _x509
+    from cryptography.x509.oid import NameOID as _NameOID
+    c = _x509.load_pem_x509_certificate((w.pki["ca"] / "ca.crt").read_bytes())
+    return c.subject.get_attributes_for_oid(_NameOID.COMMON_NAME)[0].value
+
+
+def assert_refusal_page(w: World, body: bytes, sent: bool) -> None:
+    text = body.decode()
+    assert "A device certificate is required." in text and "<script" not in text.lower(), text
+    assert f"<b>{ca_cn(w)}</b>" in text and ".p12" in text and "Remove a revoked certificate" in text, text
+    assert ("sent no client certificate" in text) is (not sent), text
+
+
+def _cases():
+    out = []
+    for mode in ("proxy", "standalone", "google"):
+        for key, method, path in ROUTE_TARGETS:
+            if mode == "google" and key.startswith("AUTH "):
+                continue
+            for case in CRED_CASES[mode] + CONTROLS[mode]:
+                out.append(pytest.param(mode, method, path, case, id=f"{mode}-{method} {path}-{case}"))
+            if method in MUTATING or method == "WS":
+                for case in ORIGINS:
+                    out.append(pytest.param(mode, method, path, case, id=f"{mode}-{method} {path}-{case}"))
+    for mode in ("proxy", "standalone"):  # with Google off, /auth/* are ordinary paths
+        for key, method, path in AUTH_TARGETS:
+            for case in CRED_CASES[mode] + CONTROLS[mode] + (list(ORIGINS) if method in MUTATING else []):
+                out.append(pytest.param(mode, method, path, case, id=f"{mode}-{method} {path}-{case}"))
+    return out
+
+
+# ------------------------------------------------------------------ the guard
+
+def test_table_covers_every_route(world):
+    for mode, app in world.apps.items():
+        missing, stale = missing_from_table(app)
+        assert not missing, f"{mode}: routes without an entry in TABLE (add them, P44): {sorted(missing)}"
+        assert not stale, f"{mode}: TABLE entries without a route: {sorted(stale)}"
+    # walk() agrees with FastAPI's own view of the HTTP routes, where that view exists
+    for r in world.apps["proxy"].routes:
+        for ctx in getattr(r, "effective_route_contexts", lambda: [])():
+            for m in ctx.methods or ():
+                assert f"{m} {ctx.path}" in TABLE, (m, ctx.path)
+
+
+def test_guard_catches_a_new_route_and_a_new_method(world):
+    app = create_app(Settings(SECRET, ORIGIN))
+    assert missing_from_table(app) == (set(), set())
+
+    @app.get("/api/sneaky")
+    def sneaky():
+        return {}
+
+    @app.websocket("/ws/sneaky")
+    async def sneaky_ws(ws):
+        await ws.close()
+
+    app.mount("/sneaky", FastAPI())
+    app.router.add_route("/api/health", lambda r: None, methods=["DELETE"])
+    missing, stale = missing_from_table(app)
+    assert missing == {"GET /api/sneaky", "WS /ws/sneaky", "MOUNT /sneaky", "DELETE /api/health"} and not stale
+
+
+def test_walk_refuses_an_unknown_route_type():
+    class Odd:
+        path = "/odd"
+    with pytest.raises(AssertionError, match="Odd"):
+        walk([Odd()])
+
+
+def test_samples_match_their_route():
+    for key, method, path in TARGETS:
+        kind, pattern = key.split(" ", 1)
+        if kind == "MOUNT":
+            assert path.startswith(pattern + "/"), (key, path)
+        elif kind == "AUTH":
+            assert path == pattern and method in ("GET", "POST")
+        else:
+            assert compile_path(pattern)[0].fullmatch(path.split("?", 1)[0]), (key, path)  # a query is no part
+
+
+# ------------------------------------------------------------------ per route, per mode, per case
+
+@pytest.mark.parametrize("mode, method, path, case", _cases())
+def test_route_refuses(world, mode, method, path, case):
+    if case.startswith("origin_"):
+        headers, tls_ext = creds(world, mode, "control")
+        origin = ORIGINS[case]
+        if origin is not None:
+            headers["Origin"] = origin
+    else:
+        headers, tls_ext = creds(world, mode, case)
+        headers["Origin"] = ORIGIN
+    headers.update(_ctype(method, path))
+    headers.setdefault("Accept", "text/html,application/json,*/*")
+    r = call(world, mode, method, path, headers, tls_ext)
+    kind = None if case.startswith("control") else refusal_kind(mode, case, method, path, tls_ext)
+    if method != "WS":
+        own_page = (mode == "google" and r.status == 401) or kind == "page"
+        assert_p55(mode, path, r.headers, LOGIN_OWN if own_page else None)
+    if case.startswith("control"):
+        assert r.reached and r.status == (200 if method != "WS" else "accept"), r
+        state = world.probes[mode].reached[-1][3]
+        want = {"proxy": "unknown", "standalone": "cert:alice"}.get(mode, ALICE if case == "control" else "cert:alice")
+        assert state["identity"] == want, state
+        return
+    assert not r.reached, f"{case} got past the gate on {method} {path}"
+    want = expected_refusal(mode, case, method, path, tls_ext)
+    assert r.status == want, (r.status, r.body)
+    if want == 401 and mode == "google":
+        assert b"/auth/login" in r.body and b"<script" not in r.body
+    elif case.startswith("origin_") and method != "WS":
+        assert json.loads(r.body) == {"detail": "forbidden origin"}
+    if kind == "page":
+        assert dict(r.headers)[b"content-type"].startswith(b"text/html"), r.headers
+        assert_refusal_page(world, r.body, sent=bool(tls_ext["client_cert_chain"]) or tls_ext["client_cert_error"] is not None)
+    elif kind == "json":
+        assert json.loads(r.body) == {"detail": "forbidden"}, r.body
+
+
+# ------------------------------------------------------------------ P55 beyond the probe's plain answer
+
+OWN = [(b"Content-Security-Policy", b"default-src 'none'; sandbox"), (b"x-frame-options", b"SAMEORIGIN"),
+       (b"referrer-policy", b"no-referrer"), (b"X-Content-Type-Options", b"nosniff")]
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+@pytest.mark.parametrize("path", ["/api/sessions", "/code/x/y", "/projects/demo"])
+@pytest.mark.parametrize("own", [OWN, OWN[:1], OWN[1:2]], ids=["all", "csp", "xfo"])
+def test_p55_keeps_a_value_the_response_set(world, mode, path, own):
+    """A route's own value stays, once (file previews D56, login pages, the editor's SAMEORIGIN);
+    a CSP of its own means no frame-ancestors from the gate."""
+    probe = world.probes[mode]
+    probe.own = list(own)
+    try:
+        headers, tls_ext = creds(world, mode, "control")
+        r = call(world, mode, "GET", path, headers, tls_ext)
+    finally:
+        probe.own = []
+    assert r.reached and r.status == 200, r
+    assert_p55(mode, path, r.headers, {k.lower(): v for k, v in own})
+
+
+@pytest.fixture
+def real_standalone(world, tmp_path, monkeypatch):
+    """A standalone app with its real handlers (no probe), the SPA of ``world`` and a projects root."""
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a.png").write_bytes(b"\x89PNG....")
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", str(root))
+    app = create_app(Settings(secret="", allowed_origin=ORIGIN, auth_mode="standalone"), google=None)
+
+    def boom():
+        raise RuntimeError("boom")
+
+    app.add_api_route("/api/boom-p55", boom)  # not in TABLE: this app is not one of world's
+    app.router.routes.insert(0, app.router.routes.pop())  # ahead of the SPA's catch-all
+    return app
+
+
+@pytest.mark.parametrize("path, qs, status, own", [
+    ("/projects/demo", b"", 200, {}),  # the SPA's index.html (P23)
+    ("/assets/index.js", b"", 200, {}),
+    ("/api/files/raw", b"path=a.png", 200,  # a file preview keeps its own CSP (D56) and nosniff
+     {b"content-security-policy": b"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"}),
+    ("/api/files/raw", b"path=missing", 404,
+     {b"content-security-policy": b"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"}),
+    ("/api/no-such-route", b"", 404, {}),
+])
+def test_p55_on_real_handlers(world, real_standalone, path, qs, status, own):
+    out, exc = asgi(real_standalone, "GET", path, {}, _tls([world.pems["device"]]), qs)
+    assert exc is None and out[0]["status"] == status, (exc, out[:1])
+    assert_p55("standalone", path, out[0]["headers"], own)
+
+
+def test_p55_on_an_unhandled_error(world, real_standalone):
+    """The framework's 500 page sits outside the gate; the gate answers first, with the headers,
+    and the error still reaches the server's log."""
+    out, exc = asgi(real_standalone, "GET", "/api/boom-p55", {}, _tls([world.pems["device"]]))
+    assert isinstance(exc, RuntimeError) and out[0]["status"] == 500
+    assert [m for m in out if m["type"] == "http.response.start"] == out[:1]  # one answer, not two
+    assert_p55("standalone", "/api/boom-p55", out[0]["headers"])
+
+
+# ------------------------------------------------------------------ D24 fails closed
+
+ODD_METHODS = ["PROPFIND", "MKCOL", "post", "patch", "delete", "Put"]
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+@pytest.mark.parametrize("method", ODD_METHODS)
+@pytest.mark.parametrize("path", ["/code/x/y", "/api/sessions"])
+def test_any_other_method_needs_the_origin(world, mode, method, path):
+    """Every method but GET/HEAD/OPTIONS, in any case, is held to D24: a wrong or missing
+    Origin is refused before the app; with the Origin, /code is content-type free (D78)
+    and everything else still needs JSON."""
+    for origin in ORIGINS.values():
+        headers, tls_ext = creds(world, mode, "control")
+        headers["Content-Type"] = "application/json"
+        if origin is not None:
+            headers["Origin"] = origin
+        r = call(world, mode, method, path, headers, tls_ext)
+        assert r.status == 403 and not r.reached, (origin, r)
+        assert json.loads(r.body) == {"detail": "forbidden origin"}
+        assert_p55(mode, path, r.headers)
+    headers, tls_ext = creds(world, mode, "control")
+    headers.update({"Origin": ORIGIN, "Content-Type": "text/plain"})
+    r = call(world, mode, method, path, headers, tls_ext)
+    if path.startswith("/code/") or method.upper() == "DELETE":  # D78; a DELETE without a body
+        assert r.reached and r.status == 200, r
+    else:
+        assert r.status == 415 and not r.reached, r
+        headers["Content-Type"] = "application/json"
+        r = call(world, mode, method, path, headers, tls_ext)
+        assert r.reached and r.status == 200, r
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "head", "options"])
+def test_safe_methods_need_no_origin(world, mode, method):
+    headers, tls_ext = creds(world, mode, "control")
+    r = call(world, mode, method, "/code/x/y", headers, tls_ext)
+    assert r.reached and r.status == 200, r
+    assert_p55(mode, "/code/x/y", r.headers)
+
+
+# ------------------------------------------------------------------ /auth/* with Google on (P43)
+
+def _cookie(r: Result, name: str) -> str | None:
+    for k, v in r.headers:
+        if k == b"set-cookie" and v.decode().startswith(name + "=") and "Max-Age=0" not in v.decode():
+            return v.decode().split(";")[0].split("=", 1)[1]
+    return None
+
+
+@pytest.mark.parametrize("method, path", [(m, p) for _, m, p in AUTH_TARGETS])
+def test_auth_paths_refuse_plain_http(world, method, path):
+    headers = {**FORGED_PROXY, "Origin": ORIGIN, "Cookie": f"{oidc.SESSION_COOKIE}={_session(world)}"}
+    r = call(world, "google", method, path, headers, None)
+    assert r.status == 403 and not r.reached
+    assert_p55("google", path, r.headers)
+
+
+def test_auth_login_gives_no_session_and_wrong_methods(world):
+    r = call(world, "google", "GET", "/auth/login", {}, _tls())
+    assert r.status == 302 and not r.reached
+    assert_p55("google", "/auth/login", r.headers, LOGIN_OWN)
+    assert dict(r.headers)[b"location"].startswith(b"https://fake.test/auth?")
+    assert _cookie(r, oidc.SESSION_COOKIE) is None and _cookie(r, oidc.LOGIN_COOKIE)
+    for method, path in (("POST", "/auth/login"), ("POST", "/auth/callback"), ("GET", "/auth/logout")):
+        r = call(world, "google", method, path, {"Origin": ORIGIN}, _tls())
+        assert r.status == 405 and not r.reached, (method, path)
+        assert_p55("google", path, r.headers, LOGIN_OWN)
+    r = call(world, "google", "WS", "/auth/login", {"Origin": ORIGIN}, _tls())  # not a websocket route
+    assert r.status == "close" and not r.reached
+
+
+def _callback(w: World, *, state=None, cookie=True, **authorize_kw):
+    """A login at the fake provider, then the callback; (Result, (code, state, login cookie))."""
+    r = call(w, "google", "GET", "/auth/login", {}, _tls())
+    login = _cookie(r, oidc.LOGIN_COOKIE)
+    code, st = w.fake.authorize(dict(r.headers)[b"location"].decode(), **authorize_kw)
+    h = {"Cookie": f"{oidc.LOGIN_COOKIE}={login}"} if cookie else {}
+    qs = f"code={code}&state={st if state is None else state}".encode()
+    return call(w, "google", "GET", "/auth/callback", h, _tls(), qs), (code, st, login)
+
+
+@pytest.mark.parametrize("case", ["no_login_cookie", "state_mismatch", "disallowed_email", "forged_token",
+                                  "unverified_email", "wrong_aud"])
+def test_auth_callback_refuses(world, case):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    kw = {"no_login_cookie": {"cookie": False}, "state_mismatch": {"state": "not-the-state"},
+          "disallowed_email": {"email": "mallory@example.com"},
+          "forged_token": {"sign_with": rsa.generate_private_key(public_exponent=65537, key_size=2048)},
+          "unverified_email": {"tamper": lambda c: c.update(email_verified=False)},
+          "wrong_aud": {"tamper": lambda c: c.update(aud="other")}}[case]
+    r, _ = _callback(world, **kw)
+    assert r.status == 403 and not r.reached and _cookie(r, oidc.SESSION_COOKIE) is None
+    assert_p55("google", "/auth/callback", r.headers, LOGIN_OWN)
+
+
+def test_auth_callback_replay_refused(world):
+    r, (code, st, login) = _callback(world)
+    assert r.status == 303 and _cookie(r, oidc.SESSION_COOKIE)  # the control: a real login works once
+    r = call(world, "google", "GET", "/auth/callback", {"Cookie": f"{oidc.LOGIN_COOKIE}={login}"}, _tls(),
+             f"code={code}&state={st}".encode())
+    assert r.status == 403 and not r.reached and _cookie(r, oidc.SESSION_COOKIE) is None
+
+
+@pytest.mark.parametrize("origin", list(ORIGINS))
+def test_auth_logout_refuses_a_wrong_origin(world, origin):
+    c = _session(world)
+    h = {"Cookie": f"{oidc.SESSION_COOKIE}={c}", "Content-Type": "application/json"}
+    if ORIGINS[origin]:
+        h["Origin"] = ORIGINS[origin]
+    r = call(world, "google", "POST", "/auth/logout", h, _tls())
+    assert r.status == 403 and not r.reached
+    assert world.google.session({"headers": [(b"cookie", f"{oidc.SESSION_COOKIE}={c}".encode())]})  # still valid
+    r = call(world, "google", "POST", "/auth/logout", {**h, "Origin": ORIGIN}, _tls())  # the control
+    assert_p55("google", "/auth/logout", r.headers, LOGIN_OWN)
+    assert r.status == 200 and not world.google.session(
+        {"headers": [(b"cookie", f"{oidc.SESSION_COOKIE}={c}".encode())]})
+
+
+# ------------------------------------------------------------------ real servers, one pass per mode
+
+class Served:
+    def __init__(self, app, *, tls_on: bool):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))  # never 0.0.0.0 or a LAN address
+        self.port = self.sock.getsockname()[1]
+        kw = {}
+        if tls_on:
+            http, ws = tls.protocol_classes()
+            kw = {"http": http, "ws": ws,
+                  "ssl_context_factory": tlsctx.uvicorn_factory()}
+        self.scheme = "https" if tls_on else "http"
+        self.server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="critical", **kw))
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.sock]}, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        deadline = time.monotonic() + 10
+        while not self.server.started:
+            assert self.thread.is_alive() and time.monotonic() < deadline, "uvicorn did not start"
+            time.sleep(0.02)
+        return self
+
+    def __exit__(self, *exc):
+        self.server.should_exit = True
+        self.thread.join(10)
+        self.sock.close()
+
+    @property
+    def base(self) -> str:
+        return f"{self.scheme}://localhost:{self.port}"
+
+    def ws(self, path, ctx=None, headers=None, origin=ORIGIN) -> int:
+        """101 when the probe accepted, else the HTTP status of the refused handshake."""
+        url = f"{'wss' if ctx else 'ws'}://localhost:{self.port}{path}"
+        kw = {"ssl": ctx} if ctx else {}
+        try:
+            with ws_connect(url, origin=origin, additional_headers=headers or {}, open_timeout=5, **kw):
+                return 101
+        except InvalidStatus as e:
+            return e.response.status_code
+
+
+def _ctx(w: World, device: str | None = None) -> ssl.SSLContext:
+    ctx = ssl.create_default_context(cafile=str(w.pki["ca"] / "ca.crt"))
+    if device:
+        ctx.load_cert_chain(str(w.pki[device] / "cert.pem"), str(w.pki[device] / "key.pem"))
+    return ctx
+
+
+def _sweep(s: Served, w: World, mode: str, *, ok_ctx, ok_headers, bad_ctx, bad_headers, bad_status):
+    """Each route: refused with ``bad_*``; with ``ok_*`` a wrong Origin is refused on mutations and
+    websockets, and the right one reaches the probe."""
+    probe = w.probes[mode]
+    for key, method, path in ROUTE_TARGETS + (AUTH_TARGETS if mode != "google" else []):
+        probe.reached.clear()
+        if method == "WS":
+            assert s.ws(path, bad_ctx, bad_headers) == 403, (mode, path)
+            assert s.ws(path, ok_ctx, ok_headers, origin="https://evil.example") == 403, (mode, path)
+            assert not probe.reached, (mode, path)
+            assert s.ws(path, ok_ctx, ok_headers) == 101 and probe.reached, (mode, path)
+            continue
+        h = {"Origin": ORIGIN, **_ctype(method, path)}
+        with httpx.Client(verify=bad_ctx or True, timeout=5) as c:
+            r = c.request(method, s.base + path, headers={**h, **bad_headers})
+            assert r.status_code == bad_status, (mode, method, path)
+            assert_p55(mode, path, r.headers.raw)
+        with httpx.Client(verify=ok_ctx or True, timeout=5) as c:
+            if method in MUTATING:
+                r = c.request(method, s.base + path, headers={**h, **ok_headers, "Origin": "https://evil.example"})
+                assert r.status_code == 403, (mode, method, path)
+                assert_p55(mode, path, r.headers.raw)
+            assert not probe.reached, (mode, method, path)
+            r = c.request(method, s.base + path, headers={**h, **ok_headers})
+            assert r.status_code == 200 and r.headers.get("x-probe") == "reached", (mode, method, path)
+            assert_p55(mode, path, r.headers.raw)
+
+
+def test_real_server_proxy(world):
+    with Served(world.apps["proxy"], tls_on=False) as s:
+        _sweep(s, world, "proxy", ok_ctx=None, ok_headers={"X-Panescope-Secret": SECRET}, bad_ctx=None,
+               bad_headers={"X-Auth-Email": ALICE, "X-Panel-Secret": SECRET}, bad_status=401)
+
+
+def test_real_server_standalone(world):
+    with Served(world.apps["standalone"], tls_on=True) as s:
+        nocert = _ctx(world)
+        probe = world.probes["standalone"]
+        probe.reached.clear()
+        # CERT_OPTIONAL (P49) still fails a certificate that is sent: another CA, or revoked at start
+        for ctx in (_ctx(world, "foreign"), _ctx(world, "revoked")):
+            with pytest.raises((ssl.SSLError, httpx.TransportError, OSError)):
+                with httpx.Client(verify=ctx, timeout=5) as c:
+                    c.get(s.base + "/api/whoami")
+        assert not probe.reached
+        # no certificate: the handshake passes and the gate refuses it on every route (403, websockets too);
+        # with the device certificate a wrong Origin is refused and the right one reaches the probe
+        _sweep(s, world, "standalone", ok_ctx=_ctx(world, "device"), ok_headers={}, bad_ctx=nocert,
+               bad_headers={**FORGED_PROXY, "Cookie": f"{oidc.SESSION_COOKIE}={_session(world)}"}, bad_status=403)
+        # a browser navigation without a certificate gets the readable refusal; an API client the plain 403
+        probe.reached.clear()
+        with httpx.Client(verify=nocert, timeout=5) as c:
+            for path in ("/", "/projects/demo", "/code/"):
+                r = c.get(s.base + path, headers={"Accept": "text/html,*/*"})
+                assert r.status_code == 403 and r.headers["content-type"].startswith("text/html"), path
+                assert_refusal_page(world, r.content, sent=False)
+                assert_p55("standalone", path, r.headers.raw, LOGIN_OWN)
+            r = c.get(s.base + "/api/whoami", headers={"Accept": "text/html,*/*"})
+            assert r.status_code == 403 and r.json() == {"detail": "forbidden"}
+        assert not probe.reached
+
+
+@pytest.mark.parametrize("mode", ["standalone", "google"])
+def test_real_server_plain_http_in_standalone(world, mode):
+    """P38 (b): a hand-run plain uvicorn with a standalone app refuses everything, even from loopback
+    and even with the secret, the proxy's identity headers and a valid session cookie."""
+    bad = {**FORGED_PROXY, "Cookie": f"{oidc.SESSION_COOKIE}={_session(world)}"}
+    probe = world.probes[mode]
+    probe.reached.clear()
+    with Served(world.apps[mode], tls_on=False) as s:
+        with httpx.Client(timeout=5) as c:
+            for key, method, path in ROUTE_TARGETS + AUTH_TARGETS:
+                if method == "WS":
+                    assert s.ws(path, None, bad) == 403, path
+                    continue
+                r = c.request(method, s.base + path, headers={**bad, "Origin": ORIGIN, **_ctype(method, path)})
+                assert r.status_code == 403, (method, path)
+                assert_p55(mode, path, r.headers.raw)
+    assert not probe.reached
+
+
+def test_real_server_google(world):
+    with Served(world.apps["google"], tls_on=True) as s:
+        nocert = _ctx(world)
+        for dev in ("foreign", "revoked"):  # CERT_OPTIONAL still fails a presented bad certificate
+            with pytest.raises((ssl.SSLError, httpx.TransportError, OSError)):
+                with httpx.Client(verify=_ctx(world, dev), timeout=5) as c:
+                    c.get(s.base + "/api/whoami")
+        dead = _session(world)
+        del world.google._sessions[_sid(world, dead)]
+        live = {"Cookie": f"{oidc.SESSION_COOKIE}={_session(world)}"}
+        _sweep(s, world, "google", ok_ctx=nocert, ok_headers=live, bad_ctx=nocert,
+               bad_headers={"Cookie": f"{oidc.SESSION_COOKIE}={dead}", **FORGED_PROXY, "Accept": "application/json"},
+               bad_status=403)
+        with httpx.Client(verify=nocert, timeout=5, follow_redirects=False) as c:
+            assert c.get(s.base + "/auth/login").status_code == 302
+            assert c.post(s.base + "/auth/logout", headers={**live, "Origin": "https://evil.example"}).status_code == 403
+            assert c.get(s.base + "/auth/callback?code=x&state=y").status_code == 403

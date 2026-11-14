@@ -1,0 +1,2097 @@
+{
+ "hostname": "demo",
+ "version": "v1.45.3",
+ "update_every": 1,
+ "charts_count": 89,
+ "charts": {
+  "system.cpu": {
+   "id": "system.cpu",
+   "name": "system.cpu",
+   "type": "system",
+   "family": "cpu",
+   "context": "system.cpu",
+   "title": "Total CPU utilization (system.cpu)",
+   "units": "percentage",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "guest_nice": {
+     "name": "guest_nice"
+    },
+    "guest": {
+     "name": "guest"
+    },
+    "steal": {
+     "name": "steal"
+    },
+    "softirq": {
+     "name": "softirq"
+    },
+    "irq": {
+     "name": "irq"
+    },
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    },
+    "nice": {
+     "name": "nice"
+    },
+    "iowait": {
+     "name": "iowait"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.load": {
+   "id": "system.load",
+   "name": "system.load",
+   "type": "system",
+   "family": "load",
+   "context": "system.load",
+   "title": "System Load Average (system.load)",
+   "units": "load",
+   "chart_type": "line",
+   "update_every": 5,
+   "dimensions": {
+    "load1": {
+     "name": "load1"
+    },
+    "load5": {
+     "name": "load5"
+    },
+    "load15": {
+     "name": "load15"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.ram": {
+   "id": "system.ram",
+   "name": "system.ram",
+   "type": "system",
+   "family": "ram",
+   "context": "system.ram",
+   "title": "System RAM (system.ram)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "free": {
+     "name": "free"
+    },
+    "used": {
+     "name": "used"
+    },
+    "cached": {
+     "name": "cached"
+    },
+    "buffers": {
+     "name": "buffers"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.io": {
+   "id": "system.io",
+   "name": "system.io",
+   "type": "system",
+   "family": "disk",
+   "context": "system.io",
+   "title": "Disk I/O (system.io)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "in": {
+     "name": "in"
+    },
+    "out": {
+     "name": "out"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.net": {
+   "id": "system.net",
+   "name": "system.net",
+   "type": "system",
+   "family": "network",
+   "context": "system.net",
+   "title": "Physical Network (system.net)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.uptime": {
+   "id": "system.uptime",
+   "name": "system.uptime",
+   "type": "system",
+   "family": "uptime",
+   "context": "system.uptime",
+   "title": "System Uptime (system.uptime)",
+   "units": "seconds",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "uptime": {
+     "name": "uptime"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.processes": {
+   "id": "system.processes",
+   "name": "system.processes",
+   "type": "system",
+   "family": "processes",
+   "context": "system.processes",
+   "title": "System Processes (system.processes)",
+   "units": "processes",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "blocked": {
+     "name": "blocked"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.cpu_some_pressure": {
+   "id": "system.cpu_some_pressure",
+   "name": "system.cpu_some_pressure",
+   "type": "system",
+   "family": "cpu",
+   "context": "system.cpu_some_pressure",
+   "title": "CPU some pressure (system.cpu_some_pressure)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "some_10": {
+     "name": "some 10"
+    },
+    "some_60": {
+     "name": "some 60"
+    },
+    "some_300": {
+     "name": "some 300"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.cpu_full_pressure": {
+   "id": "system.cpu_full_pressure",
+   "name": "system.cpu_full_pressure",
+   "type": "system",
+   "family": "cpu",
+   "context": "system.cpu_full_pressure",
+   "title": "CPU full pressure (system.cpu_full_pressure)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "full_10": {
+     "name": "full 10"
+    },
+    "full_60": {
+     "name": "full 60"
+    },
+    "full_300": {
+     "name": "full 300"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.memory_some_pressure": {
+   "id": "system.memory_some_pressure",
+   "name": "system.memory_some_pressure",
+   "type": "system",
+   "family": "ram",
+   "context": "system.memory_some_pressure",
+   "title": "Memory some pressure (system.memory_some_pressure)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "some_10": {
+     "name": "some 10"
+    },
+    "some_60": {
+     "name": "some 60"
+    },
+    "some_300": {
+     "name": "some 300"
+    }
+   },
+   "chart_labels": {}
+  },
+  "system.io_some_pressure": {
+   "id": "system.io_some_pressure",
+   "name": "system.io_some_pressure",
+   "type": "system",
+   "family": "disk",
+   "context": "system.io_some_pressure",
+   "title": "I/O some pressure (system.io_some_pressure)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "some_10": {
+     "name": "some 10"
+    },
+    "some_60": {
+     "name": "some 60"
+    },
+    "some_300": {
+     "name": "some 300"
+    }
+   },
+   "chart_labels": {}
+  },
+  "mem.available": {
+   "id": "mem.available",
+   "name": "mem.available",
+   "type": "mem",
+   "family": "overview",
+   "context": "mem.available",
+   "title": "Available RAM for applications (mem.available)",
+   "units": "MiB",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    }
+   },
+   "chart_labels": {}
+  },
+  "disk.sda": {
+   "id": "disk.sda",
+   "name": "disk.sda",
+   "type": "disk",
+   "family": "sda",
+   "context": "disk.io",
+   "title": "Disk I/O Bandwidth (disk.sda)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "device": "sda",
+    "_collect_plugin": "proc.plugin"
+   }
+  },
+  "disk.sdb": {
+   "id": "disk.sdb",
+   "name": "disk.sdb",
+   "type": "disk",
+   "family": "sdb",
+   "context": "disk.io",
+   "title": "Disk I/O Bandwidth (disk.sdb)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "device": "sdb",
+    "_collect_plugin": "proc.plugin"
+   }
+  },
+  "disk.nvme0n1": {
+   "id": "disk.nvme0n1",
+   "name": "disk.nvme0n1",
+   "type": "disk",
+   "family": "nvme0n1",
+   "context": "disk.io",
+   "title": "Disk I/O Bandwidth (disk.nvme0n1)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "device": "nvme0n1",
+    "_collect_plugin": "proc.plugin"
+   }
+  },
+  "disk.nvme1n1": {
+   "id": "disk.nvme1n1",
+   "name": "disk.nvme1n1",
+   "type": "disk",
+   "family": "nvme1n1",
+   "context": "disk.io",
+   "title": "Disk I/O Bandwidth (disk.nvme1n1)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "device": "nvme1n1",
+    "_collect_plugin": "proc.plugin"
+   }
+  },
+  "disk.dm-0": {
+   "id": "disk.dm-0",
+   "name": "disk.dm-0",
+   "type": "disk",
+   "family": "dm-0",
+   "context": "disk.io",
+   "title": "Disk I/O Bandwidth (disk.dm-0)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "device": "dm-0",
+    "_collect_plugin": "proc.plugin"
+   }
+  },
+  "disk.loop3": {
+   "id": "disk.loop3",
+   "name": "disk.loop3",
+   "type": "disk",
+   "family": "loop3",
+   "context": "disk.io",
+   "title": "Disk I/O Bandwidth (disk.loop3)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "device": "loop3",
+    "_collect_plugin": "proc.plugin"
+   }
+  },
+  "disk_space./": {
+   "id": "disk_space./",
+   "name": "disk_space./",
+   "type": "disk_space",
+   "family": "/",
+   "context": "disk.space",
+   "title": "Disk Space Usage for / (disk_space./)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/"
+   }
+  },
+  "disk_space./boot": {
+   "id": "disk_space./boot",
+   "name": "disk_space./boot",
+   "type": "disk_space",
+   "family": "/boot",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /boot (disk_space./boot)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/boot"
+   }
+  },
+  "disk_space./boot/efi": {
+   "id": "disk_space./boot/efi",
+   "name": "disk_space./boot/efi",
+   "type": "disk_space",
+   "family": "/boot/efi",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /boot/efi (disk_space./boot/efi)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/boot/efi"
+   }
+  },
+  "disk_space./data": {
+   "id": "disk_space./data",
+   "name": "disk_space./data",
+   "type": "disk_space",
+   "family": "/data",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /data (disk_space./data)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/data"
+   }
+  },
+  "disk_space./srv/media": {
+   "id": "disk_space./srv/media",
+   "name": "disk_space./srv/media",
+   "type": "disk_space",
+   "family": "/srv/media",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /srv/media (disk_space./srv/media)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/srv/media"
+   }
+  },
+  "disk_space./run": {
+   "id": "disk_space./run",
+   "name": "disk_space./run",
+   "type": "disk_space",
+   "family": "/run",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /run (disk_space./run)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/run"
+   }
+  },
+  "disk_space./run/user/2000": {
+   "id": "disk_space./run/user/2000",
+   "name": "disk_space./run/user/2000",
+   "type": "disk_space",
+   "family": "/run/user/2000",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /run/user/2000 (disk_space./run/user/2000)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/run/user/2000"
+   }
+  },
+  "disk_space./var/snap/demo/common/ns": {
+   "id": "disk_space./var/snap/demo/common/ns",
+   "name": "disk_space./var/snap/demo/common/ns",
+   "type": "disk_space",
+   "family": "/var/snap/demo/common/ns",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /var/snap/demo/common/ns (disk_space./var/snap/demo/common/ns)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/var/snap/demo/common/ns"
+   }
+  },
+  "net.eth0": {
+   "id": "net.eth0",
+   "name": "net.eth0",
+   "type": "net",
+   "family": "eth0",
+   "context": "net.net",
+   "title": "Bandwidth (net.eth0)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "device": "eth0",
+    "interface_type": "real"
+   }
+  },
+  "net.eth1": {
+   "id": "net.eth1",
+   "name": "net.eth1",
+   "type": "net",
+   "family": "eth1",
+   "context": "net.net",
+   "title": "Bandwidth (net.eth1)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "device": "eth1",
+    "interface_type": "real"
+   }
+  },
+  "net.docker0": {
+   "id": "net.docker0",
+   "name": "net.docker0",
+   "type": "net",
+   "family": "docker0",
+   "context": "net.net",
+   "title": "Bandwidth (net.docker0)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "device": "docker0",
+    "interface_type": "virtual"
+   }
+  },
+  "net.lxcbr0": {
+   "id": "net.lxcbr0",
+   "name": "net.lxcbr0",
+   "type": "net",
+   "family": "lxcbr0",
+   "context": "net.net",
+   "title": "Bandwidth (net.lxcbr0)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "device": "lxcbr0",
+    "interface_type": "virtual"
+   }
+  },
+  "net.br-5d6e7f8091a2": {
+   "id": "net.br-5d6e7f8091a2",
+   "name": "net.br-5d6e7f8091a2",
+   "type": "net",
+   "family": "br-5d6e7f8091a2",
+   "context": "net.net",
+   "title": "Bandwidth (net.br-5d6e7f8091a2)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "device": "br-5d6e7f8091a2",
+    "interface_type": "virtual"
+   }
+  },
+  "net.veth4c5d6e7": {
+   "id": "net.veth4c5d6e7",
+   "name": "net.veth4c5d6e7",
+   "type": "net",
+   "family": "veth4c5d6e7",
+   "context": "net.net",
+   "title": "Bandwidth (net.veth4c5d6e7)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "device": "veth4c5d6e7",
+    "interface_type": "virtual"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_usage": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_usage",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_usage",
+   "type": "nvidia_smi",
+   "family": "pcie bandwidth usage",
+   "context": "nvidia_smi.gpu_pcie_bandwidth_usage",
+   "title": "PCI Express Bandwidth Usage (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_usage)",
+   "units": "B/s",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "rx": {
+     "name": "rx"
+    },
+    "tx": {
+     "name": "tx"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_utilization": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_utilization",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_utilization",
+   "type": "nvidia_smi",
+   "family": "pcie bandwidth utilization",
+   "context": "nvidia_smi.gpu_pcie_bandwidth_utilization",
+   "title": "PCI Express Bandwidth Utilization (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_pcie_bandwidth_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "rx": {
+     "name": "rx"
+    },
+    "tx": {
+     "name": "tx"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_gpu_utilization": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_gpu_utilization",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_gpu_utilization",
+   "type": "nvidia_smi",
+   "family": "gpu utilization",
+   "context": "nvidia_smi.gpu_gpu_utilization",
+   "title": "GPU Utilization (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_gpu_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "gpu": {
+     "name": "gpu"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_memory_utilization": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_memory_utilization",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_memory_utilization",
+   "type": "nvidia_smi",
+   "family": "memory utilization",
+   "context": "nvidia_smi.gpu_memory_utilization",
+   "title": "Memory Bandwidth Utilization (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_memory_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "memory": {
+     "name": "memory"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_frame_buffer_memory_usage": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_frame_buffer_memory_usage",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_frame_buffer_memory_usage",
+   "type": "nvidia_smi",
+   "family": "frame buffer memory usage",
+   "context": "nvidia_smi.gpu_frame_buffer_memory_usage",
+   "title": "Frame buffer memory usage (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_frame_buffer_memory_usage)",
+   "units": "B",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "free": {
+     "name": "free"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved": {
+     "name": "reserved"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_temperature": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_temperature",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_temperature",
+   "type": "nvidia_smi",
+   "family": "temperature",
+   "context": "nvidia_smi.gpu_temperature",
+   "title": "Temperature (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_temperature)",
+   "units": "Celsius",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "temperature": {
+     "name": "temperature"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_clock_freq": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_clock_freq",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_clock_freq",
+   "type": "nvidia_smi",
+   "family": "clock freq",
+   "context": "nvidia_smi.gpu_clock_freq",
+   "title": "Clock current frequency (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_clock_freq)",
+   "units": "MHz",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "graphics": {
+     "name": "graphics"
+    },
+    "mem": {
+     "name": "mem"
+    },
+    "sm": {
+     "name": "sm"
+    },
+    "video": {
+     "name": "video"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_power_draw": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_power_draw",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_power_draw",
+   "type": "nvidia_smi",
+   "family": "power draw",
+   "context": "nvidia_smi.gpu_power_draw",
+   "title": "Power draw (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_power_draw)",
+   "units": "Watts",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "power_draw": {
+     "name": "power_draw"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "0",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000a",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_usage": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_usage",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_usage",
+   "type": "nvidia_smi",
+   "family": "pcie bandwidth usage",
+   "context": "nvidia_smi.gpu_pcie_bandwidth_usage",
+   "title": "PCI Express Bandwidth Usage (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_usage)",
+   "units": "B/s",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "rx": {
+     "name": "rx"
+    },
+    "tx": {
+     "name": "tx"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_utilization": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_utilization",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_utilization",
+   "type": "nvidia_smi",
+   "family": "pcie bandwidth utilization",
+   "context": "nvidia_smi.gpu_pcie_bandwidth_utilization",
+   "title": "PCI Express Bandwidth Utilization (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_pcie_bandwidth_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "rx": {
+     "name": "rx"
+    },
+    "tx": {
+     "name": "tx"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_gpu_utilization": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_gpu_utilization",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_gpu_utilization",
+   "type": "nvidia_smi",
+   "family": "gpu utilization",
+   "context": "nvidia_smi.gpu_gpu_utilization",
+   "title": "GPU Utilization (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_gpu_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "gpu": {
+     "name": "gpu"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_memory_utilization": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_memory_utilization",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_memory_utilization",
+   "type": "nvidia_smi",
+   "family": "memory utilization",
+   "context": "nvidia_smi.gpu_memory_utilization",
+   "title": "Memory Bandwidth Utilization (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_memory_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "memory": {
+     "name": "memory"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_frame_buffer_memory_usage": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_frame_buffer_memory_usage",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_frame_buffer_memory_usage",
+   "type": "nvidia_smi",
+   "family": "frame buffer memory usage",
+   "context": "nvidia_smi.gpu_frame_buffer_memory_usage",
+   "title": "Frame buffer memory usage (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_frame_buffer_memory_usage)",
+   "units": "B",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "free": {
+     "name": "free"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved": {
+     "name": "reserved"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_temperature": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_temperature",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_temperature",
+   "type": "nvidia_smi",
+   "family": "temperature",
+   "context": "nvidia_smi.gpu_temperature",
+   "title": "Temperature (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_temperature)",
+   "units": "Celsius",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "temperature": {
+     "name": "temperature"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_clock_freq": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_clock_freq",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_clock_freq",
+   "type": "nvidia_smi",
+   "family": "clock freq",
+   "context": "nvidia_smi.gpu_clock_freq",
+   "title": "Clock current frequency (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_clock_freq)",
+   "units": "MHz",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "graphics": {
+     "name": "graphics"
+    },
+    "mem": {
+     "name": "mem"
+    },
+    "sm": {
+     "name": "sm"
+    },
+    "video": {
+     "name": "video"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_power_draw": {
+   "id": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_power_draw",
+   "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_power_draw",
+   "type": "nvidia_smi",
+   "family": "power draw",
+   "context": "nvidia_smi.gpu_power_draw",
+   "title": "Power draw (nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_power_draw)",
+   "units": "Watts",
+   "chart_type": "line",
+   "update_every": 10,
+   "dimensions": {
+    "power_draw": {
+     "name": "power_draw"
+    }
+   },
+   "chart_labels": {
+    "product_name": "NVIDIA Demo GPU 24GB",
+    "index": "1",
+    "uuid": "GPU-00000000-0000-4000-8000-00000000000b",
+    "_collect_module": "nvidia_smi"
+   }
+  },
+  "cgroup_build-box.cpu": {
+   "id": "cgroup_build-box.cpu",
+   "name": "cgroup_build-box.cpu",
+   "type": "cgroup_build-box",
+   "family": "cpu",
+   "context": "cgroup.cpu",
+   "title": "CPU Usage (100%% = 1 core) (cgroup_build-box.cpu)",
+   "units": "percentage",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "build-box"
+   }
+  },
+  "cgroup_build-box.mem": {
+   "id": "cgroup_build-box.mem",
+   "name": "cgroup_build-box.mem",
+   "type": "cgroup_build-box",
+   "family": "mem",
+   "context": "cgroup.mem",
+   "title": "Memory Usage (cgroup_build-box.mem)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    },
+    "cache": {
+     "name": "cache"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "build-box"
+   }
+  },
+  "cgroup_build-box.mem_usage": {
+   "id": "cgroup_build-box.mem_usage",
+   "name": "cgroup_build-box.mem_usage",
+   "type": "cgroup_build-box",
+   "family": "mem",
+   "context": "cgroup.mem_usage",
+   "title": "Used Memory (cgroup_build-box.mem_usage)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "ram": {
+     "name": "ram"
+    },
+    "swap": {
+     "name": "swap"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "build-box"
+   }
+  },
+  "cgroup_build-box.io": {
+   "id": "cgroup_build-box.io",
+   "name": "cgroup_build-box.io",
+   "type": "cgroup_build-box",
+   "family": "disk",
+   "context": "cgroup.io",
+   "title": "I/O Bandwidth (all disks) (cgroup_build-box.io)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "read": {
+     "name": "read"
+    },
+    "write": {
+     "name": "write"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "build-box"
+   }
+  },
+  "cgroup_build-box.pids_current": {
+   "id": "cgroup_build-box.pids_current",
+   "name": "cgroup_build-box.pids_current",
+   "type": "cgroup_build-box",
+   "family": "pids",
+   "context": "cgroup.pids_current",
+   "title": "Number of processes (cgroup_build-box.pids_current)",
+   "units": "pids",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "pids": {
+     "name": "pids"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "build-box"
+   }
+  },
+  "cgroup_build-box.net_eth0": {
+   "id": "cgroup_build-box.net_eth0",
+   "name": "cgroup_build-box.net_eth0",
+   "type": "cgroup_build-box",
+   "family": "net",
+   "context": "cgroup.net_net",
+   "title": "Bandwidth (cgroup_build-box.net_eth0)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "build-box",
+    "container_device": "eth0"
+   }
+  },
+  "cgroup_shop-api-1.cpu": {
+   "id": "cgroup_shop-api-1.cpu",
+   "name": "cgroup_shop-api-1.cpu",
+   "type": "cgroup_shop-api-1",
+   "family": "cpu",
+   "context": "cgroup.cpu",
+   "title": "CPU Usage (100%% = 1 core) (cgroup_shop-api-1.cpu)",
+   "units": "percentage",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "shop-api-1"
+   }
+  },
+  "cgroup_shop-api-1.mem": {
+   "id": "cgroup_shop-api-1.mem",
+   "name": "cgroup_shop-api-1.mem",
+   "type": "cgroup_shop-api-1",
+   "family": "mem",
+   "context": "cgroup.mem",
+   "title": "Memory Usage (cgroup_shop-api-1.mem)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    },
+    "cache": {
+     "name": "cache"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "shop-api-1"
+   }
+  },
+  "cgroup_shop-api-1.mem_usage": {
+   "id": "cgroup_shop-api-1.mem_usage",
+   "name": "cgroup_shop-api-1.mem_usage",
+   "type": "cgroup_shop-api-1",
+   "family": "mem",
+   "context": "cgroup.mem_usage",
+   "title": "Used Memory (cgroup_shop-api-1.mem_usage)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "ram": {
+     "name": "ram"
+    },
+    "swap": {
+     "name": "swap"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "shop-api-1"
+   }
+  },
+  "cgroup_shop-api-1.io": {
+   "id": "cgroup_shop-api-1.io",
+   "name": "cgroup_shop-api-1.io",
+   "type": "cgroup_shop-api-1",
+   "family": "disk",
+   "context": "cgroup.io",
+   "title": "I/O Bandwidth (all disks) (cgroup_shop-api-1.io)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "read": {
+     "name": "read"
+    },
+    "write": {
+     "name": "write"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "shop-api-1"
+   }
+  },
+  "cgroup_shop-api-1.pids_current": {
+   "id": "cgroup_shop-api-1.pids_current",
+   "name": "cgroup_shop-api-1.pids_current",
+   "type": "cgroup_shop-api-1",
+   "family": "pids",
+   "context": "cgroup.pids_current",
+   "title": "Number of processes (cgroup_shop-api-1.pids_current)",
+   "units": "pids",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "pids": {
+     "name": "pids"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "shop-api-1"
+   }
+  },
+  "cgroup_shop-api-1.net_eth0": {
+   "id": "cgroup_shop-api-1.net_eth0",
+   "name": "cgroup_shop-api-1.net_eth0",
+   "type": "cgroup_shop-api-1",
+   "family": "net",
+   "context": "cgroup.net_net",
+   "title": "Bandwidth (cgroup_shop-api-1.net_eth0)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "shop-api-1",
+    "container_device": "eth0"
+   }
+  },
+  "cgroup_pg-main.cpu": {
+   "id": "cgroup_pg-main.cpu",
+   "name": "cgroup_pg-main.cpu",
+   "type": "cgroup_pg-main",
+   "family": "cpu",
+   "context": "cgroup.cpu",
+   "title": "CPU Usage (100%% = 1 core) (cgroup_pg-main.cpu)",
+   "units": "percentage",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "pg-main"
+   }
+  },
+  "cgroup_pg-main.mem": {
+   "id": "cgroup_pg-main.mem",
+   "name": "cgroup_pg-main.mem",
+   "type": "cgroup_pg-main",
+   "family": "mem",
+   "context": "cgroup.mem",
+   "title": "Memory Usage (cgroup_pg-main.mem)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    },
+    "cache": {
+     "name": "cache"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "pg-main"
+   }
+  },
+  "cgroup_pg-main.mem_usage": {
+   "id": "cgroup_pg-main.mem_usage",
+   "name": "cgroup_pg-main.mem_usage",
+   "type": "cgroup_pg-main",
+   "family": "mem",
+   "context": "cgroup.mem_usage",
+   "title": "Used Memory (cgroup_pg-main.mem_usage)",
+   "units": "MiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "ram": {
+     "name": "ram"
+    },
+    "swap": {
+     "name": "swap"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "pg-main"
+   }
+  },
+  "cgroup_pg-main.io": {
+   "id": "cgroup_pg-main.io",
+   "name": "cgroup_pg-main.io",
+   "type": "cgroup_pg-main",
+   "family": "disk",
+   "context": "cgroup.io",
+   "title": "I/O Bandwidth (all disks) (cgroup_pg-main.io)",
+   "units": "KiB/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "read": {
+     "name": "read"
+    },
+    "write": {
+     "name": "write"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "pg-main"
+   }
+  },
+  "cgroup_pg-main.pids_current": {
+   "id": "cgroup_pg-main.pids_current",
+   "name": "cgroup_pg-main.pids_current",
+   "type": "cgroup_pg-main",
+   "family": "pids",
+   "context": "cgroup.pids_current",
+   "title": "Number of processes (cgroup_pg-main.pids_current)",
+   "units": "pids",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "pids": {
+     "name": "pids"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "pg-main"
+   }
+  },
+  "cgroup_pg-main.net_eth0": {
+   "id": "cgroup_pg-main.net_eth0",
+   "name": "cgroup_pg-main.net_eth0",
+   "type": "cgroup_pg-main",
+   "family": "net",
+   "context": "cgroup.net_net",
+   "title": "Bandwidth (cgroup_pg-main.net_eth0)",
+   "units": "kilobits/s",
+   "chart_type": "area",
+   "update_every": 1,
+   "dimensions": {
+    "received": {
+     "name": "received"
+    },
+    "sent": {
+     "name": "sent"
+    }
+   },
+   "chart_labels": {
+    "cgroup_name": "pg-main",
+    "container_device": "eth0"
+   }
+  },
+  "docker_local.containers_state": {
+   "id": "docker_local.containers_state",
+   "name": "docker_local.containers_state",
+   "type": "docker_local",
+   "family": "containers",
+   "context": "docker.containers_state",
+   "title": "Total number of Docker containers in various states (docker_local.containers_state)",
+   "units": "containers",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "paused": {
+     "name": "paused"
+    },
+    "exited": {
+     "name": "exited"
+    }
+   },
+   "chart_labels": {}
+  },
+  "docker_local.images_size": {
+   "id": "docker_local.images_size",
+   "name": "docker_local.images_size",
+   "type": "docker_local",
+   "family": "images",
+   "context": "docker.images_size",
+   "title": "Images size (docker_local.images_size)",
+   "units": "bytes",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "size": {
+     "name": "size"
+    }
+   },
+   "chart_labels": {}
+  },
+  "docker_local.container_build-box_state": {
+   "id": "docker_local.container_build-box_state",
+   "name": "docker_local.container_build-box_state",
+   "type": "docker_local",
+   "family": "containers",
+   "context": "docker.container_state",
+   "title": "Docker container state (docker_local.container_build-box_state)",
+   "units": "state",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "exited": {
+     "name": "exited"
+    },
+    "paused": {
+     "name": "paused"
+    },
+    "created": {
+     "name": "created"
+    },
+    "restarting": {
+     "name": "restarting"
+    },
+    "removing": {
+     "name": "removing"
+    },
+    "dead": {
+     "name": "dead"
+    }
+   },
+   "chart_labels": {
+    "container_name": "build-box"
+   }
+  },
+  "docker_local.container_shop-api-1_state": {
+   "id": "docker_local.container_shop-api-1_state",
+   "name": "docker_local.container_shop-api-1_state",
+   "type": "docker_local",
+   "family": "containers",
+   "context": "docker.container_state",
+   "title": "Docker container state (docker_local.container_shop-api-1_state)",
+   "units": "state",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "exited": {
+     "name": "exited"
+    },
+    "paused": {
+     "name": "paused"
+    },
+    "created": {
+     "name": "created"
+    },
+    "restarting": {
+     "name": "restarting"
+    },
+    "removing": {
+     "name": "removing"
+    },
+    "dead": {
+     "name": "dead"
+    }
+   },
+   "chart_labels": {
+    "container_name": "shop-api-1"
+   }
+  },
+  "docker_local.container_pg-main_state": {
+   "id": "docker_local.container_pg-main_state",
+   "name": "docker_local.container_pg-main_state",
+   "type": "docker_local",
+   "family": "containers",
+   "context": "docker.container_state",
+   "title": "Docker container state (docker_local.container_pg-main_state)",
+   "units": "state",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "exited": {
+     "name": "exited"
+    },
+    "paused": {
+     "name": "paused"
+    },
+    "created": {
+     "name": "created"
+    },
+    "restarting": {
+     "name": "restarting"
+    },
+    "removing": {
+     "name": "removing"
+    },
+    "dead": {
+     "name": "dead"
+    }
+   },
+   "chart_labels": {
+    "container_name": "pg-main"
+   }
+  },
+  "docker_local.container_nightly-etl_state": {
+   "id": "docker_local.container_nightly-etl_state",
+   "name": "docker_local.container_nightly-etl_state",
+   "type": "docker_local",
+   "family": "containers",
+   "context": "docker.container_state",
+   "title": "Docker container state (docker_local.container_nightly-etl_state)",
+   "units": "state",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "exited": {
+     "name": "exited"
+    },
+    "paused": {
+     "name": "paused"
+    },
+    "created": {
+     "name": "created"
+    },
+    "restarting": {
+     "name": "restarting"
+    },
+    "removing": {
+     "name": "removing"
+    },
+    "dead": {
+     "name": "dead"
+    }
+   },
+   "chart_labels": {
+    "container_name": "nightly-etl"
+   }
+  },
+  "docker_local.container_jovial_hopper_state": {
+   "id": "docker_local.container_jovial_hopper_state",
+   "name": "docker_local.container_jovial_hopper_state",
+   "type": "docker_local",
+   "family": "containers",
+   "context": "docker.container_state",
+   "title": "Docker container state (docker_local.container_jovial_hopper_state)",
+   "units": "state",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "running": {
+     "name": "running"
+    },
+    "exited": {
+     "name": "exited"
+    },
+    "paused": {
+     "name": "paused"
+    },
+    "created": {
+     "name": "created"
+    },
+    "restarting": {
+     "name": "restarting"
+    },
+    "removing": {
+     "name": "removing"
+    },
+    "dead": {
+     "name": "dead"
+    }
+   },
+   "chart_labels": {
+    "container_name": "jovial_hopper"
+   }
+  },
+  "user.alice_cpu_utilization": {
+   "id": "user.alice_cpu_utilization",
+   "name": "user.alice_cpu_utilization",
+   "type": "user",
+   "family": "cpu_utilization",
+   "context": "user.cpu_utilization",
+   "title": "User CPU utilization (user.alice_cpu_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "user": "alice"
+   }
+  },
+  "user.alice_mem_usage": {
+   "id": "user.alice_mem_usage",
+   "name": "user.alice_mem_usage",
+   "type": "user",
+   "family": "mem_usage",
+   "context": "user.mem_usage",
+   "title": "User memory usage (user.alice_mem_usage)",
+   "units": "MiB",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    }
+   },
+   "chart_labels": {
+    "user": "alice"
+   }
+  },
+  "user.alice_disk_physical_io": {
+   "id": "user.alice_disk_physical_io",
+   "name": "user.alice_disk_physical_io",
+   "type": "user",
+   "family": "disk_physical_io",
+   "context": "user.disk_physical_io",
+   "title": "User disk physical IO (user.alice_disk_physical_io)",
+   "units": "KiB/s",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "user": "alice"
+   }
+  },
+  "user.alice_processes": {
+   "id": "user.alice_processes",
+   "name": "user.alice_processes",
+   "type": "user",
+   "family": "processes",
+   "context": "user.processes",
+   "title": "User processes (user.alice_processes)",
+   "units": "processes",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "processes": {
+     "name": "processes"
+    }
+   },
+   "chart_labels": {
+    "user": "alice"
+   }
+  },
+  "user.carol_cpu_utilization": {
+   "id": "user.carol_cpu_utilization",
+   "name": "user.carol_cpu_utilization",
+   "type": "user",
+   "family": "cpu_utilization",
+   "context": "user.cpu_utilization",
+   "title": "User CPU utilization (user.carol_cpu_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "user": "carol"
+   }
+  },
+  "user.carol_mem_usage": {
+   "id": "user.carol_mem_usage",
+   "name": "user.carol_mem_usage",
+   "type": "user",
+   "family": "mem_usage",
+   "context": "user.mem_usage",
+   "title": "User memory usage (user.carol_mem_usage)",
+   "units": "MiB",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    }
+   },
+   "chart_labels": {
+    "user": "carol"
+   }
+  },
+  "user.carol_disk_physical_io": {
+   "id": "user.carol_disk_physical_io",
+   "name": "user.carol_disk_physical_io",
+   "type": "user",
+   "family": "disk_physical_io",
+   "context": "user.disk_physical_io",
+   "title": "User disk physical IO (user.carol_disk_physical_io)",
+   "units": "KiB/s",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "user": "carol"
+   }
+  },
+  "user.carol_processes": {
+   "id": "user.carol_processes",
+   "name": "user.carol_processes",
+   "type": "user",
+   "family": "processes",
+   "context": "user.processes",
+   "title": "User processes (user.carol_processes)",
+   "units": "processes",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "processes": {
+     "name": "processes"
+    }
+   },
+   "chart_labels": {
+    "user": "carol"
+   }
+  },
+  "user.postgres_cpu_utilization": {
+   "id": "user.postgres_cpu_utilization",
+   "name": "user.postgres_cpu_utilization",
+   "type": "user",
+   "family": "cpu_utilization",
+   "context": "user.cpu_utilization",
+   "title": "User CPU utilization (user.postgres_cpu_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "user": "postgres"
+   }
+  },
+  "user.postgres_mem_usage": {
+   "id": "user.postgres_mem_usage",
+   "name": "user.postgres_mem_usage",
+   "type": "user",
+   "family": "mem_usage",
+   "context": "user.mem_usage",
+   "title": "User memory usage (user.postgres_mem_usage)",
+   "units": "MiB",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    }
+   },
+   "chart_labels": {
+    "user": "postgres"
+   }
+  },
+  "user.postgres_disk_physical_io": {
+   "id": "user.postgres_disk_physical_io",
+   "name": "user.postgres_disk_physical_io",
+   "type": "user",
+   "family": "disk_physical_io",
+   "context": "user.disk_physical_io",
+   "title": "User disk physical IO (user.postgres_disk_physical_io)",
+   "units": "KiB/s",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "user": "postgres"
+   }
+  },
+  "user.postgres_processes": {
+   "id": "user.postgres_processes",
+   "name": "user.postgres_processes",
+   "type": "user",
+   "family": "processes",
+   "context": "user.processes",
+   "title": "User processes (user.postgres_processes)",
+   "units": "processes",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "processes": {
+     "name": "processes"
+    }
+   },
+   "chart_labels": {
+    "user": "postgres"
+   }
+  },
+  "user.root_cpu_utilization": {
+   "id": "user.root_cpu_utilization",
+   "name": "user.root_cpu_utilization",
+   "type": "user",
+   "family": "cpu_utilization",
+   "context": "user.cpu_utilization",
+   "title": "User CPU utilization (user.root_cpu_utilization)",
+   "units": "percentage",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "user": {
+     "name": "user"
+    },
+    "system": {
+     "name": "system"
+    }
+   },
+   "chart_labels": {
+    "user": "root"
+   }
+  },
+  "user.root_mem_usage": {
+   "id": "user.root_mem_usage",
+   "name": "user.root_mem_usage",
+   "type": "user",
+   "family": "mem_usage",
+   "context": "user.mem_usage",
+   "title": "User memory usage (user.root_mem_usage)",
+   "units": "MiB",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "rss": {
+     "name": "rss"
+    }
+   },
+   "chart_labels": {
+    "user": "root"
+   }
+  },
+  "user.root_disk_physical_io": {
+   "id": "user.root_disk_physical_io",
+   "name": "user.root_disk_physical_io",
+   "type": "user",
+   "family": "disk_physical_io",
+   "context": "user.disk_physical_io",
+   "title": "User disk physical IO (user.root_disk_physical_io)",
+   "units": "KiB/s",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "reads": {
+     "name": "reads"
+    },
+    "writes": {
+     "name": "writes"
+    }
+   },
+   "chart_labels": {
+    "user": "root"
+   }
+  },
+  "user.root_processes": {
+   "id": "user.root_processes",
+   "name": "user.root_processes",
+   "type": "user",
+   "family": "processes",
+   "context": "user.processes",
+   "title": "User processes (user.root_processes)",
+   "units": "processes",
+   "chart_type": "line",
+   "update_every": 1,
+   "dimensions": {
+    "processes": {
+     "name": "processes"
+    }
+   },
+   "chart_labels": {
+    "user": "root"
+   }
+  }
+ }
+}

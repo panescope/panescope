@@ -1,0 +1,8 @@
+{
+ "agent": "agy",
+ "expected": "idle",
+ "seconds_since_output": 30.0,
+ "note": "empty prompt, default (ask) mode, bare >",
+ "version": "1.5.3",
+ "size": "201x30"
+}

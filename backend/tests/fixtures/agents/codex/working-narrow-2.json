@@ -1,0 +1,8 @@
+{
+ "agent": "codex",
+ "expected": "working",
+ "seconds_since_output": 0.4,
+ "note": "Working (6s) at 80x24",
+ "version": "codex-cli 0.167.0",
+ "size": "80x24"
+}

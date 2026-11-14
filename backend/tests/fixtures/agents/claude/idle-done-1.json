@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 6.0,
+ "note": "finished: '\u273b Worked for 9s \u00b7 done', empty prompt",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

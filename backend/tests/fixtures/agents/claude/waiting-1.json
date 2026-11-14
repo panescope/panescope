@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "waiting",
+ "seconds_since_output": 1.0,
+ "note": "Write permission: 'Do you want to create todo.txt?' numbered menu, just appeared",
+ "version": "2.1.319 (Claude Code)",
+ "size": "200x50"
+}

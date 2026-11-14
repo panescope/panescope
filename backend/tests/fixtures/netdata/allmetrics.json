@@ -1,0 +1,397 @@
+{
+ "disk_space./": {
+  "name": "disk_space./",
+  "family": "/",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 256.4848
+   },
+   "used": {
+    "name": "used",
+    "value": 178.2352
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 22.88
+   }
+  }
+ },
+ "disk_space./boot": {
+  "name": "disk_space./boot",
+  "family": "/boot",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 1.4801
+   },
+   "used": {
+    "name": "used",
+    "value": 0.3249
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 0.095
+   }
+  }
+ },
+ "disk_space./boot/efi": {
+  "name": "disk_space./boot/efi",
+  "family": "/boot/efi",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 0.4703
+   },
+   "used": {
+    "name": "used",
+    "value": 0.0047
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 0.025
+   }
+  }
+ },
+ "disk_space./data": {
+  "name": "disk_space./data",
+  "family": "/data",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 1308.986
+   },
+   "used": {
+    "name": "used",
+    "value": 2228.814
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 186.2
+   }
+  }
+ },
+ "disk_space./srv/media": {
+  "name": "disk_space./srv/media",
+  "family": "/srv/media",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 247.646
+   },
+   "used": {
+    "name": "used",
+    "value": 1521.254
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 93.1
+   }
+  }
+ },
+ "disk_space./run": {
+  "name": "disk_space./run",
+  "family": "/run",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 12.5748
+   },
+   "used": {
+    "name": "used",
+    "value": 0.0252
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 0.0
+   }
+  }
+ },
+ "disk_space./run/user/2000": {
+  "name": "disk_space./run/user/2000",
+  "family": "/run/user/2000",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 12.5987
+   },
+   "used": {
+    "name": "used",
+    "value": 0.0013
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 0.0
+   }
+  }
+ },
+ "disk_space./var/snap/demo/common/ns": {
+  "name": "disk_space./var/snap/demo/common/ns",
+  "family": "/var/snap/demo/common/ns",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 0.001
+   },
+   "used": {
+    "name": "used",
+    "value": 0.0
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 0.0
+   }
+  }
+ },
+ "docker_local.container_build-box_state": {
+  "name": "docker_local.container_build-box_state",
+  "family": "containers",
+  "context": "docker.container_state",
+  "units": "state",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "running": {
+    "name": "running",
+    "value": 1
+   },
+   "exited": {
+    "name": "exited",
+    "value": 0
+   },
+   "paused": {
+    "name": "paused",
+    "value": 0
+   },
+   "created": {
+    "name": "created",
+    "value": 0
+   },
+   "restarting": {
+    "name": "restarting",
+    "value": 0
+   },
+   "removing": {
+    "name": "removing",
+    "value": 0
+   },
+   "dead": {
+    "name": "dead",
+    "value": 0
+   }
+  }
+ },
+ "docker_local.container_shop-api-1_state": {
+  "name": "docker_local.container_shop-api-1_state",
+  "family": "containers",
+  "context": "docker.container_state",
+  "units": "state",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "running": {
+    "name": "running",
+    "value": 1
+   },
+   "exited": {
+    "name": "exited",
+    "value": 0
+   },
+   "paused": {
+    "name": "paused",
+    "value": 0
+   },
+   "created": {
+    "name": "created",
+    "value": 0
+   },
+   "restarting": {
+    "name": "restarting",
+    "value": 0
+   },
+   "removing": {
+    "name": "removing",
+    "value": 0
+   },
+   "dead": {
+    "name": "dead",
+    "value": 0
+   }
+  }
+ },
+ "docker_local.container_pg-main_state": {
+  "name": "docker_local.container_pg-main_state",
+  "family": "containers",
+  "context": "docker.container_state",
+  "units": "state",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "running": {
+    "name": "running",
+    "value": 1
+   },
+   "exited": {
+    "name": "exited",
+    "value": 0
+   },
+   "paused": {
+    "name": "paused",
+    "value": 0
+   },
+   "created": {
+    "name": "created",
+    "value": 0
+   },
+   "restarting": {
+    "name": "restarting",
+    "value": 0
+   },
+   "removing": {
+    "name": "removing",
+    "value": 0
+   },
+   "dead": {
+    "name": "dead",
+    "value": 0
+   }
+  }
+ },
+ "docker_local.container_nightly-etl_state": {
+  "name": "docker_local.container_nightly-etl_state",
+  "family": "containers",
+  "context": "docker.container_state",
+  "units": "state",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "running": {
+    "name": "running",
+    "value": 0
+   },
+   "exited": {
+    "name": "exited",
+    "value": 1
+   },
+   "paused": {
+    "name": "paused",
+    "value": 0
+   },
+   "created": {
+    "name": "created",
+    "value": 0
+   },
+   "restarting": {
+    "name": "restarting",
+    "value": 0
+   },
+   "removing": {
+    "name": "removing",
+    "value": 0
+   },
+   "dead": {
+    "name": "dead",
+    "value": 0
+   }
+  }
+ },
+ "docker_local.container_jovial_hopper_state": {
+  "name": "docker_local.container_jovial_hopper_state",
+  "family": "containers",
+  "context": "docker.container_state",
+  "units": "state",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "running": {
+    "name": "running",
+    "value": 0
+   },
+   "exited": {
+    "name": "exited",
+    "value": 0
+   },
+   "paused": {
+    "name": "paused",
+    "value": 0
+   },
+   "created": {
+    "name": "created",
+    "value": 1
+   },
+   "restarting": {
+    "name": "restarting",
+    "value": 0
+   },
+   "removing": {
+    "name": "removing",
+    "value": 0
+   },
+   "dead": {
+    "name": "dead",
+    "value": 0
+   }
+  }
+ },
+ "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_frame_buffer_memory_usage": {
+  "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000a_frame_buffer_memory_usage",
+  "family": "frame buffer memory usage",
+  "context": "nvidia_smi.gpu_frame_buffer_memory_usage",
+  "units": "B",
+  "last_updated": 1741978795,
+  "dimensions": {
+   "free": {
+    "name": "free",
+    "value": 5272240128
+   },
+   "used": {
+    "name": "used",
+    "value": 20039335936
+   },
+   "reserved": {
+    "name": "reserved",
+    "value": 458227712
+   }
+  }
+ },
+ "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_frame_buffer_memory_usage": {
+  "name": "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-00000000000b_frame_buffer_memory_usage",
+  "family": "frame buffer memory usage",
+  "context": "nvidia_smi.gpu_frame_buffer_memory_usage",
+  "units": "B",
+  "last_updated": 1741978795,
+  "dimensions": {
+   "free": {
+    "name": "free",
+    "value": 17059282944
+   },
+   "used": {
+    "name": "used",
+    "value": 8252293120
+   },
+   "reserved": {
+    "name": "reserved",
+    "value": 458227712
+   }
+  }
+ }
+}

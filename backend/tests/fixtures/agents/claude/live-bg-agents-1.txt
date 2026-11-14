@@ -1,0 +1,40 @@
+     deploy/staging/checkout-v2                                                                                                                                                                          
+     owner=backfill-task                                                                                                                                                                                  
+     ticket=WEB-418                                                                                                                                                                                      
+
+● The payment form refactor passed its review. Card fields now validate when they lose focus instead of on submit, the two duplicate validators are gone, the screenshots didn't change,
+  and 312 tests pass. The migration and the load test were both queued, but their slots overlap by a few minutes:                                                                                        
+                                                                                                                                                                                                         
+  - Migration: the orders table backfill finished. A reviewer is reading its log now. The migration agent started the index rebuild at 14:05: idx_orders_created, the largest index.                     
+  - Load test: it asked for the staging database at 14:12, seven minutes too late. Its job waits up to 10 minutes and then retries. The database should be free after the rebuild, in about 40 minutes.  
+    The migration agent then hands the database to the load test before starting the next step.                                                                                                          
+                                                                                                                                                                                                         
+  Nothing is broken; the load test simply waits for one more rebuild.                                                                                                                                    
+
+✻ Waiting for 2 background agents to finish                                                                                                                                                              
+
+● Agent "Orders backfill" is waiting on its own background work · 1h 21m 4s                         
+
+● Agent "Checkout load test" is waiting on its own background work · 9m 12s                         
+
+● Agent "Checkout load test" is waiting on its own background work · 19m 20s                        
+
+● Agent "Checkout load test" is waiting on its own background work · 29m 27s                        
+
+● Agent "Checkout load test" is waiting on its own background work · 39m 33s                        
+
+● Agent "Checkout load test" is waiting on its own background work · 49m 41s                        
+
+● Agent "Checkout load test" is waiting on its own background work · 59m 48s                        
+
+● Agent "Checkout load test" is waiting on its own background work · 1h 9m 55s                                                                                                                           
+                                                                                                                                                                                           98412 tokens  
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  demo statusline · Demo 1.0 · ~/webapp                                                                                                                         
+  ⏵⏵ auto mode on · 2 shells                      
+
+  ● main                                          
+  ◯ general-purpose  Backfilling the orders table                                                                                                                            1h 21m 4s · ↓ 96.2k tokens  
+  ◯ general-purpose  Running the checkout load test script                                                                                                                   1h 9m 55s · ↓ 61.8k tokens  

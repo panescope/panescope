@@ -1,0 +1,8 @@
+{
+ "agent": "claude",
+ "expected": "idle",
+ "seconds_since_output": 1.0,
+ "note": "long task text typed (wrapped) at 80x24, not submitted",
+ "version": "2.1.319 (Claude Code)",
+ "size": "80x24"
+}
