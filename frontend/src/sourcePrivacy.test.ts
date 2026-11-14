@@ -27,6 +27,6 @@ describe("frontend sources: no private name (P9, P57)", () => {
   const re = deny.pattern;
 
   it("no line anywhere matches the deny list", () => {
-    expect(denyHits(re, files)).toEqual([]);
+    expect(denyHits(re, files, deny.allowed)).toEqual([]);
   });
 });

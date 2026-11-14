@@ -5,6 +5,12 @@ exported file: they live in ``deploy/secrets/deny-patterns.txt`` (ignored by git
 ``$PANESCOPE_DENY_FILE`` names. Where neither exists (a public checkout), the privacy tests skip and
 say so. Format: one regular expression per line, matched case-insensitively; blank lines and lines
 starting with ``#`` are ignored. ``frontend/src/test/deny.ts`` reads the same format.
+
+A few exact values that a pattern matches may stand in the tree anyway (say the author's name and
+contact address in the package metadata). They are listed, one per line, in ``deny-allow.txt``
+beside the deny file, private like it; blank lines and ``#`` lines are ignored. Without that file
+nothing is allowed. A match is cleared only when it lies wholly inside an allowed value, so an
+allowed value never hides the rest of the line or a longer match it is part of.
 """
 from __future__ import annotations
 
@@ -15,6 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 ENV = "PANESCOPE_DENY_FILE"
 DEFAULT = REPO / "deploy" / "secrets" / "deny-patterns.txt"
+ALLOW_NAME = "deny-allow.txt"
 
 
 def deny_file() -> Path:
@@ -44,6 +51,54 @@ def load() -> re.Pattern[str] | None:
     if not f.is_file():
         return None
     return compile_all(parse(f.read_text()))
+
+
+def allow_file() -> Path:
+    return deny_file().with_name(ALLOW_NAME)
+
+
+def parse_allowed(text: str) -> list[str]:
+    """The exact values of an allow file, longest first."""
+    vals = {s.strip() for s in text.splitlines() if s.strip() and not s.strip().startswith("#")}
+    return sorted(vals, key=lambda s: (-len(s), s))
+
+
+def load_allowed() -> list[str]:
+    """The allowed values, or [] when there is no allow file."""
+    f = allow_file()
+    return parse_allowed(f.read_text()) if f.is_file() else []
+
+
+REACH = 1024  # how far past an allowed value a longer match is looked for
+
+
+def hit(pattern: re.Pattern[str], text: str, allowed: list[str]) -> bool:
+    """Whether ``pattern`` matches ``text`` outside the allowed values. It matches the untouched text: a
+    match is cleared only when it lies wholly inside an occurrence of an allowed value and no longer
+    match from the same start runs past that occurrence (within the line, up to REACH characters); the
+    search goes on from the next character. So ``Jane Example`` allowed still finds ``examplecorp`` in
+    ``Jane Examplecorp``."""
+    spans = []
+    for a in allowed:
+        i = text.find(a)
+        while i != -1:
+            spans.append((i, i + len(a)))
+            i = text.find(a, i + 1)
+    pos = 0
+    while pos <= len(text):
+        m = pattern.search(text, pos)
+        if m is None:
+            return False
+        ends = [b for a, b in spans if a <= m.start() and m.end() <= b]
+        if not ends:
+            return True
+        b = max(ends)
+        stop = text.find("\n", b)
+        stop = min(len(text) if stop == -1 else stop, b + REACH)
+        if any(pattern.fullmatch(text, m.start(), e) for e in range(b + 1, stop + 1)):
+            return True
+        pos = m.start() + 1
+    return False
 
 
 def skip_reason() -> str:

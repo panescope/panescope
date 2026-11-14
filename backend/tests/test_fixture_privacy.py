@@ -9,6 +9,7 @@ Free text that no pattern finds is checked by reading, not here.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -74,15 +75,15 @@ def test_reads_the_whole_allow_list():
 
 
 def test_no_file_on_the_allow_list_names_a_private_name(pattern):
-    hits = []
+    hits, ok = [], deny.load_allowed()
     for f in allowed_files():
-        if pattern.search(f):
+        if deny.hit(pattern, f, ok):
             hits.append(f"{f}: (path)")
         data = (REPO / f).read_bytes()
         if b"\0" in data[:8192]:
             continue  # binary, as git grep -I
         for i, line in enumerate(data.decode(errors="replace").splitlines(), 1):
-            if pattern.search(line):
+            if deny.hit(pattern, line, ok):
                 hits.append(f"{f}:{i}: {line.strip()[:120]}")
     assert hits == []
 
@@ -104,6 +105,32 @@ def test_deny_file_env_and_skip_reason(tmp_path, monkeypatch):
     assert deny.deny_file() == f and deny.load() is None and str(f) in deny.skip_reason()
     f.write_text("secretname\n")
     assert deny.load().search("a SecretName here")
+
+
+def test_allowed_values_clear_only_their_own_text(tmp_path, monkeypatch):
+    f = tmp_path / "deny.txt"
+    f.write_text("secretname\nalice@example\n")
+    monkeypatch.setenv(deny.ENV, str(f))
+    assert deny.allow_file() == tmp_path / "deny-allow.txt" and deny.load_allowed() == []
+    (tmp_path / "deny-allow.txt").write_text("# exact values\n Secretname Jr \n\nalice@example.org\n")
+    ok = deny.load_allowed()
+    assert ok == ["alice@example.org", "Secretname Jr"]
+    p = deny.load()
+    assert not deny.hit(p, "By Secretname Jr <alice@example.org>", ok)
+    assert deny.hit(p, "By Secretname Jr and secretname", ok)
+    assert deny.hit(p, "By Secretname Sr", ok)
+
+
+@pytest.mark.parametrize("pat,text,found", [
+    ("examplecorp", "Jane Examplecorp", True),                # an allowed value never eats part of a longer match
+    ("jane example|examplecorp", "Jane Examplecorp", True),   # nor hides an overlapping one
+    ("example|examplecorp", "Jane Examplecorp", True),        # nor a longer one from the same start
+    ("example", "By Jane Example.", False),
+    ("example", "By Jane Example and example", True),
+    (r"\bexample\b", "By Jane Example, Jane Examples", False),
+])
+def test_a_match_is_cleared_only_wholly_inside_an_allowed_value(pat, text, found):
+    assert deny.hit(re.compile(pat, re.I), text, ["Jane Example"]) is found
 
 
 @pytest.mark.parametrize("s", ["/home/alice", "build-box", "NVIDIA Demo GPU 24GB", "Projects/webapp", "GPU_1",

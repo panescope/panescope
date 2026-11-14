@@ -1,5 +1,6 @@
 /// <reference types="vitest" />
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -8,10 +9,12 @@ import type {} from "./src/test/deny"; // the ProvidedContext keys below
 // Tests only: the private deny list for src/*Privacy.test.ts (src/test/deny.ts). Absent in a
 // public checkout, where those scans skip; any other read error fails the run.
 const DENY_FILE = process.env.PANESCOPE_DENY_FILE || fileURLToPath(new URL("../deploy/secrets/deny-patterns.txt", import.meta.url));
-function denyText(): string | null {
+// Exact values a pattern matches that may stand anyway: deny-allow.txt beside the deny file, optional.
+const ALLOW_FILE = join(dirname(DENY_FILE), "deny-allow.txt");
+function readIfThere(file: string): string | null {
   if (!process.env.VITEST) return null;
   try {
-    return readFileSync(DENY_FILE, "utf8");
+    return readFileSync(file, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -73,6 +76,6 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
-    provide: { denyFile: DENY_FILE, denyText: denyText() },
+    provide: { denyFile: DENY_FILE, denyText: readIfThere(DENY_FILE), denyAllowText: readIfThere(ALLOW_FILE) },
   },
 });

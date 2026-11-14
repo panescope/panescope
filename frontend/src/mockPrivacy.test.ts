@@ -20,7 +20,7 @@ describe("mock: invented data only (P57)", () => {
   const re = deny.pattern;
 
   it("no line matches the deny list", () => {
-    expect(denyHits(re, files)).toEqual([]);
+    expect(denyHits(re, files, deny.allowed)).toEqual([]);
   });
 
   it("the deny list leaves the invented names usable", () => {

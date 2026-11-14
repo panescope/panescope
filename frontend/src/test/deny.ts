@@ -4,12 +4,16 @@
 // (or the file $PANESCOPE_DENY_FILE names) and provides its text to the tests. Without it (a public
 // checkout) the scans skip and say so. Format, the same as backend/tests/deny.py: one regular
 // expression per line, matched case-insensitively; blank lines and lines starting with # ignored.
+// Exact values a pattern matches that may stand anyway (the author's name in the metadata, say) are
+// listed one per line in deny-allow.txt beside the deny file; a match is cleared only when it lies
+// wholly inside one of them, so an allowed value never hides a longer match it is part of.
 import { inject } from "vitest";
 
 declare module "vitest" {
   export interface ProvidedContext {
     denyFile: string;
     denyText: string | null;
+    denyAllowText: string | null;
   }
 }
 
@@ -34,24 +38,73 @@ export function compileDeny(pats: string[]): RegExp {
   return new RegExp(pats.map((p) => `(?:${p})`).join("|"), "i");
 }
 
-export type Deny = { pattern: RegExp | null; skip: string };
+/** The exact values of an allow file, longest first. */
+export function parseAllow(text: string): string[] {
+  const vals = new Set(
+    text
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("#")),
+  );
+  return [...vals].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+}
+
+const REACH = 1024; // how far past an allowed value a longer match is looked for
+
+/**
+ * Whether `re` matches `text` outside the allowed values, as backend/tests/deny.py `hit`: the untouched
+ * text is matched, and a match is cleared only when it lies wholly inside an occurrence of an allowed
+ * value and no longer match from the same start runs past it (within the line, up to REACH characters).
+ */
+export function denyHit(re: RegExp, text: string, allowed: string[] = []): boolean {
+  const flags = re.flags.replace(/[gy]/g, "");
+  const from = new RegExp(re.source, flags + "g");
+  const spans: [number, number][] = [];
+  for (const a of allowed) {
+    for (let i = text.indexOf(a); i !== -1; i = text.indexOf(a, i + 1)) spans.push([i, i + a.length]);
+  }
+  const upTo = new RegExp(`(?:${re.source})$`, flags + "y");
+  let pos = 0;
+  while (pos <= text.length) {
+    from.lastIndex = pos;
+    const m = from.exec(text);
+    if (m === null) return false;
+    const s = m.index;
+    const e = s + m[0].length;
+    const ends = spans.filter(([a, b]) => a <= s && e <= b).map(([, b]) => b);
+    if (ends.length === 0) return true;
+    const b = Math.max(...ends);
+    const nl = text.indexOf("\n", b);
+    const stop = Math.min(nl === -1 ? text.length : nl, b + REACH);
+    for (let end = b + 1; end <= stop; end++) {
+      upTo.lastIndex = s;
+      if (upTo.test(text.slice(0, end))) return true;
+    }
+    pos = s + 1;
+  }
+  return false;
+}
+
+export type Deny = { pattern: RegExp | null; skip: string; allowed: string[] };
 
 /** The combined pattern, or null with the reason the scan skips. */
 export function loadDeny(): Deny {
   const file = inject("denyFile");
   const text = inject("denyText");
+  const allow = inject("denyAllowText");
+  const allowed = allow === null || allow === undefined ? [] : parseAllow(allow);
   return text === null || text === undefined
-    ? { pattern: null, skip: `privacy scan skipped: no deny file at ${file} (it is private and not part of a public checkout; set PANESCOPE_DENY_FILE to run the scan)` }
-    : { pattern: compileDeny(parseDeny(text)), skip: "" };
+    ? { pattern: null, skip: `privacy scan skipped: no deny file at ${file} (it is private and not part of a public checkout; set PANESCOPE_DENY_FILE to run the scan)`, allowed }
+    : { pattern: compileDeny(parseDeny(text)), skip: "", allowed };
 }
 
 /** `path:line: text` for every line of `files` that matches `re`, and every path that does. */
-export function denyHits(re: RegExp, files: Record<string, string>): string[] {
+export function denyHits(re: RegExp, files: Record<string, string>, allowed: string[] = []): string[] {
   const out: string[] = [];
   for (const [path, text] of Object.entries(files)) {
-    if (re.test(path)) out.push(`${path}: (path)`);
+    if (denyHit(re, path, allowed)) out.push(`${path}: (path)`);
     text.split("\n").forEach((line, i) => {
-      if (re.test(line)) out.push(`${path}:${i + 1}: ${line.trim().slice(0, 120)}`);
+      if (denyHit(re, line, allowed)) out.push(`${path}:${i + 1}: ${line.trim().slice(0, 120)}`);
     });
   }
   return out;
