@@ -126,7 +126,7 @@ def _child_env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop("TMUX", None)        # never "inside" the user's tmux
     env.pop("TMUX_PANE", None)
-    for name in config.SECRET_ENV_NAMES:   # both names of the secret (the second: versions before 0.1)
+    for name in config.SECRET_ENV_NAMES:   # the secret never reaches a tmux client
         env.pop(name, None)
     return env
 

@@ -29,7 +29,7 @@ def test_old_header_does_not_rescue_a_wrong_new_one(client: TestClient):
 
 
 def test_both_headers_with_the_secret_pass(client: TestClient):
-    # what a proxy set up for an older version may send
+    # a header of the old name beside the right one is ignored
     assert client.get("/api/health", headers={**GOOD, "X-Panel-Secret": SECRET}).status_code == 200
 
 

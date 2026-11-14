@@ -24,10 +24,8 @@ from typing import Any, Callable
 
 MIN_SECRET_LEN = 32
 SECRET_ENV = "PANESCOPE_SECRET"
-# Names of the secret that no child process inherits (a tmux server and its panes, the terminal bridge's clients):
-# the one read above and the name used by versions before 0.1, which an env file may keep beside it so that a
-# rollback to such a version still starts.
-SECRET_ENV_NAMES = (SECRET_ENV, "PANEL_SECRET")
+# Names of the secret that no child process inherits (a tmux server and its panes, the terminal bridge's clients).
+SECRET_ENV_NAMES = (SECRET_ENV,)
 DEFAULT_CONFIG = "~/.config/panescope/panescope.toml"
 _OFF = ("0", "false", "no", "off")
 _ON = ("1", "true", "yes", "on")

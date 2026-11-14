@@ -6,7 +6,7 @@ A raw ASGI app mounted at ``/code``. The D8 middleware has already checked the s
 * forward method, path, query and body unchanged (``raw_path``; the server runs with
   ``--server-base-path /code``), keeping ``Host`` so VS Code builds its URLs for
   the public address (``panescope.example.org``);
-* drop the gate's headers (``X-Panescope-Secret`` and its old name, ``X-Auth-*``) and hop-by-hop headers;
+* drop the gate's headers (``X-Panescope-Secret``, ``X-Auth-*``) and hop-by-hop headers;
 * no connection token (D76 as amended): VS Code's browser code must know the token for
   its own protocol handshake, so it would add nothing behind the gate; access to the
   server is the socket's file permissions;
@@ -36,9 +36,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorization", b"te", b"trailer",
        b"trailers", b"transfer-encoding", b"upgrade"}
-# x-panel-secret: the header's name in versions before 0.1, which a proxy set up for them may still send beside
-# the new one; VS Code sees neither.
-GATE = {b"x-panescope-secret", b"x-panel-secret", b"x-auth-email", b"x-auth-cert-subject"}
+GATE = {b"x-panescope-secret", b"x-auth-email", b"x-auth-cert-subject"}
 # Headers the websockets client sets itself for the upstream handshake.
 WS_OWN = {b"host", b"sec-websocket-key", b"sec-websocket-version", b"sec-websocket-extensions",
           b"sec-websocket-protocol", b"content-length"}

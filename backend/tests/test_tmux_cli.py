@@ -68,11 +68,10 @@ def test_child_env_strips_tmux(monkeypatch):
     assert "TMUX" not in env and "TMUX_PANE" not in env
 
 
-def test_child_env_drops_both_names_of_the_secret(monkeypatch):
-    """Both names of the secret (the second: versions before 0.1) never reach a tmux client (or a server it starts)."""
+def test_child_env_drops_the_secret(monkeypatch):
+    """The secret never reaches a tmux client (or a server it starts)."""
     monkeypatch.setenv("PANESCOPE_SECRET", "s" * 40)
-    monkeypatch.setenv("PANEL_SECRET", "o" * 40)
     monkeypatch.setenv("PANESCOPE_ALLOWED_ORIGIN", "https://x.example")
     env = cli.child_env()
-    assert "PANESCOPE_SECRET" not in env and "PANEL_SECRET" not in env
+    assert "PANESCOPE_SECRET" not in env
     assert env["PANESCOPE_ALLOWED_ORIGIN"] == "https://x.example"  # only the secret goes

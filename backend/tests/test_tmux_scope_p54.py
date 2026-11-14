@@ -112,12 +112,11 @@ def test_failing_systemd_run_is_a_clear_error_and_starts_nothing(sock, tmp_path,
 
 @pytest.mark.parametrize("scope", [True, False], ids=["through-scope", "plain"])
 def test_a_server_we_start_never_holds_the_secret(sock, tmp_path, monkeypatch, scope):
-    """The backend's environment may carry the secret (under both names); a tmux server it starts
-    inherits the client's environment and hands it to every pane, so neither name may reach it."""
+    """The backend's environment carries the secret; a tmux server it starts inherits the client's
+    environment and hands it to every pane, so the secret may not reach it."""
     fake_systemd_run(tmp_path, monkeypatch)
     monkeypatch.setattr(cli, "in_service_unit", lambda: scope)
     monkeypatch.setenv("PANESCOPE_SECRET", "s" * 40)
-    monkeypatch.setenv("PANEL_SECRET", "o" * 40)
     out = tmp_path / "pane.env"
     asyncio.run(cli.new_session("-d", "-s", "p54-env", f"env > {out}; sleep 30"))
     deadline = time.time() + 5
@@ -126,7 +125,7 @@ def test_a_server_we_start_never_holds_the_secret(sock, tmp_path, monkeypatch, s
         time.sleep(0.05)
     pane = out.read_text()
     assert "PATH=" in pane  # the pane really ran with an environment
-    assert "PANESCOPE_SECRET" not in pane and "PANEL_SECRET" not in pane and "s" * 40 not in pane
+    assert "PANESCOPE_SECRET" not in pane and "s" * 40 not in pane
     glob = subprocess.run([cli.TMUX_BIN, "-L", sock, "show-environment", "-g"], capture_output=True, text=True,
                           env=cli.child_env()).stdout
     assert "PATH=" in glob and "SECRET" not in glob

@@ -799,11 +799,10 @@ def test_instance_tag_and_legacy_claim(tmp_path):
     assert tb.claim_legacy(a) is False
 
 
-def test_bridge_child_env_drops_both_names_of_the_secret(monkeypatch):
-    """The bridge's tmux clients (and so any pane a server they start runs) never get the secret, under
-    its name or the name of versions before 0.1; TMUX/TMUX_PANE go too."""
+def test_bridge_child_env_drops_the_secret(monkeypatch):
+    """The bridge's tmux clients (and so any pane a server they start runs) never get the secret;
+    TMUX/TMUX_PANE go too."""
     monkeypatch.setenv("PANESCOPE_SECRET", "s" * 40)
-    monkeypatch.setenv("PANEL_SECRET", "o" * 40)
     monkeypatch.setenv("TMUX", "/tmp/x,1,2")
     env = tb._child_env()
-    assert not {"PANESCOPE_SECRET", "PANEL_SECRET", "TMUX", "TMUX_PANE"} & env.keys()
+    assert not {"PANESCOPE_SECRET", "TMUX", "TMUX_PANE"} & env.keys()
