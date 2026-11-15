@@ -11,6 +11,7 @@ import os
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import time
 
@@ -439,6 +440,39 @@ def test_listener_lookup_unavailable(real_server, stubs, stub_listener, sockdir,
     with pytest.raises(cli.ServerRefused):
         asyncio.run(servers.gate(None, servers.Probe()))
     assert log.read_text().count("accept") == 0
+
+
+def test_listener_files_reads_only_the_kernel(monkeypatch):
+    """A datagram on the netlink socket from any sender but the kernel (port id 0) is skipped, not believed."""
+    def msg(typ, body=b""):
+        return servers._NLHDR.pack(servers._NLHDR.size + len(body), typ, 0, 1, 0) + body
+    vfs = struct.pack("=HHII", 12, servers._UNIX_DIAG_VFS, 777, 0x800001)
+    forged = msg(servers._SOCK_DIAG_BY_FAMILY,
+                 servers._DIAG_MSG.pack(socket.AF_UNIX, socket.SOCK_STREAM, servers._TCP_LISTEN, 0, 4242, 0, 0) + vfs)
+    replies = [(forged + msg(servers._NLMSG_DONE), (31337, 0)), (msg(servers._NLMSG_DONE), (0, 0))]
+
+    class Fake:
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def settimeout(self, t):
+            pass
+
+        def sendto(self, data, addr):
+            pass
+
+        def recvfrom(self, n):
+            return replies.pop(0)
+    monkeypatch.setattr(servers.socket, "socket", Fake)
+    assert servers.listener_files() == {}
+    replies[:] = [(forged + msg(servers._NLMSG_DONE), (0, 0))]
+    assert servers.listener_files() == {(0x800001, 777): [4242]}   # the same answer from the kernel counts
 
 
 def test_socket_table_is_readable():

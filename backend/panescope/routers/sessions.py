@@ -1,6 +1,9 @@
 """Sessions cockpit REST + ``/ws/events`` (D17–D24).
 
 * Ids in URLs are numbers (``/api/panes/7`` = ``%7``), D17.
+* ``?server=<name>`` picks the tmux server (omitted: the default one, as before). The name must be a listed,
+  not hidden, watchable server, else 404 without repeating it; it is looked up in the registry and never turned
+  into a path. Every call to another server runs its version check first (``cli.run``); a refusal is a 404.
 * Every target must belong to a user session: ``panescope-*`` (the terminal
   bridge's linked sessions) → 403, also when a pane/window is only reachable
   through one. ``PANESCOPE_TMUX_SCOPE`` (tests) narrows the user sessions further.
@@ -23,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -31,8 +35,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ..files.paths import PathError, root_of_path, validate_rel
 from ..security import audit
-from ..tmux import cli, get_service
-from ..tmux.model import is_user_session
+from ..tmux import TmuxService, cli, get_registry, get_service
+from ..tmux.model import TmuxModel, is_user_session
 
 log = logging.getLogger("panescope.sessions")
 
@@ -57,12 +61,12 @@ async def lifespan(app):
         log.error("sessions view and terminals off: %s", e)
         yield
         return
-    svc = get_service(app)
-    await svc.start()
+    reg = get_registry(app)
+    await reg.start()   # the default server's watcher, as before, and the scan for the others
     try:
         yield
     finally:
-        await svc.stop()
+        await reg.stop()
 
 
 TMUX_UNSUPPORTED = "tmux_unsupported"
@@ -138,17 +142,61 @@ class RenameBody(BaseModel):
     _name = field_validator("name")(lambda cls, v: _check_name(v))
 
 
+# --- the server ----------------------------------------------------------------------------
+
+SERVER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+@dataclass(frozen=True)
+class On:
+    """The server a request acts on."""
+    name: str
+    ref: cli.Server | None        # what the tmux calls take: None = the default server; else ServerInfo.ref
+    svc: TmuxService | None       # its running watcher (the default server's always)
+
+
+async def resolve_server(app, name: str | None) -> On | None:
+    """``?server=`` -> the server, or None when it is not a listed, not hidden, watchable server."""
+    reg = get_registry(app)
+    if name is None:
+        return On(reg.default_name, None, reg.default)
+    if not SERVER_RE.fullmatch(name):
+        return None
+    info = await reg.find(name)
+    if info is None:
+        return None
+    if info.default:
+        return On(info.name, None, reg.default)
+    if not info.watchable:
+        return None
+    return On(info.name, info.ref, reg.service(info.name))
+
+
+async def on_server(request: Request, server: str | None = Query(None)) -> On:
+    """Dependency of every sessions route. No constraint on the Query itself: a 422 would echo the value."""
+    on = await resolve_server(request.app, server)
+    if on is None:
+        raise HTTPException(404, "not found")
+    return on
+
+
+def _tmux_failed(e: cli.TmuxError) -> HTTPException:
+    if isinstance(e, cli.ServerRefused):   # failed its version check just now: nothing was sent
+        return HTTPException(404, "not found")
+    return HTTPException(503, f"tmux unavailable: {e}")
+
+
 # --- target resolution -----------------------------------------------------------------
 
 def _scope(request: Request):
     return get_service(request.app).model.scope
 
 
-async def _rows() -> list[cli.PaneRow]:
+async def _rows(on: On) -> list[cli.PaneRow]:
     try:
-        return await cli.list_panes()
+        return await cli.list_panes(server=on.ref)
     except cli.TmuxError as e:
-        raise HTTPException(503, f"tmux unavailable: {e}") from None
+        raise _tmux_failed(e) from None
 
 
 def _pick(rows: list[cli.PaneRow], key, scope) -> cli.PaneRow:
@@ -162,22 +210,22 @@ def _pick(rows: list[cli.PaneRow], key, scope) -> cli.PaneRow:
     raise HTTPException(403, "forbidden target")
 
 
-async def _pane(request: Request, n: int) -> cli.PaneRow:
+async def _pane(request: Request, on: On, n: int) -> cli.PaneRow:
     pid = f"%{n}"
-    return _pick(await _rows(), lambda r: r.pane_id == pid, _scope(request))
+    return _pick(await _rows(on), lambda r: r.pane_id == pid, _scope(request))
 
 
-async def _window(request: Request, n: int) -> cli.PaneRow:
+async def _window(request: Request, on: On, n: int) -> cli.PaneRow:
     wid = f"@{n}"
-    return _pick(await _rows(), lambda r: r.window_id == wid, _scope(request))
+    return _pick(await _rows(on), lambda r: r.window_id == wid, _scope(request))
 
 
-async def _session(request: Request, n: int) -> tuple[str, str]:
+async def _session(request: Request, on: On, n: int) -> tuple[str, str]:
     sid = f"${n}"
     try:
-        sessions = await cli.list_sessions()
+        sessions = await cli.list_sessions(server=on.ref)
     except cli.TmuxError as e:
-        raise HTTPException(503, f"tmux unavailable: {e}") from None
+        raise _tmux_failed(e) from None
     for s_id, name, _ in sessions:
         if s_id == sid:
             if not is_user_session(name, _scope(request)):
@@ -186,16 +234,18 @@ async def _session(request: Request, n: int) -> tuple[str, str]:
     raise HTTPException(404, "not found")
 
 
-async def _name_taken(name: str) -> bool:
+async def _name_taken(on: On, name: str) -> bool:
     try:
-        return any(n == name for _, n, _ in await cli.list_sessions())
+        return any(n == name for _, n, _ in await cli.list_sessions(server=on.ref))
     except cli.TmuxError as e:
-        raise HTTPException(503, f"tmux unavailable: {e}") from None
+        raise _tmux_failed(e) from None
 
 
-async def _tmux(*args: str, input: bytes | None = None, runner=None) -> bytes:
+async def _tmux(on: On, *args: str, input: bytes | None = None, runner=None) -> bytes:
     try:
-        return await (runner(*args) if runner else cli.run(*args, input=input))
+        return await (runner(*args, server=on.ref) if runner else cli.run(*args, input=input, server=on.ref))
+    except cli.ServerRefused as e:
+        raise _tmux_failed(e) from None
     except cli.TmuxError as e:
         log.warning("tmux action failed: %s", e)
         raise HTTPException(409 if "duplicate" in str(e) else 500, str(e)) from None
@@ -235,35 +285,57 @@ def _projects_cwd(cwd: str) -> str | None:
     return cwd
 
 
-def _changed(request: Request) -> None:
-    get_service(request.app).model.structure_changed()
+def _changed(on: On) -> None:
+    if on.svc is not None:
+        on.svc.model.structure_changed()
+
+
+def _tagged(app, on: On, snap: dict) -> dict:
+    """A snapshot with ``server`` on each session and the list of every server found."""
+    return {**snap, "sessions": [{**s, "server": on.name} for s in snap["sessions"]],
+            "servers": get_registry(app).hub.server_list()}
+
+
+async def _snapshot(app, on: On) -> dict:
+    """The server's sessions: from its watcher, or (a server nobody watches) one listing, no control client."""
+    if on.ref is None:
+        await on.svc.ensure_fresh()   # the default server: as before
+        return on.svc.model.snapshot()
+    try:
+        if on.svc is not None:
+            await on.svc.ensure_fresh()
+            return on.svc.model.snapshot()
+        model = TmuxModel(None, server=on.ref)
+        await model.refresh()
+        return model.snapshot()
+    except cli.TmuxError as e:
+        raise _tmux_failed(e) from None
 
 
 # --- read ---------------------------------------------------------------------------
 
 @api.get("/sessions")
-async def list_sessions(request: Request) -> dict:
-    svc = get_service(request.app)
-    await svc.ensure_fresh()
-    return svc.model.snapshot()
+async def list_sessions(request: Request, on: On = Depends(on_server)) -> dict:
+    return _tagged(request.app, on, await _snapshot(request.app, on))
 
 
 @api.get("/panes/{n}/capture")
-async def capture(request: Request, n: int, lines: int = Query(200, ge=0, le=2000)) -> dict:
-    row = await _pane(request, n)
+async def capture(request: Request, n: int, lines: int = Query(200, ge=0, le=2000),
+                  on: On = Depends(on_server)) -> dict:
+    row = await _pane(request, on, n)
     try:
-        cap = await cli.capture(row.pane_id, lines=lines, escapes=True, join=True)
+        cap = await cli.capture(row.pane_id, lines=lines, escapes=True, join=True, server=on.ref)
     except cli.TmuxError:
         raise HTTPException(404, "not found") from None
-    return {"pane": row.pane_id, "data": cap.data.decode("utf-8", "replace"), "width": cap.width,
+    return {"pane": row.pane_id, "server": on.name, "data": cap.data.decode("utf-8", "replace"), "width": cap.width,
             "height": cap.height, "cursor": {"x": cap.cursor_x, "y": cap.cursor_y}}
 
 
 # --- actions --------------------------------------------------------------------------
 
 @api.post("/panes/{n}/keys")
-async def send_keys(request: Request, n: int, body: KeysBody) -> dict:
-    row = await _pane(request, n)
+async def send_keys(request: Request, n: int, body: KeysBody, on: On = Depends(on_server)) -> dict:
+    row = await _pane(request, on, n)
     if row.dead:
         raise HTTPException(409, "pane is dead")
     p = row.pane_id
@@ -275,87 +347,95 @@ async def send_keys(request: Request, n: int, body: KeysBody) -> dict:
             args += ["load-buffer", "-b", buf, "-", ";", "paste-buffer", "-d", "-p", "-b", buf, "-t", p]
         if body.enter:
             args += ([";"] if args else []) + ["send-keys", "-t", p, "Enter"]
-        await _tmux(*args, input=data if data else None)
+        await _tmux(on, *args, input=data if data else None)
         # P56: never the text itself, not even its start (a pasted password would sit in journald)
-        audit(request, "tmux.keys", pane=p, target=row.target, text_len=len(body.text), enter=body.enter)
+        audit(request, "tmux.keys", server=on.name, pane=p, target=row.target, text_len=len(body.text),
+              enter=body.enter)
     else:
-        await _tmux("send-keys", "-t", p, *body.keys)
-        audit(request, "tmux.keys", pane=p, target=row.target, keys=body.keys)
+        await _tmux(on, "send-keys", "-t", p, *body.keys)
+        audit(request, "tmux.keys", server=on.name, pane=p, target=row.target, keys=body.keys)
     return {"ok": True}
 
 
 @api.post("/sessions", status_code=201)
-async def new_session(request: Request, body: NewSessionBody) -> dict:
+async def new_session(request: Request, body: NewSessionBody, on: On = Depends(on_server)) -> dict:
     scope = _scope(request)
     if not is_user_session(body.name, scope):
         raise HTTPException(403, "name outside the panel's scope")
     cwd = _resolve_cwd(body.cwd)
-    if await _name_taken(body.name):
+    if await _name_taken(on, body.name):
         raise HTTPException(409, "session name already exists")
     # P54: a server it has to start lives outside the service's cgroup (cli.new_session)
-    out = await _tmux("-d", "-s", body.name, "-c", cwd, "-P", "-F", "#{session_id}", runner=cli.new_session)
+    # (another server: never started, cli.new_session)
+    out = await _tmux(on, "-d", "-s", body.name, "-c", cwd, "-P", "-F", "#{session_id}", runner=cli.new_session)
     sid = out.decode().strip()
     cmd = PRESETS[body.preset]
     if cmd:
-        await _tmux("send-keys", "-t", f"{sid}:", "-l", cmd, ";", "send-keys", "-t", f"{sid}:", "Enter")
-    audit(request, "tmux.new_session", session=sid, name=body.name, cwd=cwd, preset=body.preset)
-    svc = get_service(request.app)
-    await svc.model.refresh()
-    snap = svc.model.snapshot()
+        await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", cmd, ";", "send-keys", "-t", f"{sid}:", "Enter")
+    audit(request, "tmux.new_session", server=on.name, session=sid, name=body.name, cwd=cwd, preset=body.preset)
+    if on.svc is not None:
+        try:
+            await on.svc.model.refresh()
+        except cli.TmuxError as e:
+            raise _tmux_failed(e) from None
+        snap = on.svc.model.snapshot()
+    else:
+        snap = await _snapshot(request.app, on)
     sess = next((s for s in snap["sessions"] if s["id"] == sid), None)
     if sess is None:
         sess = {"id": sid, "name": body.name, "attached": 0, "created": 0, "windows": []}
-    return {"session": sess}
+    return {"session": {**sess, "server": on.name}}
 
 
 @api.patch("/sessions/{n}")
-async def rename_session(request: Request, n: int, body: RenameBody) -> dict:
-    sid, old = await _session(request, n)
+async def rename_session(request: Request, n: int, body: RenameBody, on: On = Depends(on_server)) -> dict:
+    sid, old = await _session(request, on, n)
     if body.name != old:
         if not is_user_session(body.name, _scope(request)):
             raise HTTPException(403, "name outside the panel's scope")
-        if await _name_taken(body.name):
+        if await _name_taken(on, body.name):
             raise HTTPException(409, "session name already exists")
-        await _tmux("rename-session", "-t", sid, body.name)
-    audit(request, "tmux.rename_session", session=sid, old=old, new=body.name)
-    _changed(request)
+        await _tmux(on, "rename-session", "-t", sid, body.name)
+    audit(request, "tmux.rename_session", server=on.name, session=sid, old=old, new=body.name)
+    _changed(on)
     return {"ok": True}
 
 
 @api.patch("/windows/{n}")
-async def rename_window(request: Request, n: int, body: RenameBody) -> dict:
-    row = await _window(request, n)
-    await _tmux("rename-window", "-t", row.window_id, body.name)
-    audit(request, "tmux.rename_window", window=row.window_id, session=row.session_name,
+async def rename_window(request: Request, n: int, body: RenameBody, on: On = Depends(on_server)) -> dict:
+    row = await _window(request, on, n)
+    await _tmux(on, "rename-window", "-t", row.window_id, body.name)
+    audit(request, "tmux.rename_window", server=on.name, window=row.window_id, session=row.session_name,
           old=row.window_name, new=body.name)
-    _changed(request)
+    _changed(on)
     return {"ok": True}
 
 
 @api.delete("/sessions/{n}")
-async def kill_session(request: Request, n: int) -> dict:
-    sid, name = await _session(request, n)
-    await _tmux("kill-session", "-t", sid)
-    audit(request, "tmux.kill_session", session=sid, name=name)
-    _changed(request)
+async def kill_session(request: Request, n: int, on: On = Depends(on_server)) -> dict:
+    sid, name = await _session(request, on, n)
+    await _tmux(on, "kill-session", "-t", sid)
+    audit(request, "tmux.kill_session", server=on.name, session=sid, name=name)
+    _changed(on)
     return {"ok": True}
 
 
 @api.delete("/windows/{n}")
-async def kill_window(request: Request, n: int) -> dict:
-    row = await _window(request, n)
-    await _tmux("kill-window", "-t", row.window_id)
-    audit(request, "tmux.kill_window", window=row.window_id, session=row.session_name, name=row.window_name)
-    _changed(request)
+async def kill_window(request: Request, n: int, on: On = Depends(on_server)) -> dict:
+    row = await _window(request, on, n)
+    await _tmux(on, "kill-window", "-t", row.window_id)
+    audit(request, "tmux.kill_window", server=on.name, window=row.window_id, session=row.session_name,
+          name=row.window_name)
+    _changed(on)
     return {"ok": True}
 
 
 @api.delete("/panes/{n}")
-async def kill_pane(request: Request, n: int) -> dict:
-    row = await _pane(request, n)
-    await _tmux("kill-pane", "-t", row.pane_id)
-    audit(request, "tmux.kill_pane", pane=row.pane_id, target=row.target)
-    _changed(request)
+async def kill_pane(request: Request, n: int, on: On = Depends(on_server)) -> dict:
+    row = await _pane(request, on, n)
+    await _tmux(on, "kill-pane", "-t", row.pane_id)
+    audit(request, "tmux.kill_pane", server=on.name, pane=row.pane_id, target=row.target)
+    _changed(on)
     return {"ok": True}
 
 
@@ -365,10 +445,12 @@ async def kill_pane(request: Request, n: int) -> dict:
 async def events(websocket: WebSocket) -> None:
     if not await ws_tmux_gate(websocket):
         return
-    svc = get_service(websocket.app)
+    reg = get_registry(websocket.app)
+    svc = reg.default
     await websocket.accept()
     # The first snapshot must reflect tmux: a client connecting right after startup
     # used to get the empty pre-refresh model and then the real one as a "change".
+    # One connection serves every server: the client names them ({"t": "servers"}, tmux/hub.py).
     try:
         if svc.running:
             await asyncio.wait_for(svc.model.ready.wait(), 5.0)
@@ -376,4 +458,4 @@ async def events(websocket: WebSocket) -> None:
             await svc.model.refresh()
     except Exception:
         pass
-    await svc.hub.serve(websocket)
+    await reg.hub.serve(websocket)

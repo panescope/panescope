@@ -430,8 +430,8 @@ def test_doctor_json_good_config(served, monkeypatch, capsys):
     _shape(rep)
     by = {c["id"]: c for c in rep["checks"]}
     assert rep["ok"] is True
-    assert [c["id"] for c in rep["checks"]] == ["config", "auth", "secret", "bind", "tmux", "netdata", "gpu",
-                                                "docker", "vscode", "git", "unit", "linger"]
+    assert [c["id"] for c in rep["checks"]] == ["config", "auth", "secret", "bind", "tmux", "tmux_servers",
+                                                "netdata", "gpu", "docker", "vscode", "git", "unit", "linger"]
     assert by["auth"]["status"] == "info" and by["auth"]["detail"].startswith("proxy")
     assert by["config"]["status"] == by["secret"]["status"] == by["bind"]["status"] == "ok"
     assert "0600" in by["secret"]["detail"]
@@ -448,6 +448,22 @@ def test_doctor_missing_tmux_is_a_warning(served, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "[WARN] tmux 3.8 or newer: tmux >= 3.8 is required" in out
     assert "conda install -c conda-forge tmux" in out and not re.search(r"\bG\d", out) and "The panel can start." in out
+
+
+def test_doctor_says_when_no_tmux_server_can_be_checked(served, monkeypatch, capsys):
+    from panescope.tmux import servers
+
+    def broken():
+        raise servers.ListenersUnavailable("Protocol not supported")
+    _fake_probes(monkeypatch)
+    monkeypatch.setattr(servers, "listener_files", broken)
+    assert main(["doctor", "--json"]) == 0           # a warning: the panel still starts
+    by = {c["id"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+    assert by["tmux_servers"]["status"] == "warn" and "sock_diag" in by["tmux_servers"]["detail"]
+    assert "no server is watched" in by["tmux_servers"]["detail"] and by["tmux_servers"]["steps"]
+    _fake_probes(monkeypatch, tmux={"ok": False, "version": "3.2a", "detail": "tmux >= 3.8 is required"})
+    main(["doctor", "--json"])
+    assert "tmux_servers" not in {c["id"] for c in json.loads(capsys.readouterr().out)["checks"]}
 
 
 def test_doctor_bad_secret_exits_1(served, monkeypatch, capsys):
@@ -545,7 +561,8 @@ def test_doctor_standalone_good(standalone, capsys):
     rc, by = _doctor(capsys)
     assert rc == 0 and by["_ok"] is True
     assert by["_ids"] == ["config", "auth", "tls", "tls_key", "server_cert", "crl", "devices", "origin", "google",
-                          "bind", "address", "tmux", "netdata", "gpu", "docker", "vscode", "git", "unit", "linger"]
+                          "bind", "address", "tmux", "tmux_servers", "netdata", "gpu", "docker", "vscode", "git",
+                          "unit", "linger"]
     assert by["auth"]["detail"].startswith("standalone")
     for k in ("tls", "tls_key", "server_cert", "crl", "origin", "bind", "address"):
         assert by[k]["status"] == "ok", by[k]

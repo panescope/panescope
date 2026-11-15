@@ -126,7 +126,8 @@ def listener_files() -> dict[tuple[int, int], list[int]]:
 
     One netlink sock_diag dump (``UDIAG_SHOW_VFS``) of the listening Unix stream sockets: it asks the kernel only and
     sends nothing to any server. A rename or a hard link moves the file, not the listener, so the match is by the
-    file now at the path, never by the path string. Raises ``ListenersUnavailable`` when it cannot be read."""
+    file now at the path, never by the path string. Only datagrams from the kernel (netlink port id 0) are read; one
+    from any other sender is skipped. Raises ``ListenersUnavailable`` when it cannot be read."""
     out: dict[tuple[int, int], list[int]] = {}
     try:
         with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, _NETLINK_SOCK_DIAG) as s:
@@ -135,9 +136,11 @@ def listener_files() -> dict[tuple[int, int], list[int]]:
             s.sendto(_NLHDR.pack(_NLHDR.size + len(req), _SOCK_DIAG_BY_FAMILY, _NLM_F_REQUEST | _NLM_F_DUMP, 1, 0)
                      + req, (0, 0))
             while True:
-                data = s.recv(1 << 17)
+                data, sender = s.recvfrom(1 << 17)
                 if not data:
                     raise ListenersUnavailable("sock_diag closed")
+                if not isinstance(sender, tuple) or not sender or sender[0] != 0:
+                    continue   # only the kernel (port id 0) answers a sock_diag dump; anything else is ignored
                 off = 0
                 while off < len(data):
                     if off + _NLHDR.size > len(data):

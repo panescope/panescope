@@ -1,4 +1,8 @@
-"""``WS /ws/term/{n}?cols=&rows=`` — interactive terminal on pane ``%n`` (D23).
+"""``WS /ws/term/{n}?cols=&rows=&server=`` — interactive terminal on pane ``%n`` (D23).
+
+``server``: the tmux server (omitted: the default one); a name that is not a listed, not hidden, watchable
+server closes 4404 without repeating it (``sessions.resolve_server``). Terminals run on the default server only
+for now: any other server closes 4404 too, before any tmux command.
 
 Binary frames both ways are raw terminal bytes of that one pane. Server text
 frames: ``ready`` (with the pane's cols/rows) once attached, ``size`` when the
@@ -19,6 +23,7 @@ from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketState
 
 from ..security import audit
+from .sessions import resolve_server
 from ..term import bridge as tb
 from ..tmux import cli
 
@@ -55,13 +60,17 @@ async def term(websocket: WebSocket, n: str) -> None:
         await websocket.close(code=4404)
         return
     q = websocket.query_params
+    on = await resolve_server(websocket.app, q.get("server"))
+    if on is None or on.ref is not None:
+        await websocket.close(code=4404)
+        return
     cols, rows = tb.clamp_dim(q.get("cols"), 120), tb.clamp_dim(q.get("rows"), 40)
     bridge = tb.TermBridge(int(n), cols, rows)
     try:
         await bridge.open()
     except tb.TermError as e:
         log.warning("term %%%s refused (%s): %s", n, e.code, e)
-        audit(websocket, "term.refused", pane=f"%{n}", code=e.code, reason=str(e))
+        audit(websocket, "term.refused", server=on.name, pane=f"%{n}", code=e.code, reason=str(e))
         await _close(websocket, e.code, str(e))
         return
     except Exception:
@@ -71,14 +80,15 @@ async def term(websocket: WebSocket, n: str) -> None:
 
     t = bridge.target
     started = time.monotonic()
-    audit(websocket, "term.open", pane=t.pane, target=t.display, session=bridge.session, cols=cols, rows=rows)
+    audit(websocket, "term.open", server=on.name, pane=t.pane, target=t.display, session=bridge.session,
+          cols=cols, rows=rows)
     reason, code = "client closed", 1000
     try:
         await websocket.send_text(json.dumps({"t": "ready", "session": bridge.session, "pane": t.pane,
                                                 "cols": bridge.pane_cols, "rows": bridge.pane_rows}))
         tasks = {
             asyncio.create_task(_pump_out(websocket, bridge), name="out"),
-            asyncio.create_task(_pump_in(websocket, bridge), name="in"),
+            asyncio.create_task(_pump_in(websocket, bridge, on.name), name="in"),
             asyncio.create_task(_watch(bridge), name="watch"),
         }
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -96,7 +106,7 @@ async def term(websocket: WebSocket, n: str) -> None:
             await _close(websocket, code, reason)
     finally:
         await bridge.close()
-        audit(websocket, "term.close", pane=t.pane, target=t.display, session=bridge.session,
+        audit(websocket, "term.close", server=on.name, pane=t.pane, target=t.display, session=bridge.session,
               reason=reason, seconds=round(time.monotonic() - started, 1))
 
 
@@ -114,7 +124,7 @@ async def _pump_out(websocket: WebSocket, bridge: tb.TermBridge) -> str | None:
             return None
 
 
-async def _pump_in(websocket: WebSocket, bridge: tb.TermBridge) -> str:
+async def _pump_in(websocket: WebSocket, bridge: tb.TermBridge, server: str) -> str:
     while True:
         msg = await websocket.receive()
         if msg["type"] == "websocket.disconnect":
@@ -146,12 +156,13 @@ async def _pump_in(websocket: WebSocket, bridge: tb.TermBridge) -> str:
                 except tb.TermError as e:
                     await _send(websocket, {"t": "error", "msg": str(e)})
                     continue
-                audit(websocket, "term.set_size", pane=bridge.pane, window=bridge.pinned, cols=size[0], rows=size[1])
+                audit(websocket, "term.set_size", server=server, pane=bridge.pane, window=bridge.pinned,
+                      cols=size[0], rows=size[1])
                 await _send(websocket, {"t": "pinned", "cols": size[0], "rows": size[1]})
             elif kind == "auto_size":
                 window = bridge.pinned
                 await bridge.release_size()
-                audit(websocket, "term.auto_size", pane=bridge.pane, window=window)
+                audit(websocket, "term.auto_size", server=server, pane=bridge.pane, window=window)
                 await _send(websocket, {"t": "pinned", "cols": None, "rows": None})
 
 

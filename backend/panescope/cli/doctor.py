@@ -13,7 +13,7 @@ Checks, in order: the config file (every key valid), the auth mode (P37), then b
   edits that fix it;
 
 then the P21 probes worded as the UI's missing-dependency cards (P24, catalog
-``panescope.deps``), then the user unit and linger (``panescope.cli.service``).
+``panescope.deps``; after a working tmux, whether each server's version can be checked), then the user unit and linger (``panescope.cli.service``).
 
 Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
 certificate or CRL, an address mismatch), else 0, warnings included.
@@ -377,6 +377,24 @@ async def _probe_all() -> dict[str, dict]:
     return dict(await asyncio.gather(*(one(n, p) for n, p in PROBES.items())))
 
 
+def _tmux_servers_check() -> dict:
+    """Can each tmux server's binary be checked before the panel talks to it (``tmux/servers.py``)? It needs the
+    kernel's socket table (netlink sock_diag); without it no server is watched, the default one included."""
+    from ..tmux import servers
+    try:
+        servers.listener_files()
+    except servers.ListenersUnavailable as e:
+        return _check("tmux_servers", "tmux servers", "warn",
+                      f"the kernel's socket table (netlink sock_diag) cannot be read ({e}), so no tmux server's "
+                      "version can be checked: no server is watched, the default one included (no live "
+                      "sessions, previews or terminals)",
+                      steps=[{"text": "Load the kernel's Unix socket diagnostics (needs sudo), then restart",
+                              "cmd": "sudo modprobe unix_diag"},
+                             {"text": "In a container or sandbox, allow NETLINK_SOCK_DIAG sockets"}])
+    return _check("tmux_servers", "tmux servers", "ok",
+                  "each server's tmux version can be checked before the panel talks to it")
+
+
 def _service_checks() -> list[dict]:
     from .service import doctor_checks  # same code as `panescope service status`
     return doctor_checks()
@@ -386,7 +404,11 @@ def collect() -> dict:
     checks = _core_checks()
     if all(c["id"] != "config" or c["status"] != "fail" for c in checks):
         features = asyncio.run(_probe_all())
-        checks += [_dep_check(n, features[n]) for n in DEPS if n in features]
+        for n in DEPS:
+            if n in features:
+                checks.append(_dep_check(n, features[n]))
+                if n == "tmux" and features[n].get("ok"):
+                    checks.append(_tmux_servers_check())
     checks += _service_checks()
     path, _ = config.config_path()
     return {"version": __version__, "config": str(path),

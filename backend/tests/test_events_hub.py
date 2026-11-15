@@ -27,16 +27,16 @@ def make(rate_cap=hubmod.RATE_CAP):
     clock = Clock()
     captures = []
 
-    async def capture(pane):
+    async def capture(pane, server=None):
         captures.append(pane)
         return {"data": base64.b64encode(b"SCREEN").decode(), "width": 80, "height": 24, "cursor": {"x": 0, "y": 0}}
     h = Hub(snapshot=lambda: {"ts": 1, "control": "ok", "sessions": []}, capture=capture, clock=clock,
-            rate_cap=rate_cap)
+            rate_cap=rate_cap, default="default")
     return h, clock, captures
 
 
 def attach(h):
-    c = Conn(FakeWS(), h.clock)
+    c = Conn(FakeWS(), h.clock, (h.default,))
     h.conns.add(c)
     return c
 
@@ -145,14 +145,15 @@ def test_deltas_batched_once_per_second_and_snapshot_supersedes():
     h.publish_delta("%2", {"title": "x"})
     run(h.flush_once())
     msgs = drain(c)
-    assert msgs == [{"t": "panes", "panes": [{"id": "%1", "cpu": 1, "status": "idle"}, {"id": "%2", "title": "x"}]}]
+    assert msgs == [{"t": "panes", "panes": [{"id": "%1", "server": "default", "cpu": 1, "status": "idle"},
+                                             {"id": "%2", "server": "default", "title": "x"}]}]
     h.publish_delta("%1", {"cpu": 2})
     clock.t += 0.5
     run(h.flush_once())
     assert drain(c) == []              # ≤ 1 per second
     clock.t += 0.6
     run(h.flush_once())
-    assert drain(c)[0]["panes"] == [{"id": "%1", "cpu": 2}]
+    assert drain(c)[0]["panes"] == [{"id": "%1", "server": "default", "cpu": 2}]
     h.publish_delta("%1", {"cpu": 3})
     h.publish_snapshot()
     clock.t += 2
@@ -166,7 +167,7 @@ def test_control_and_ping():
     h.set_control("polling")
     clock.t += hubmod.PING_EVERY
     run(h.flush_once())
-    assert drain(c) == [{"t": "control", "state": "polling"}, {"t": "ping"}]
+    assert drain(c) == [{"t": "control", "state": "polling", "server": "default"}, {"t": "ping"}]
 
 
 def test_slow_client_overflow_resyncs_without_blocking_others():
@@ -222,7 +223,7 @@ def test_serve_over_fake_websocket():
     # the current control state follows the first snapshot (a client connecting after the
     # last transition must not wait for one)
     assert [m["t"] for m in sent if m["t"] != "ping"] == ["snapshot", "control", "reset", "output"]
-    assert sent[1] == {"t": "control", "state": "ok"}
+    assert sent[1] == {"t": "control", "state": "ok", "server": "default"}
     assert h.conns == set() and h.subscribed_panes() == set()
 
 
