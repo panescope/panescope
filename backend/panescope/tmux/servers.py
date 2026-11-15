@@ -4,17 +4,19 @@ Discovery lists tmux's socket folder (``$TMUX_TMPDIR`` or ``/tmp``, then ``tmux-
 and keeps a socket only when it is a socket owned by this user, has a listener, and its name matches
 ``[A-Za-z0-9._-]{1,64}``; anything else is skipped silently and nothing is ever deleted there.
 
-The version check reads the binary of the server's own process without talking to the server: the listening
-entry of the socket in ``/proc/net/unix`` gives the socket's inode, the process holding ``socket:[inode]`` is the
-server, and ``/proc/<pid>/exe -V`` prints its version. Older than 3.8, unreadable, a deleted binary, more than one
-binary holding the socket, a binary whose name lacks ``tmux`` (it is not run), or any output that is not
+The version check reads the binary of the server's own process without talking to the server: the kernel's
+socket table (netlink sock_diag) names, for each listening socket, the file it was bound to; the listener whose
+bound file is the socket file now at the path (same device and inode, so a rename or a hard link cannot pass one
+server off as another) gives the socket's inode, the process holding ``socket:[inode]`` is the server, and
+``/proc/<pid>/exe -V`` prints its version. Older than 3.8, unreadable, a deleted binary, more than one binary
+holding the socket, a binary whose name lacks ``tmux`` (it is not run), or any output that is not
 ``tmux <major>.<minor>…``: the server is not watchable and no
 tmux command of any kind may be sent to it (``gate``). tmux 3.2a–3.6a segfault when a control client attaches
-mid-handshake (the 2026-11-07 crash), so this fails closed.
+mid-handshake (the 2026-11-07 crash), so this fails closed: a socket table that cannot be read refuses every server.
 
 A cache keyed by (socket path, socket inode, pid, binary dev/inode) only shortens the lookup for an unchanged
-listener: every check re-reads ``/proc/net/unix`` and re-verifies that the same process still holds the same
-socket and runs the same binary.
+listener: every check re-reads the socket table and the file at the path, and re-verifies that the same process
+still holds the same socket and runs the same binary.
 """
 from __future__ import annotations
 
@@ -22,7 +24,9 @@ import asyncio
 import fnmatch
 import os
 import re
+import socket
 import stat
+import struct
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -35,8 +39,6 @@ MAX_SERVERS = 16
 VERSION_TIMEOUT = 3.0
 # "tmux 3.8", "tmux 3.2a", "tmux next-3.9", "tmux 3.5-rc": anything else (no "tmux ", "tmux master") is unclear
 _VERSION_RE = re.compile(r"tmux (?:next-)?(\d+)\.(\d+)[0-9A-Za-z.+-]{0,16}")
-_LISTENING = 0x10000   # __SO_ACCEPTCON in /proc/net/unix "Flags"
-_SOCK_STREAM = "0001"
 
 
 @dataclass(frozen=True)
@@ -97,36 +99,98 @@ def hidden(name: str, patterns: list[str] | None = None) -> bool:
 
 # --- the listener -----------------------------------------------------------------
 
-def _variants(path: str) -> set[str]:
-    d, n = os.path.split(path)
+class ListenersUnavailable(OSError):
+    """The kernel's socket table (netlink sock_diag) cannot be read or its answer is unclear."""
+
+
+_NETLINK_SOCK_DIAG = 4
+_SOCK_DIAG_BY_FAMILY = 20
+_NLM_F_REQUEST, _NLM_F_DUMP = 0x1, 0x300
+_NLMSG_ERROR, _NLMSG_DONE = 2, 3
+_TCP_LISTEN = 10
+_UDIAG_SHOW_VFS = 0x2
+_UNIX_DIAG_VFS = 1
+_NLHDR = struct.Struct("=IHHII")
+_DIAG_REQ = struct.Struct("=BBHIIIII")
+_DIAG_MSG = struct.Struct("=BBBBIII")
+_DIAG_TIMEOUT = 2.0
+
+
+def _kdev(st_dev: int) -> int:
+    """A file's st_dev in the kernel's own encoding (major << 20 | minor), as sock_diag reports it."""
+    return (os.major(st_dev) << 20) | os.minor(st_dev)
+
+
+def listener_files() -> dict[tuple[int, int], list[int]]:
+    """(kernel dev, inode & 0xffffffff) of the socket file a listener was bound to -> the listeners' socket inodes.
+
+    One netlink sock_diag dump (``UDIAG_SHOW_VFS``) of the listening Unix stream sockets: it asks the kernel only and
+    sends nothing to any server. A rename or a hard link moves the file, not the listener, so the match is by the
+    file now at the path, never by the path string. Raises ``ListenersUnavailable`` when it cannot be read."""
+    out: dict[tuple[int, int], list[int]] = {}
     try:
-        return {path, os.path.join(os.path.realpath(d), n)}
-    except OSError:
-        return {path}
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, _NETLINK_SOCK_DIAG) as s:
+            s.settimeout(_DIAG_TIMEOUT)
+            req = _DIAG_REQ.pack(socket.AF_UNIX, 0, 0, 1 << _TCP_LISTEN, 0, _UDIAG_SHOW_VFS, 0xFFFFFFFF, 0xFFFFFFFF)
+            s.sendto(_NLHDR.pack(_NLHDR.size + len(req), _SOCK_DIAG_BY_FAMILY, _NLM_F_REQUEST | _NLM_F_DUMP, 1, 0)
+                     + req, (0, 0))
+            while True:
+                data = s.recv(1 << 17)
+                if not data:
+                    raise ListenersUnavailable("sock_diag closed")
+                off = 0
+                while off < len(data):
+                    if off + _NLHDR.size > len(data):
+                        raise ListenersUnavailable("sock_diag: short header")
+                    ln, typ, _flags, seq, _pid = _NLHDR.unpack_from(data, off)
+                    if ln < _NLHDR.size or off + ln > len(data):
+                        raise ListenersUnavailable("sock_diag: bad length")
+                    if seq != 1:
+                        raise ListenersUnavailable("sock_diag: unexpected message")
+                    if typ == _NLMSG_DONE:
+                        return out
+                    if typ == _NLMSG_ERROR:
+                        raise ListenersUnavailable("sock_diag: error")
+                    if typ != _SOCK_DIAG_BY_FAMILY or ln < _NLHDR.size + _DIAG_MSG.size:
+                        raise ListenersUnavailable("sock_diag: unexpected message")
+                    fam, typ_, state, _pad, ino, _c0, _c1 = _DIAG_MSG.unpack_from(data, off + _NLHDR.size)
+                    a, end = off + _NLHDR.size + _DIAG_MSG.size, off + ln
+                    vfs = None
+                    while a + 4 <= end:
+                        alen, atype = struct.unpack_from("=HH", data, a)
+                        if alen < 4 or a + alen > end:
+                            raise ListenersUnavailable("sock_diag: bad attribute")
+                        if atype == _UNIX_DIAG_VFS and alen >= 12:
+                            vino, vdev = struct.unpack_from("=II", data, a + 4)
+                            vfs = (vdev, vino)
+                        a += (alen + 3) & ~3
+                    if fam == socket.AF_UNIX and typ_ == socket.SOCK_STREAM and state == _TCP_LISTEN \
+                            and vfs is not None:
+                        out.setdefault(vfs, []).append(ino)
+                    off += (ln + 3) & ~3
+    except ListenersUnavailable:
+        raise
+    except (OSError, struct.error, ValueError) as e:
+        raise ListenersUnavailable(str(e)) from e
 
 
-def listening_inodes(paths: list[str], proc_root: str = "/proc") -> dict[str, list[int]]:
-    """Socket path -> inodes of the listening stream sockets bound to it (``/proc/net/unix``)."""
-    want: dict[str, str] = {}
+def listening_inodes(paths: list[str], files: dict[tuple[int, int], list[int]] | None = None) -> dict[str, list[int]]:
+    """Socket path -> inodes of the listening stream sockets whose bound file is the socket file now at that path.
+
+    A path with no file, a file that is not a socket, or a socket file no listener is bound to (stale, or moved
+    there from elsewhere after its listener went away) has none."""
+    files = listener_files() if files is None else files
+    out: dict[str, list[int]] = {}
     for p in paths:
-        for v in _variants(p):
-            want[v] = p
-    out: dict[str, list[int]] = {p: [] for p in paths}
-    with open(os.path.join(proc_root, "net/unix")) as f:
-        next(f, None)
-        for line in f:
-            parts = line.split(None, 7)
-            if len(parts) < 8:
-                continue
-            p = want.get(parts[7].rstrip("\n"))
-            if p is None:
-                continue
-            try:
-                flags, inode = int(parts[3], 16), int(parts[6])
-            except ValueError:
-                continue
-            if parts[4] == _SOCK_STREAM and parts[5] == "01" and flags & _LISTENING:
-                out[p].append(inode)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            out[p] = []
+            continue
+        if not stat.S_ISSOCK(st.st_mode):
+            out[p] = []
+            continue
+        out[p] = list(files.get((_kdev(st.st_dev), st.st_ino & 0xFFFFFFFF), []))
     return out
 
 
@@ -242,7 +306,7 @@ class Probe:
 
     def check_many(self, paths: list[str]) -> dict[str, Verdict]:
         try:
-            listening = listening_inodes(paths, self.proc_root)
+            listening = listening_inodes(paths)
         except OSError:
             return {p: _no("its listener cannot be read — not watched") for p in paths}
         out: dict[str, Verdict] = {}

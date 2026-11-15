@@ -372,6 +372,83 @@ def test_default_server_checked_before_attach(stubs, stub_listener, monkeypatch,
     assert log.read_text().count("accept") == 0
 
 
+# --- the file at the path, not the path string ----------------------------------------------
+
+def _swap_check(real_name, path_a, stub_log):
+    """path_a now holds the stub's socket file: it is refused, nothing reaches the stub, the real server is intact."""
+    i = _info(real_name)
+    assert i is not None and not i.watchable and i.version == "3.2a"
+    assert not servers.Probe().check(path_a).ok
+    with pytest.raises(cli.ServerRefused):
+        asyncio.run(cli.run("list-sessions", server=cli.Server(real_name, path_a)))
+    c = ControlClient("$0", lambda *a: None, lambda *a: None, server=cli.Server(real_name, path_a))
+    assert asyncio.run(c.run()) is None and c.pid is None
+    assert stub_log.read_text().count("accept") == 0
+
+
+def test_renamed_socket_file(real_server, stubs, stub_listener, sockdir):
+    """Swapping socket files by rename: a name is judged by the listener of the file now there."""
+    name_a, path_a = real_server(_name("pschk-a"))
+    name_b = _name("pschk-b")
+    path_b = os.path.join(sockdir, name_b)
+    _, log = stub_listener(stubs("tmux 3.2a"), path_b)
+    assert servers.Probe().check(path_a).ok
+    path_z = os.path.join(sockdir, _name("pschk-z"))
+    os.rename(path_a, path_z)
+    os.rename(path_b, path_a)
+    try:
+        _swap_check(name_a, path_a, log)
+        z = servers.Probe().check(path_z)
+        assert z.ok and z.version is not None      # the real server, under its new file name
+        assert servers.Probe().check(path_b).reason == "not running"
+    finally:
+        os.replace(path_z, path_a)                 # back, so kill-server reaches the real server
+
+
+def test_hard_linked_socket_file(real_server, stubs, stub_listener, sockdir):
+    name_a, path_a = real_server(_name("pschk-a"))
+    keep = path_a + ".keep"
+    os.link(path_a, keep)
+    name_b = _name("pschk-b")
+    path_b = os.path.join(sockdir, name_b)
+    _, log = stub_listener(stubs("tmux 3.2a"), path_b)
+    os.unlink(path_a)
+    os.link(path_b, path_a)
+    try:
+        _swap_check(name_a, path_a, log)
+        assert servers.Probe().check(keep).ok
+    finally:
+        os.replace(keep, path_a)
+
+
+def test_listener_lookup_unavailable(real_server, stubs, stub_listener, sockdir, monkeypatch):
+    """No socket table: every server is refused, the default included, and nothing is sent to any of them."""
+    name, path = real_server()
+    sname = _name("psnodiag")
+    _, log = stub_listener(stubs("tmux 3.8"), os.path.join(sockdir, sname))
+
+    def broken():
+        raise servers.ListenersUnavailable("test")
+    monkeypatch.setattr(servers, "listener_files", broken)
+    infos = {i.name: i for i in servers.discover(servers.Probe())}
+    assert infos[cli.TMUX_SOCKET].running and not infos[cli.TMUX_SOCKET].watchable
+    for n in (name, sname):
+        assert not infos[n].watchable and "cannot be read" in infos[n].reason
+    with pytest.raises(cli.ServerRefused):
+        asyncio.run(cli.run("list-sessions", server=cli.Server(sname, os.path.join(sockdir, sname))))
+    with pytest.raises(cli.ServerRefused):
+        asyncio.run(servers.gate(None, servers.Probe()))
+    assert log.read_text().count("accept") == 0
+
+
+def test_socket_table_is_readable():
+    """On this machine the lookup itself works: every listener bound to a path has its file."""
+    files = servers.listener_files()
+    d = servers.default_path()
+    st = os.lstat(d)
+    assert files.get((servers._kdev(st.st_dev), st.st_ino & 0xFFFFFFFF))
+
+
 # --- the registry: watch only while picked ------------------------------------------------
 
 class Clock:
