@@ -29,6 +29,10 @@ STUB_C = r"""
 #include <sys/socket.h>
 #include <sys/un.h>
 int main(int argc, char **argv) {
+#ifdef ARGV0_VER
+    if (argc > 1 && strcmp(argv[1], "-V") == 0) {  /* as real tmux: its own program name, then the version */
+        const char *b = strrchr(argv[0], '/'); printf("%s %s\n", b ? b + 1 : argv[0], ARGV0_VER); return 0; }
+#endif
     if (argc > 1 && strcmp(argv[1], "-V") == 0) { puts(VER); return 0; }
     if (argc != 3) return 1;
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -62,7 +66,9 @@ def stubs(tmp_path_factory):
     def make(version: str) -> str:
         if version not in made:
             out = d / f"tmux-stub-{len(made)}"
-            subprocess.run([cc, f'-DVER="{version}"', "-o", str(out), str(d / "stub.c")], check=True)
+            flags = ([f'-DARGV0_VER="{version[6:]}"', '-DVER=""'] if version.startswith("argv0 ")
+                     else [f'-DVER="{version}"'])
+            subprocess.run([cc, *flags, "-o", str(out), str(d / "stub.c")], check=True)
             made[version] = str(out)
         return made[version]
     return make
@@ -337,6 +343,17 @@ def test_old_version_gets_no_command(stubs, sockdir, stub_listener, recording_tm
     assert name not in str(e.value) and reg.service(name) is None
     assert log.read_text().count("accept") == 0
     assert recording_tmux.read_text() == ""
+
+
+def test_old_version_named_by_argv0(stubs, sockdir, stub_listener):
+    """Real tmux prints its program name for -V; run through /proc/<pid>/exe that would be "exe", not "tmux"."""
+    name = _name("psold")
+    path = os.path.join(sockdir, name)
+    _, log = stub_listener(stubs("argv0 3.2a"), path)
+    i = _info(name)
+    assert i is not None and i.running and not i.watchable and i.version == "3.2a"
+    assert i.reason == "tmux 3.2a — not watched, it could crash"
+    assert log.read_text().count("accept") == 0
 
 
 @pytest.mark.parametrize("version", ["tmux 3.8", "tmux 3.2a"])

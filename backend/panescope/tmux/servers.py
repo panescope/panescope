@@ -274,8 +274,9 @@ def _run_version(pid: int, proc_root: str) -> Verdict:
         return _no("its listener is not tmux — not watched", pid=pid)
     before = _exe_id(pid, proc_root)
     try:
-        r = subprocess.run([exe_link, "-V"], capture_output=True, text=True, timeout=VERSION_TIMEOUT,
-                           stdin=subprocess.DEVNULL, env=cli.child_env())
+        # argv[0] "tmux": tmux prints its own program name, so through the /proc link it would say "exe 3.2a"
+        r = subprocess.run(["tmux", "-V"], executable=exe_link, capture_output=True, text=True,
+                           timeout=VERSION_TIMEOUT, stdin=subprocess.DEVNULL, env=cli.child_env())
         out = (r.stdout or r.stderr or "").strip()
     except (OSError, subprocess.SubprocessError):
         return _no("its tmux version cannot be read — not watched", pid=pid)
