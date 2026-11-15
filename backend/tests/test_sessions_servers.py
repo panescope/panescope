@@ -207,7 +207,7 @@ def test_old_tmux_name_is_404(app, monkeypatch, two):
 
 def test_term_server_parameter(app, hidden_server, two):
     c = TestClient(app)
-    for raw in ("nope", hidden_server, two[0]):   # another server's terminal is not served yet
+    for raw in ("nope", hidden_server):   # another server's terminal: tests/test_term_servers.py
         with pytest.raises(WebSocketDisconnect) as e:
             with c.websocket_connect(f"/ws/term/0?server={raw}", headers=MUT) as ws:
                 ws.receive_text()

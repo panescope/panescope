@@ -265,6 +265,33 @@ def test_live_top_on_fake_proc(tmp_path):
     assert live.get(user="no-such-user-xyz")["procs"] == []
 
 
+
+def test_live_pane_of_another_server_and_panes_from_every_watcher(tmp_path):
+    """a process in a pane of another server links to that server's pane; the default's carry no server."""
+    from types import SimpleNamespace
+    from panescope.procs import scan
+    from panescope.procs.recorder import LiveTop, panes_from_app
+    from tests.procfake import FakeProc
+    pane = lambda pid, pp, t, dead=False: {"id": pid, "target": t, "pane_pid": pp, "dead": dead}
+    app = SimpleNamespace(state=SimpleNamespace(
+        tmux=SimpleNamespace(model=SimpleNamespace(panes={"%0": pane("%0", 10, "d:0.0")})),
+        tmux_servers=SimpleNamespace(_services={
+            "other": SimpleNamespace(model=SimpleNamespace(panes={"%0": pane("%0", 11, "o:0.0"),
+                                                                  "%1": pane("%1", 12, "o:1.0", dead=True)}))})))
+    panes = panes_from_app(app)
+    assert panes == {10: ("%0", "d:0.0", None), 11: ("%0", "o:0.0", "other")}
+    fp = FakeProc(tmp_path / "proc")
+    fp.add(10, comm="sh")
+    fp.add(11, comm="sh")
+    fp.add(20, comm="python", ppid=11)
+    live = LiveTop(scanner_factory=lambda: scan.Scanner(str(fp.root)),
+                   enricher=scan.Enricher(proc_root=str(fp.root), containers=scan.ContainerResolver(lambda: "")),
+                   gpus=lambda: None, prime_wait=0, pane_source=lambda: panes)
+    by = {p["pid"]: p["pane"] for p in live.get(limit=10)["procs"]}
+    assert by[20] == {"id": "%0", "target": "o:0.0", "server": "other"}
+    assert by[10] == {"id": "%0", "target": "d:0.0"}
+
+
 # --- security ------------------------------------------------------------------------------------------------
 
 ROUTES = ["/api/system/processes", "/api/system/history/search", "/api/system/history/proc/1",

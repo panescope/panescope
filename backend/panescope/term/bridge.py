@@ -34,7 +34,13 @@ digits of the sha256 of its resolved state directory (``instance_tag``), so the 
 its own. Every ``panescope-*`` session stays hidden from every instance and is never a target.
 Names from versions before the tag (``panescope-<12 hex>``, ``@panescope_pinned``) belong to the instance
 whose state directory already held data when it first ran with the tag: the file ``tmux-legacy`` in the
-state directory records that once (``owner`` / ``none``), and only that instance collects them.
+state directory records that once (``owner`` / ``none``), and only that instance collects them, and only on
+the default server (versions before the tag knew no other).
+
+Several servers: every function and terminal takes the server (``cli.Server`` from the registry's
+``ServerInfo.ref``; None = the default server, as before). Every command to another server runs its version
+check first (``servers.gate``); a refusal means nothing was sent and the command reads as failed. Pins and the
+active set are keyed by (server, id), since ``@N`` and ``%N`` repeat across servers.
 """
 from __future__ import annotations
 
@@ -51,7 +57,7 @@ from typing import Callable
 
 from .. import config
 from ..statelock import LOCK_FILE   # written by the server's start before this runs: not data
-from ..tmux import cli
+from ..tmux import cli, servers
 from ..tmux.control import Block, ControlParser, Notification, Output
 
 log = logging.getLogger("panescope.term")
@@ -108,9 +114,26 @@ def active_count() -> int:
     return len(_ACTIVE)
 
 
-async def tmux(*args: str, timeout: float = TMUX_TIMEOUT) -> tuple[int, str, str]:
+REFUSED = 126   # the return code of a command the version check stopped (nothing was sent)
+
+
+def _argv(server: cli.Server | None, start_guard: bool = False) -> tuple[str, ...]:
+    """The tmux command for ``server``. ``start_guard``: add ``-N`` (another server's argv always has it)."""
+    if server is not None:
+        return tuple(cli.base_argv(server))
+    return (*TMUX, "-N") if start_guard else TMUX
+
+
+async def tmux(*args: str, timeout: float = TMUX_TIMEOUT, server: cli.Server | None = None,
+               start_guard: bool = False) -> tuple[int, str, str]:
+    if server is not None:
+        try:
+            await servers.gate(server)
+        except cli.ServerRefused as e:
+            log.warning("term: %s", e)
+            return REFUSED, "", "refused"
     proc = await asyncio.create_subprocess_exec(
-        *TMUX, *args, stdin=asyncio.subprocess.DEVNULL,
+        *_argv(server, start_guard), *args, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_child_env())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
@@ -181,21 +204,23 @@ def claim_legacy(state: Path | None = None) -> bool:
     return owner
 
 
-async def gc_stale_sessions() -> list[str]:
-    """Kill this instance's ``panescope-<tag>-<12 hex>`` sessions left over from a previous run, and the
-    ``panescope-<12 hex>`` ones from before the tag when this instance owns them (``claim_legacy``)."""
-    rc, out, _ = await tmux("list-sessions", "-F", "#{session_name}")
-    if rc != 0:  # no server running -> nothing to collect
+async def gc_stale_sessions(server: cli.Server | None = None) -> list[str]:
+    """Kill this instance's ``panescope-<tag>-<12 hex>`` sessions left over from a previous run on ``server``,
+    and the ``panescope-<12 hex>`` ones from before the tag when this instance owns them (``claim_legacy``) and
+    ``server`` is the default one: on any other server the untagged names are never touched."""
+    rc, out, _ = await tmux("list-sessions", "-F", "#{session_name}", server=server)
+    if rc != 0:  # no server running (or refused) -> nothing to collect
         return []
-    mine = {b.session for b in _ACTIVE}
+    legacy = _LEGACY and server is None
+    mine = {b.session for b in _ACTIVE if b.server == server}
     own = own_session_re()
     killed = []
     for name in out.split():
-        if (own.match(name) or (_LEGACY and LEGACY_SESSION_RE.match(name))) and name not in mine:
-            await tmux("kill-session", "-t", f"={name}")
+        if (own.match(name) or (legacy and LEGACY_SESSION_RE.match(name))) and name not in mine:
+            await tmux("kill-session", "-t", f"={name}", server=server)
             killed.append(name)
     if killed:
-        log.info("gc: killed stale terminal sessions %s", killed)
+        log.info("gc: killed stale terminal sessions %s%s", killed, f" on {server.name}" if server else "")
     return killed
 
 
@@ -213,7 +238,7 @@ PIN_BASE = "@panescope_pinned"   # also the option of versions before the tag
 _PIN_ANY = re.compile(r"^@panescope_pinned(?:_[0-9a-f]{8})?$")
 PIN_COLS = (20, 500)
 PIN_ROWS = (5, 200)
-_PINS: dict[str, set["TermBridge"]] = {}   # window id -> terminals holding a size
+_PINS: dict[tuple[cli.Server | None, str], set["TermBridge"]] = {}   # (server, window id) -> terminals holding a size
 
 
 def clamp_pin(cols, rows) -> tuple[int, int] | None:
@@ -228,9 +253,9 @@ def pin_opt() -> str:
     return f"{PIN_BASE}_{instance_tag()}"
 
 
-async def _marks(window: str) -> dict[str, str]:
+async def _marks(window: str, server: cli.Server | None = None) -> dict[str, str]:
     """Every instance's pin mark on a window: option name -> saved value."""
-    rc, out, _ = await tmux("show-options", "-w", "-t", window)
+    rc, out, _ = await tmux("show-options", "-w", "-t", window, server=server)
     marks = {}
     if rc == 0:
         for line in out.splitlines():
@@ -240,27 +265,28 @@ async def _marks(window: str) -> dict[str, str]:
     return marks
 
 
-async def _restore_mark(window: str, opt: str) -> None:
+async def _restore_mark(window: str, opt: str, server: cli.Server | None = None) -> None:
     """Drop the mark ``opt``; restore the window's own size only when no other instance still holds it."""
-    marks = await _marks(window)
+    marks = await _marks(window, server)
     prev = marks.pop(opt, "")
     if not marks:
         if prev and prev != "-":
-            await tmux("set-option", "-w", "-t", window, "window-size", prev)
+            await tmux("set-option", "-w", "-t", window, "window-size", prev, server=server)
         else:
-            await tmux("set-option", "-w", "-u", "-t", window, "window-size")
-    await tmux("set-option", "-w", "-u", "-t", window, opt)
+            await tmux("set-option", "-w", "-u", "-t", window, "window-size", server=server)
+    await tmux("set-option", "-w", "-u", "-t", window, opt, server=server)
 
 
-async def restore_pinned_windows() -> list[str]:
-    """Undo sizes pinned by a previous run of this instance (windows marked ``@panescope_pinned_<tag>``,
-    and ``@panescope_pinned`` too when this instance owns the names from before the tag)."""
-    opts = [pin_opt()] + ([PIN_BASE] if _LEGACY else [])
+async def restore_pinned_windows(server: cli.Server | None = None) -> list[str]:
+    """Undo sizes pinned by a previous run of this instance on ``server`` (windows marked
+    ``@panescope_pinned_<tag>``, and ``@panescope_pinned`` too when this instance owns the names from before the
+    tag and ``server`` is the default one)."""
+    opts = [pin_opt()] + ([PIN_BASE] if _LEGACY and server is None else [])
     fmt = "#{window_id}" + "".join("\t#{" + o + "}" for o in opts)
-    rc, out, _ = await tmux("list-windows", "-a", "-F", fmt)
+    rc, out, _ = await tmux("list-windows", "-a", "-F", fmt, server=server)
     if rc != 0:
         return []
-    held = set(_PINS)
+    held = {w for s, w in _PINS if s == server}
     done = []
     seen = set()
     for line in out.splitlines():
@@ -271,12 +297,22 @@ async def restore_pinned_windows() -> list[str]:
         # the old name first, so the window is restored by this instance's own mark if it has both
         for opt, val in sorted(zip(opts, vals), key=lambda ov: ov[0] != PIN_BASE):
             if val:
-                await _restore_mark(wid, opt)
+                await _restore_mark(wid, opt, server)
                 if wid not in done:
                     done.append(wid)
     if done:
-        log.info("restored pinned window sizes %s", done)
+        log.info("restored pinned window sizes %s%s", done, f" on {server.name}" if server else "")
     return done
+
+
+async def on_watcher_start(server: cli.Server) -> None:
+    """A watcher of another server started (the registry's hook): collect and restore what a previous run of
+    this instance left there. Never the untagged names (``claim_legacy`` is the default server's only)."""
+    try:
+        await gc_stale_sessions(server)
+        await restore_pinned_windows(server)
+    except Exception:   # never block a watcher on tmux trouble
+        log.exception("term gc on %s failed", server.name)
 
 
 async def close_all() -> None:
@@ -293,11 +329,11 @@ class Target:
     display: str     # "webapp:1.1"
 
 
-async def resolve(pane_n: int) -> Target:
+async def resolve(pane_n: int, server: cli.Server | None = None) -> Target:
     pane = f"%{pane_n}"
     rc, out, _ = await tmux("list-panes", "-a", "-F",
                             "#{pane_id}\t#{session_id}\t#{session_name}\t#{window_id}\t"
-                            "#{window_index}\t#{pane_index}")
+                            "#{window_index}\t#{pane_index}", server=server)
     if rc != 0:
         raise PaneNotFound(pane)
     rows = [line.split("\t") for line in out.splitlines()]
@@ -360,7 +396,8 @@ Reply = Callable[[Block], None] | None
 
 
 class TermBridge:
-    def __init__(self, pane_n: int, cols: int, rows: int) -> None:
+    def __init__(self, pane_n: int, cols: int, rows: int, server: cli.Server | None = None) -> None:
+        self.server = server                    # None: the default server; else the registry's ServerInfo.ref
         self.pane_n = pane_n
         self.pane = f"%{pane_n}"
         self.cols, self.rows = cols, rows       # browser's size: informational only
@@ -394,15 +431,23 @@ class TermBridge:
 
     async def _open(self) -> None:
         loop = asyncio.get_running_loop()
-        self.target = t = await resolve(self.pane_n)
+        srv = self.server
+        self.target = t = await resolve(self.pane_n, srv)
         # -N on both: a terminal never starts a tmux server (P54). If the server is gone (a stale click), the
         # command fails instead of starting one in the service's cgroup, where the user's tmux.conf could keep it.
-        rc, _, err = await tmux("-N", "new-session", "-d", "-t", t.session_id, "-s", self.session)
+        rc, _, err = await tmux("new-session", "-d", "-t", t.session_id, "-s", self.session, server=srv,
+                                start_guard=True)
         if rc != 0:
             raise TermError(f"new-session failed: {err.strip()}")
+        if srv is not None:
+            # P12/P22: the listener is checked again right before the control-mode attach (fails closed).
+            try:
+                await servers.gate(srv)
+            except cli.ServerRefused as e:
+                raise TermError(f"not attached: {e.reason}") from None
 
         self.proc = await asyncio.create_subprocess_exec(
-            *TMUX, "-N", "-C", "attach-session", "-t", f"={self.session}",
+            *_argv(srv, start_guard=True), "-C", "attach-session", "-t", f"={self.session}",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env=_child_env(), limit=READ_LIMIT)
         self._ready = loop.create_future()
@@ -438,7 +483,7 @@ class TermBridge:
             proc = self.proc
             if proc is not None and proc.stdin is not None and not proc.stdin.is_closing():
                 proc.stdin.close()  # EOF on stdin = the control client detaches
-            await tmux("kill-session", "-t", f"={self.session}")
+            await tmux("kill-session", "-t", f"={self.session}", server=self.server)
             if proc is not None and proc.returncode is None:
                 try:
                     await asyncio.wait_for(proc.wait(), 3.0)
@@ -589,26 +634,28 @@ class TermBridge:
 
     async def set_window_size(self, cols: int, rows: int) -> tuple[int, int]:
         """Resize the pane's window to cols x rows (the user's explicit choice)."""
-        rc, out, err = await tmux("display-message", "-p", "-t", self.pane, "#{window_id}")
+        srv = self.server
+        rc, out, err = await tmux("display-message", "-p", "-t", self.pane, "#{window_id}", server=srv)
         window = out.strip()
         if rc != 0 or not window.startswith("@"):
             raise TermError(f"pane gone: {err.strip()}")
         if self.pinned and self.pinned != window:  # pane moved to another window meanwhile
             await self.release_size()
-        if window not in _PINS:
+        key = (srv, window)
+        if key not in _PINS:
             opt = pin_opt()
-            marks = await _marks(window)
+            marks = await _marks(window, srv)
             if not marks.get(opt):  # not already marked (e.g. by a crashed run)
                 others = [v for k, v in sorted(marks.items()) if v]
                 if others:  # another instance holds it: its mark has the window's own value
                     prev = others[0]
                 else:
-                    rc, prev, _ = await tmux("show-options", "-w", "-v", "-t", window, "window-size")
-                await tmux("set-option", "-w", "-t", window, opt, prev.strip() or "-")
-            _PINS[window] = set()
-        _PINS[window].add(self)
+                    rc, prev, _ = await tmux("show-options", "-w", "-v", "-t", window, "window-size", server=srv)
+                await tmux("set-option", "-w", "-t", window, opt, prev.strip() or "-", server=srv)
+            _PINS[key] = set()
+        _PINS[key].add(self)
         self.pinned = window
-        rc, _, err = await tmux("resize-window", "-t", window, "-x", str(cols), "-y", str(rows))
+        rc, _, err = await tmux("resize-window", "-t", window, "-x", str(cols), "-y", str(rows), server=srv)
         if rc != 0:
             raise TermError(f"resize-window failed: {err.strip()}")
         return cols, rows
@@ -618,12 +665,13 @@ class TermBridge:
         window, self.pinned = self.pinned, None
         if not window:
             return False
-        holders = _PINS.get(window, set())
+        key = (self.server, window)
+        holders = _PINS.get(key, set())
         holders.discard(self)
         if holders:
             return False
-        _PINS.pop(window, None)
-        await _restore_mark(window, pin_opt())
+        _PINS.pop(key, None)
+        await _restore_mark(window, pin_opt(), self.server)
         return True
 
     def resize(self, cols: int, rows: int) -> None:
@@ -632,14 +680,16 @@ class TermBridge:
 
     async def alive_reason(self) -> str | None:
         """None while the target is fine, else why the terminal should end."""
-        t = self.target
-        rc, out, _ = await tmux("display-message", "-p", "-t", t.pane, "#{pane_id}")
+        t, srv = self.target, self.server
+        rc, out, _ = await tmux("display-message", "-p", "-t", t.pane, "#{pane_id}", server=srv)
+        if rc == REFUSED:
+            return "server not watchable"
         if rc != 0 or out.strip() != t.pane:
             return "pane gone"
-        rc, _, _ = await tmux("has-session", "-t", t.session_id)
+        rc, _, _ = await tmux("has-session", "-t", t.session_id, server=srv)
         if rc != 0:
             return "session gone"
-        rc, out, _ = await tmux("list-panes", "-s", "-t", f"={self.session}", "-F", "#{pane_id}")
+        rc, out, _ = await tmux("list-panes", "-s", "-t", f"={self.session}", "-F", "#{pane_id}", server=srv)
         if rc == 0 and t.pane not in out.split():
             return "pane moved"  # out of the session group: no more output reaches us
         return None

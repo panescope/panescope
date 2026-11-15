@@ -52,9 +52,11 @@ def _pane_links(panes: list[dict]) -> dict[str, list[dict]]:
         proj = classify.project_of(cwd) if cwd else None
         if not proj:
             continue
-        out.setdefault(proj["path"], []).append({
-            "id": p.get("id", ""), "target": p.get("target", ""), "kind": p.get("kind") or "other",
-            "status": p.get("status") or "unknown", "cwd": cwd})
+        link = {"id": p.get("id", ""), "target": p.get("target", ""), "kind": p.get("kind") or "other",
+                "status": p.get("status") or "unknown", "cwd": cwd}
+        if p.get("server") is not None:   # a pane of another server than the default
+            link["server"] = p["server"]
+        out.setdefault(proj["path"], []).append(link)
     return out
 
 
@@ -194,9 +196,13 @@ async def build_detail(src: Sources, path: str, root: str | None = None) -> dict
 
 def sources_from_app(app) -> Sources:
     def panes() -> list[dict]:
-        svc = getattr(app.state, "tmux", None)
-        model = getattr(svc, "model", None)
-        return list((getattr(model, "panes", None) or {}).values())
+        # every running watcher's panes, each carrying its server: None = the default server
+        from ..tmux import watched_models
+        out = []
+        for server, model in watched_models(app):
+            panes = list((getattr(model, "panes", None) or {}).values())
+            out += [{**p, "server": server} if server is not None else p for p in panes]
+        return out
 
     me = backend_user()
     procs = None

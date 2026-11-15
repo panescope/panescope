@@ -404,6 +404,7 @@ class Row:
     pane_target: str | None
     project: str | None
     project_guessed: bool
+    pane_server: str | None = None   # the pane's tmux server; None = the default one
 
 
 @dataclass
@@ -498,7 +499,7 @@ class Enricher:
 
     def row(self, p: RawProc, *, start_time: float, cpu: float, gpu: dict[int, int] | None,
             uptime: float, interval: float | None,
-            panes: dict[int, tuple[str, str]], procs: dict[int, RawProc]) -> Row:
+            panes: dict[int, PaneRef], procs: dict[int, RawProc]) -> Row:
         inf = self.info(p)
         cwd = self.cwd(p.pid)
         rd, wr = self.io_rate(p, uptime, interval)
@@ -514,11 +515,16 @@ class Enricher:
                    rss=p.rss, gpu_mem=gpu_mem, gpus=gpus, cwd=cwd, io_read=rd, io_write=wr,
                    container=inf.container, pane_id=pane[0] if pane else None,
                    pane_target=pane[1] if pane else None,
+                   pane_server=(pane[2] if len(pane) > 2 else None) if pane else None,
                    project=pj[0] if pj else None, project_guessed=bool(pj and pj[1]))
 
 
-def pane_of(pid: int, procs: dict[int, RawProc], panes: dict[int, tuple[str, str]]) -> tuple[str, str] | None:
-    """Walk the ppid chain up to a tmux pane_pid (D30). ``panes``: {pane_pid: (id, target)}."""
+# {pane_pid: (pane id, target)} or (pane id, target, server): server None or absent = the default server
+PaneRef = tuple[str, str] | tuple[str, str, str | None]
+
+
+def pane_of(pid: int, procs: dict[int, RawProc], panes: dict[int, PaneRef]) -> PaneRef | None:
+    """Walk the ppid chain up to a tmux pane_pid (D30). ``panes``: {pane_pid: (id, target[, server])}."""
     if not panes:
         return None
     cur, depth = pid, 0

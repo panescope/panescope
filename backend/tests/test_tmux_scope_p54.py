@@ -207,7 +207,7 @@ def test_terminal_bridge_starts_no_server(sock, conf_creates_session, monkeypatc
     from panescope.term import bridge as tb
     monkeypatch.setattr(tb, "TMUX", tuple(conf_creates_session))
 
-    async def stale(pane_n):
+    async def stale(pane_n, server=None):
         return tb.Target(pane=f"%{pane_n}", session_id="$0", session="gone", window="@0", display="gone:0.0")
     monkeypatch.setattr(tb, "resolve", stale)
     with pytest.raises(tb.TermError, match="new-session failed"):

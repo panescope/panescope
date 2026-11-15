@@ -225,3 +225,96 @@ def test_env_settings(monkeypatch, tmp_path):
     assert st.status()["enabled"] is False
     monkeypatch.delenv("PANESCOPE_RECORDER_DB")
     assert rec_mod.db_path_from_env() == Path(os.environ["XDG_STATE_HOME"]) / "panescope" / "recorder.sqlite"
+
+
+# --- the pane's server: an added column, readable by the release before it -----------------
+
+# The previous release's statements (before ``pane_server``), kept verbatim: a rollback runs
+# them on a database this release made.
+PREV_INSERT = ("INSERT INTO procs (boot_id, pid, start_time, uid, user, name, cmdline, cmd_key, cwd,"
+               " container, pane_id, pane_target, project, project_guessed, first_seen, last_seen, gpus)"
+               " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+               " ON CONFLICT(boot_id, pid, start_time) DO UPDATE SET last_seen=excluded.last_seen"
+               " RETURNING id, cwd, container, pane_id, pane_target, project, project_guessed, gpus")
+PREV_UPDATE = ("UPDATE procs SET cwd=?, container=?, pane_id=?, pane_target=?, project=?,"
+               " project_guessed=?, gpus=?, last_seen=? WHERE id=?")
+PREV_HIST_COLS = """p.id, p.boot_id, p.pid, p.user, p.name, p.cmdline, p.cmd_key, p.start_time, p.first_seen,
+  p.last_seen, p.cwd, p.container, p.pane_target, p.project, p.project_guessed, p.gpus"""
+
+
+def _prev_db(path):
+    """A database as the previous release made it: SCHEMA (unchanged since) without the added columns."""
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.executescript(rec_mod.SCHEMA)
+    conn.execute("INSERT INTO meta(k, v) VALUES ('schema_version', '1')")
+    conn.execute(PREV_INSERT, (BOOT_ID, 10, 1.0, 2000, "alice", "python", "python a.py", "python a.py", "/a",
+                               None, "%1", "s:0.0", None, 0, T0, T0, "")).fetchall()
+    conn.execute("INSERT INTO samples VALUES (1, ?, 5.0, 100, NULL, NULL, NULL)", (T0,))
+    conn.close()
+
+
+def _cols(conn):
+    return {r[1] for r in conn.execute("PRAGMA table_info(procs)")}
+
+
+def test_pane_server_written_and_follows_the_pane(rec):
+    rec.write(T0, [mkrow(10, pane=("%0", "s:0.0"))], BOOT_ID)
+    r = mkrow(11, pane=("%0", "x:0.0"))
+    r.pane_server = "other"
+    rec.write(T0, [r], BOOT_ID)
+    assert q(rec, "SELECT pid, pane_id, pane_server FROM procs ORDER BY pid") == [(10, "%0", None),
+                                                                                (11, "%0", "other")]
+    rec._ids.clear()   # after a restart the cached signature comes back through RETURNING
+    rec.write(T0 + 30, [mkrow(11)], BOOT_ID)          # no pane this cycle: the old pane and server stay
+    assert q(rec, "SELECT pane_id, pane_server FROM procs WHERE pid=11") == [("%0", "other")]
+    rec.write(T0 + 60, [mkrow(11, pane=("%4", "d:0.0"))], BOOT_ID)   # moved to a default-server pane
+    assert q(rec, "SELECT pane_id, pane_server FROM procs WHERE pid=11") == [("%4", None)]
+
+
+def test_old_database_opened_and_migrated(tmp_path):
+    from panescope.procs import history
+    path = tmp_path / "rec.sqlite"
+    _prev_db(path)
+    # read-only before the recorder ever opened it: the server reads as absent, nothing changes
+    out = history.search(path, after=T0 - 60, before=T0 + 60)
+    assert out["total"] == 1 and "pane_server" not in out["procs"][0]
+    assert "pane_server" not in _cols(sqlite3.connect(path))
+    r = Recorder(path, gpus=None)
+    r.open()
+    try:
+        assert "pane_server" in _cols(r.conn)
+        assert q(r, "SELECT pid, pane_id, pane_target, pane_server FROM procs") == [(10, "%1", "s:0.0", None)]
+        assert q(r, "SELECT v FROM meta WHERE k='schema_version'") == [("1",)]   # unchanged: rollback-safe
+        assert (r.n_procs, r.rows_raw) == (1, 1)
+        row = mkrow(12, pane=("%0", "x:0.0"))
+        row.pane_server = "other"
+        r.write(T0 + 30, [mkrow(10), row], BOOT_ID)
+    finally:
+        r.close()
+    r = Recorder(path, gpus=None)   # a second open adds nothing twice
+    r.open()
+    r.close()
+    out = history.search(path, after=T0 - 60, before=T0 + 60)
+    by = {p["pid"]: p for p in out["procs"]}
+    assert by[12]["pane_server"] == "other" and "pane_server" not in by[10]
+
+
+def test_new_database_read_by_the_previous_release(tmp_path):
+    """The previous release opens a database with the added column, writes to it and reads it back."""
+    path = tmp_path / "rec.sqlite"
+    r = Recorder(path, gpus=None)
+    r.open()
+    row = mkrow(12, pane=("%0", "x:0.0"))
+    row.pane_server = "other"
+    r.write(T0, [mkrow(10, pane=("%1", "s:0.0")), row], BOOT_ID)
+    r.close()
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.executescript(rec_mod.SCHEMA)                               # its open()
+    assert conn.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone() == ("1",)   # its check
+    rid = conn.execute(PREV_INSERT, (BOOT_ID, 13, 2.0, 2000, "bob", "sleep", "sleep 9", "sleep 9", None, None,
+                                     "%2", "t:0.0", None, 0, T0 + 30, T0 + 30, "")).fetchone()[0]
+    conn.execute(PREV_UPDATE, ("/b", None, "%3", "t:1.0", None, 0, "", T0 + 30, rid))
+    got = conn.execute(f"SELECT {PREV_HIST_COLS} FROM procs p ORDER BY p.pid").fetchall()
+    assert [(g[2], g[12]) for g in got] == [(10, "s:0.0"), (12, "x:0.0"), (13, "t:1.0")]
+    assert conn.execute("SELECT pane_server FROM procs ORDER BY pid").fetchall() == [(None,), ("other",), (None,)]
+    conn.close()

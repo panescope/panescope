@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Callable, Hashable
+from typing import Awaitable, Callable, Hashable
 
 from . import cli, servers
 from . import hub as hub_mod
@@ -98,6 +98,8 @@ class Registry:
         self._picks: dict[str, set[Hashable]] = {}       # name -> who picked it
         self._idle_since: dict[str, float] = {}          # name -> when the last pick left
         self._lock = asyncio.Lock()
+        # awaited when a non-default server's watcher starts (the terminal bridge's gc and restore, D23)
+        self.on_start: list[Callable[[cli.Server], Awaitable[None]]] = []
         self._task: asyncio.Task | None = None
         self.scanned_at = 0.0
         self._rescanned_at = float("-inf")
@@ -173,6 +175,11 @@ class Registry:
         self._services[info.name] = svc
         log.info("tmux server %s: watching (tmux %s)", info.name, info.version)
         await svc.start()
+        for hook in list(self.on_start):
+            try:
+                await hook(info.ref)
+            except Exception:
+                log.exception("tmux server %s: a start hook failed", info.name)
         return svc
 
     async def _stop(self, name: str, why: str) -> None:
@@ -269,3 +276,26 @@ def get_registry(app) -> Registry:
     if reg is None:
         reg = app.state.tmux_servers = Registry(get_service(app))
     return reg
+
+
+def watched_models(app) -> list[tuple[str | None, object]]:
+    """[(server, TmuxModel)] of every running watcher: the default server's first (server None), then each
+    other server's by name. Without a registry: the default model only.
+
+    Read from another thread: the registry's dict of watchers changes on the event loop, so a copy that races
+    a change is taken again (a few tries, then the default model alone)."""
+    svc = getattr(app.state, "tmux", None)
+    out: list[tuple[str | None, object]] = [(None, getattr(svc, "model", None))]
+    reg = getattr(app.state, "tmux_servers", None)
+    others = getattr(reg, "_services", None)
+    if others:
+        for _ in range(3):
+            try:
+                items = list(others.items())
+                break
+            except RuntimeError:   # changed size during the copy
+                continue
+        else:
+            items = []
+        out += [(name, getattr(s, "model", None)) for name, s in sorted(items, key=lambda kv: kv[0])]
+    return [(name, m) for name, m in out if m is not None]

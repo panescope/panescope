@@ -75,8 +75,15 @@ agg AS (
 )"""
 
 HIST_COLS = """p.id, p.boot_id, p.pid, p.user, p.name, p.cmdline, p.cmd_key, p.start_time, p.first_seen,
-  p.last_seen, p.cwd, p.container, p.pane_target, p.project, p.project_guessed, p.gpus,
+  p.last_seen, p.cwd, p.container, p.pane_target, p.pane_server, p.project, p.project_guessed, p.gpus,
   agg.n, agg.cpu_sum, agg.cpu_max, agg.rss_max, agg.gpu_max, agg.rd, agg.wr, agg.rd_n"""
+
+
+def hist_cols(conn: sqlite3.Connection) -> str:
+    """HIST_COLS, with ``NULL AS pane_server`` on a database an older release made (the recorder adds the
+    column when it opens the database; a read-only connection never does)."""
+    have = {r[1] for r in conn.execute("PRAGMA table_info(procs)")}
+    return HIST_COLS if "pane_server" in have else HIST_COLS.replace("p.pane_server", "NULL AS pane_server")
 
 
 def _agg_params(conn, after: int, before: int) -> tuple[int, int, int, int]:
@@ -122,7 +129,7 @@ def _hist(row: sqlite3.Row, alive: _Alive) -> dict:
         "io_read": round(row["rd"]) if row["rd_n"] else None,
         "io_write": round(row["wr"]) if row["rd_n"] else None,
         "samples": n,
-    }
+    } | ({"pane_server": row["pane_server"]} if row["pane_server"] is not None else {})
 
 
 SORTS = {
@@ -162,7 +169,7 @@ def search(db: Path, *, after: int, before: int, q: str | None = None, user: str
         cte = f"WITH cand AS ({cand}), " + AGG_CTE.format(proc_filter_s=pf, proc_filter_a=pf)
         base = f"{cte} SELECT {{cols}} FROM agg JOIN procs p ON p.id = agg.proc_id WHERE agg.n > 0"
         total = conn.execute(base.format(cols="count(*)"), (*args, *aparams)).fetchone()[0]
-        rows = conn.execute(base.format(cols=HIST_COLS) + f" ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
+        rows = conn.execute(base.format(cols=hist_cols(conn)) + f" ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
                             (*args, *aparams, limit, offset)).fetchall()
         alive = _Alive(proc_root)
         return {"total": total, "procs": [_hist(r, alive) for r in rows]}
@@ -177,8 +184,8 @@ def _one(conn, proc_id: int, after: int, before: int, alive: _Alive) -> dict:
     pf = "AND proc_id = ?"
     cte = "WITH " + AGG_CTE.format(proc_filter_s=pf, proc_filter_a=pf)
     a, b, c, d = _agg_params(conn, after, before)
-    row = conn.execute(f"{cte} SELECT {HIST_COLS} FROM procs p LEFT JOIN agg ON agg.proc_id = p.id WHERE p.id = ?",
-                       (a, b, proc_id, c, d, proc_id, proc_id)).fetchone()
+    row = conn.execute(f"{cte} SELECT {hist_cols(conn)} FROM procs p LEFT JOIN agg ON agg.proc_id = p.id"
+                       " WHERE p.id = ?", (a, b, proc_id, c, d, proc_id, proc_id)).fetchone()
     return _hist(row, alive)
 
 
@@ -232,7 +239,7 @@ def runs(db: Path, *, cmd_key: str, after: int, before: int, limit: int = 50, pr
         cand = "SELECT id FROM procs WHERE cmd_key = ? AND last_seen >= ? AND first_seen < ?"
         cte = f"WITH cand AS ({cand}), " + AGG_CTE.format(proc_filter_s=pf, proc_filter_a=pf)
         rows = conn.execute(
-            f"{cte} SELECT {HIST_COLS} FROM agg JOIN procs p ON p.id = agg.proc_id WHERE agg.n > 0"
+            f"{cte} SELECT {hist_cols(conn)} FROM agg JOIN procs p ON p.id = agg.proc_id WHERE agg.n > 0"
             " ORDER BY p.start_time DESC, p.id DESC LIMIT ?",
             (cmd_key, after - int(INTERVAL), before, *_agg_params(conn, after, before), limit)).fetchall()
         alive = _Alive(proc_root)

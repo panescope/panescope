@@ -277,6 +277,18 @@ def test_linking_via_app_state(api, proot):
     assert det["procs"]["count"] == 14
 
 
+def test_pane_links_carry_another_servers_name(api, proot):
+    """panes come from every running watcher; one of another server carries its name, the default's none."""
+    cwd = str(proot / "alpha" / "src")
+    pane = {"id": "%1", "target": "s:0.0", "kind": "shell", "status": "idle", "cwd": cwd}
+    api.app.state.tmux = SimpleNamespace(model=SimpleNamespace(panes={"%1": dict(pane)}))
+    api.app.state.tmux_servers = SimpleNamespace(_services={
+        "other": SimpleNamespace(model=SimpleNamespace(panes={"%1": {**pane, "target": "o:0.0"}}))})
+    d = api.get("/api/projects", headers=GOOD).json()
+    alpha = next(e for e in d["entries"] if e["path"] == "alpha")
+    assert alpha["panes"] == [{**pane}, {**pane, "target": "o:0.0", "server": "other"}]
+
+
 def test_procs_unavailable_is_null(api):
     api.app.state.procs = SimpleNamespace(recorder=None, live=object())
     assert all(e["procs"] is None for e in api.get("/api/projects", headers=GOOD).json()["entries"])

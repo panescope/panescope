@@ -768,13 +768,13 @@ def test_two_instances_pin_one_window(private_tmux, monkeypatch, tmp_path):
             order = ["a", "b"] if first_out == "a" else ["b", "a"]
             b, opt = bridges[order[0]]
             monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / first_out / order[0]))
-            tb._PINS.clear(); tb._PINS[w] = {b}
+            tb._PINS.clear(); tb._PINS[(None, w)] = {b}
             asyncio.run(b.release_size())
             assert tmux("show-options", "-w", "-v", "-t", w, "window-size") == "manual"   # the other holds it
             assert tmux("show-options", "-w", "-v", "-t", w, opt, check=False) == ""
             b, opt = bridges[order[1]]
             monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / first_out / order[1]))
-            tb._PINS.clear(); tb._PINS[w] = {b}
+            tb._PINS.clear(); tb._PINS[(None, w)] = {b}
             asyncio.run(b.release_size())
             assert tmux("show-options", "-w", "-v", "-t", w, "window-size") == "largest"
             assert tmux("show-options", "-w", "-v", "-t", w, opt, check=False) == ""

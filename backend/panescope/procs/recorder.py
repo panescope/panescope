@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS samples_5m (proc_id INTEGER NOT NULL, ts INTEGER NOT 
 CREATE INDEX IF NOT EXISTS samples_5m_ts ON samples_5m(ts);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
+# Columns added after SCHEMA_VERSION 1, by ALTER TABLE on open. The version stays 1 so that a release from
+# before a column still opens the database (a rollback): every added column is nullable, and that release's
+# queries name their columns. ``pane_server``: the pane's tmux server; NULL = the default server.
+ADDED_COLUMNS = (("procs", "pane_server", "TEXT"),)
 
 
 def db_path_from_env() -> Path:
@@ -195,6 +199,7 @@ class Recorder:
             conn.execute("INSERT INTO meta(k, v) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
         elif int(row[0]) != SCHEMA_VERSION:
             raise RuntimeError(f"recorder DB schema {row[0]} != {SCHEMA_VERSION}")
+        add_columns(conn)
         self.conn = conn
         self._ids.clear()
         self._refresh_counts(full=True)
@@ -278,27 +283,32 @@ class Recorder:
                 if cached is None:
                     cur = c.execute(
                         "INSERT INTO procs (boot_id, pid, start_time, uid, user, name, cmdline, cmd_key, cwd,"
-                        " container, pane_id, pane_target, project, project_guessed, first_seen, last_seen, gpus)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                        " container, pane_id, pane_target, pane_server, project, project_guessed, first_seen,"
+                        " last_seen, gpus)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                         " ON CONFLICT(boot_id, pid, start_time) DO UPDATE SET last_seen=excluded.last_seen"
-                        " RETURNING id, cwd, container, pane_id, pane_target, project, project_guessed, gpus",
+                        " RETURNING id, cwd, container, pane_id, pane_target, project, project_guessed, gpus,"
+                        " pane_server",
                         (boot_id, r.pid, r.start_time, r.uid, r.user, r.name, r.cmdline, r.cmd_key, r.cwd,
-                         r.container, r.pane_id, r.pane_target, r.project, int(r.project_guessed), ts, ts,
-                         ",".join(map(str, r.gpus))))
-                    rid, cwd, cont, pane_id, pane_t, proj, pg, gpus = cur.fetchone()
-                    cached = {"id": rid, "sig": (cwd, cont, pane_id, pane_t, proj, bool(pg)),
+                         r.container, r.pane_id, r.pane_target, r.pane_server, r.project, int(r.project_guessed),
+                         ts, ts, ",".join(map(str, r.gpus))))
+                    rid, cwd, cont, pane_id, pane_t, proj, pg, gpus, pane_s = cur.fetchone()
+                    cached = {"id": rid, "sig": (cwd, cont, pane_id, pane_t, proj, bool(pg), pane_s),
                               "gpus": {int(x) for x in gpus.split(",") if x}}
                     self._ids[k] = cached
                 old = cached["sig"]
                 proj, pg = (r.project, r.project_guessed) if r.project else (old[4], old[5])
                 if old[4] and not old[5] and pg:   # never replace a cwd-derived project by a guess
                     proj, pg = old[4], old[5]
+                # the pane's server goes with its id: a new pane id brings its own server (None = default)
+                pane_s = r.pane_server if r.pane_id else old[6]
                 sig = (r.cwd or old[0], r.container or old[1], r.pane_id or old[2], r.pane_target or old[3],
-                       proj, pg)
+                       proj, pg, pane_s)
                 gpus = cached["gpus"] | set(r.gpus)
                 if sig != old or gpus != cached["gpus"]:
                     cached["sig"], cached["gpus"] = sig, gpus
-                    full.append((*sig[:5], int(sig[5]), ",".join(map(str, sorted(gpus))), ts, cached["id"]))
+                    full.append((*sig[:5], int(sig[5]), sig[6], ",".join(map(str, sorted(gpus))), ts,
+                                 cached["id"]))
                 else:
                     touch.append((ts, cached["id"]))
                 samples.append((cached["id"], ts, r.cpu, r.rss, r.gpu_mem,
@@ -308,7 +318,7 @@ class Recorder:
                 c.executemany("UPDATE procs SET last_seen=? WHERE id=?", touch)
             if full:
                 c.executemany("UPDATE procs SET cwd=?, container=?, pane_id=?, pane_target=?, project=?,"
-                              " project_guessed=?, gpus=?, last_seen=? WHERE id=?", full)
+                              " project_guessed=?, pane_server=?, gpus=?, last_seen=? WHERE id=?", full)
             c.executemany("INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?,?)", samples)
             c.execute("COMMIT")
         except BaseException:
@@ -505,7 +515,7 @@ class LiveTop:
                     "pid": r.pid, "user": r.user, "name": r.name, "cmdline": r.cmdline[:scan.LIVE_CMDLINE_MAX],
                     "cpu": r.cpu, "rss": r.rss, "gpu_mem": r.gpu_mem, "gpus": r.gpus,
                     "start_time": r.start_time, "container": r.container,
-                    "pane": {"id": r.pane_id, "target": r.pane_target} if r.pane_id else None,
+                    "pane": _pane_ref(r) if r.pane_id else None,
                     "project": {"name": r.project, "guessed": r.project_guessed} if r.project else None,
                     "cwd": r.cwd,
                 })
@@ -513,23 +523,38 @@ class LiveTop:
                     "procs": out}
 
 
+def _pane_ref(r: scan.Row) -> dict:
+    """A live process's pane: id and target, and ``server`` when it is not the default server's."""
+    d = {"id": r.pane_id, "target": r.pane_target}
+    if r.pane_server is not None:
+        d["server"] = r.pane_server
+    return d
+
+
 # --- app state -------------------------------------------------------------------------
 
-def panes_from_app(app) -> dict[int, tuple[str, str]]:
-    """{pane_pid: (pane_id, target)} from the running TmuxModel, if any.
+def add_columns(conn: sqlite3.Connection) -> None:
+    """Add the columns of ``ADDED_COLUMNS`` a database does not have yet (an older release made it)."""
+    for table, col, kind in ADDED_COLUMNS:
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if col not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+            log.info("recorder DB: added %s.%s", table, col)
+
+
+def panes_from_app(app) -> dict[int, tuple[str, str, str | None]]:
+    """{pane_pid: (pane_id, target, server)} from every running TmuxModel (server None = the default one).
 
     Read from another thread: ``TmuxModel.refresh`` replaces ``model.panes`` with a new
     dict (one atomic attribute store), so iterating the old one is safe."""
-    svc = getattr(app.state, "tmux", None)
-    model = getattr(svc, "model", None)
-    panes = getattr(model, "panes", None)
-    if not panes:
-        return {}
+    from ..tmux import watched_models
     out = {}
-    for p in list(panes.values()):
-        pp = p.get("pane_pid") or 0
-        if pp > 0 and not p.get("dead"):
-            out[pp] = (p["id"], p["target"])
+    for server, model in watched_models(app):
+        panes = getattr(model, "panes", None)
+        for p in list((panes or {}).values()):
+            pp = p.get("pane_pid") or 0
+            if pp > 0 and not p.get("dead"):
+                out.setdefault(pp, (p["id"], p["target"], server))
     return out
 
 

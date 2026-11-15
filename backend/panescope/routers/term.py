@@ -1,8 +1,9 @@
 """``WS /ws/term/{n}?cols=&rows=&server=`` — interactive terminal on pane ``%n`` (D23).
 
 ``server``: the tmux server (omitted: the default one); a name that is not a listed, not hidden, watchable
-server closes 4404 without repeating it (``sessions.resolve_server``). Terminals run on the default server only
-for now: any other server closes 4404 too, before any tmux command.
+server closes 4404 without repeating it (``sessions.resolve_server``). A terminal on another server picks that
+server in the registry while it is open (so its watcher runs, and the bridge's gc and restore ran there when it
+started), and every tmux command to it runs the version check first (``servers.gate``); a refusal sends nothing.
 
 Binary frames both ways are raw terminal bytes of that one pane. Server text
 frames: ``ready`` (with the pane's cols/rows) once attached, ``size`` when the
@@ -23,9 +24,9 @@ from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketState
 
 from ..security import audit
-from .sessions import resolve_server
+from .sessions import On, resolve_server
 from ..term import bridge as tb
-from ..tmux import cli
+from ..tmux import NotWatchable, cli, get_registry
 
 log = logging.getLogger("panescope.term")
 WATCH_INTERVAL = 2.0
@@ -43,6 +44,9 @@ async def lifespan(_app):
         await tb.restore_pinned_windows()
     except Exception:  # never block startup on tmux trouble
         log.exception("term gc failed")
+    hooks = get_registry(_app).on_start   # another server: gc and restore when its watcher starts
+    if tb.on_watcher_start not in hooks:
+        hooks.append(tb.on_watcher_start)
     yield
     await tb.close_all()
 
@@ -61,11 +65,27 @@ async def term(websocket: WebSocket, n: str) -> None:
         return
     q = websocket.query_params
     on = await resolve_server(websocket.app, q.get("server"))
-    if on is None or on.ref is not None:
+    if on is None:
         await websocket.close(code=4404)
         return
+    reg = get_registry(websocket.app)
+    if on.ref is not None:
+        try:   # an open terminal is a look at its server: its watcher runs until the terminal ends
+            await reg.pick(on.name, websocket)
+        except NotWatchable:
+            await websocket.close(code=4404)
+            return
+    try:
+        await _serve(websocket, n, on)
+    finally:
+        if on.ref is not None:
+            reg.unpick(on.name, websocket)
+
+
+async def _serve(websocket: WebSocket, n: str, on: On) -> None:
+    q = websocket.query_params
     cols, rows = tb.clamp_dim(q.get("cols"), 120), tb.clamp_dim(q.get("rows"), 40)
-    bridge = tb.TermBridge(int(n), cols, rows)
+    bridge = tb.TermBridge(int(n), cols, rows, server=on.ref)
     try:
         await bridge.open()
     except tb.TermError as e:
@@ -85,7 +105,8 @@ async def term(websocket: WebSocket, n: str) -> None:
     reason, code = "client closed", 1000
     try:
         await websocket.send_text(json.dumps({"t": "ready", "session": bridge.session, "pane": t.pane,
-                                                "cols": bridge.pane_cols, "rows": bridge.pane_rows}))
+                                                "server": on.name, "cols": bridge.pane_cols,
+                                                "rows": bridge.pane_rows}))
         tasks = {
             asyncio.create_task(_pump_out(websocket, bridge), name="out"),
             asyncio.create_task(_pump_in(websocket, bridge, on.name), name="in"),
