@@ -433,7 +433,7 @@ def test_withdraw_refused_once_answered_or_objected(tmp_path):
         r = run(tmp_path, "withdraw", did)
         assert r.returncode == 2 and "answered or objected" in r.stderr
         assert (tmp_path / f"{did}.json").exists()
-    assert not (tmp_path / "withdrawn").exists() or not list((tmp_path / "withdrawn").iterdir())
+    assert not (tmp_path / "withdrawn").exists()  # a refusal leaves the directory as it found it
 
 
 def test_withdraw_never_overwrites(tmp_path):

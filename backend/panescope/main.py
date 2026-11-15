@@ -32,6 +32,8 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     settings = settings or get_settings()  # raises ConfigError -> process exits
     app = FastAPI(title="panescope", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     statelock.guard(app.router)  # outermost: one server per state dir, before any router's start
+    # inside the gate, so the gate stays the only user middleware: a lock refusal at start prints as one line
+    app.router.middleware_stack = statelock.QuietRefusal(app.router.middleware_stack)
     app.state.settings = settings
     app.add_middleware(GateMiddleware, settings=settings, **gate)
 

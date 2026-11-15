@@ -159,12 +159,12 @@ def withdraw(d: Path, did: str) -> None:
     if not os.path.lexists(src):
         raise FileNotFoundError(did)
     out = d / schema.WITHDRAWN
-    out.mkdir(mode=0o700, exist_ok=True)
-    if out.is_symlink() or not out.is_dir():
-        raise Invalid("withdrawn/ is not a plain directory")
     with schema.locked(d):
         if os.path.lexists(schema.answer_path(d, did)):
             raise Invalid("answered or objected: it cannot be withdrawn")
+        out.mkdir(mode=0o700, exist_ok=True)   # only once nothing refuses: a refusal changes nothing
+        if out.is_symlink() or not out.is_dir():
+            raise Invalid("withdrawn/ is not a plain directory")
         try:
             os.link(src, out / f"{did}.json", follow_symlinks=False)
         except FileExistsError:

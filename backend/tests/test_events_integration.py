@@ -2,11 +2,9 @@
 Only throwaway ``pstest-ev-*`` sessions; PANESCOPE_TMUX_SCOPE confines the app to them."""
 import base64
 import logging
-import os
 import subprocess
 import time
 import uuid
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -165,12 +163,15 @@ def test_events_snapshot_subscribe_output_structure(app, names):
         assert find_session(rest, name) is not None
 
 
-def test_rest_actions_end_to_end(app, names, monkeypatch, caplog):
+def test_rest_actions_end_to_end(app, names, monkeypatch, caplog, tmp_path):
     caplog.set_level(logging.DEBUG)  # every logger, every level: P56 checks all of them
     name = names("act")
     other = names("act2")
     monkeypatch.setitem(sessions_router.PRESETS, "claude", "echo PRESET_$((6*7))")  # don't launch a real agent
-    repo = str(Path(__file__).resolve().parents[2])  # a real dir under $HOME (D61), here and in CI
+    home = tmp_path.resolve() / "home"   # a home of its own: the test never depends on where the checkout lives
+    (home / "proj").mkdir(parents=True)
+    monkeypatch.setattr(sessions_router, "HOME", home)
+    repo = str(home / "proj")            # a real dir under the home directory (D61)
     with TestClient(app) as c:
         # create
         r = c.post("/api/sessions", json={"name": name, "cwd": repo, "preset": "shell"},
@@ -185,7 +186,7 @@ def test_rest_actions_end_to_end(app, names, monkeypatch, caplog):
         r = c.post("/api/sessions", json={"name": other, "preset": "claude"}, headers=MUT)
         assert r.status_code == 201
         assert "PRESET_42" in wait_screen(other, "PRESET_42")
-        assert tm("display-message", "-p", "-t", other, "#{pane_current_path}").stdout.strip() == os.path.expanduser("~")
+        assert tm("display-message", "-p", "-t", other, "#{pane_current_path}").stdout.strip() == str(home)
         wait_prompt(name)
         # keys: literal text that tmux's argv parser would mangle (lone ';' and trailing '\;')
         tricky = "echo 'K1 \\; ; $HOME end' ;"

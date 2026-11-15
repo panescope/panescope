@@ -31,12 +31,18 @@ def _port() -> int:
         return s.getsockname()[1]
 
 
+# A server whose guard is never called, as if a framework release stopped calling ``router.lifespan``.
+UNGUARDED = ("import sys, uvicorn; from panescope import statelock; statelock.guard = lambda router: None; "
+             "sys.argv[0] = 'uvicorn'; uvicorn.main()")
+
+
 class Server:
-    def __init__(self, state_home: Path, sock: str) -> None:
+    def __init__(self, state_home: Path, sock: str, unguarded: bool = False) -> None:
         self.port = _port()
         env = {**os.environ, "PANESCOPE_TMUX_SOCKET": sock, "XDG_STATE_HOME": str(state_home)}
+        launch = ["-c", UNGUARDED] if unguarded else ["-m", "uvicorn"]
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "panescope.main:app", "--host", "127.0.0.1", "--port", str(self.port),
+            [sys.executable, *launch, "panescope.main:app", "--host", "127.0.0.1", "--port", str(self.port),
              "--log-level", "warning", "--timeout-graceful-shutdown", "5"],
             cwd=BACKEND, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
@@ -172,3 +178,17 @@ def test_start_fails_loudly_when_the_guard_is_not_called(tmp_path, monkeypatch):
         asyncio.run(enter())
     finally:
         statelock.release(p)
+
+
+def test_unguarded_server_refuses_with_one_line_and_no_traceback(shared_tmux, tmp_path):
+    """The fallback refusal (no guard called, so no lock taken) reads like every other refusal: one line."""
+    sock, _ = shared_tmux
+    s = Server(tmp_path / "state", sock, unguarded=True)
+    try:
+        assert s.proc.wait(20) != 0
+        err = s.proc.stderr.read()
+        assert "refused: the state directory lock was not taken before the start" in err, err
+        assert "Traceback" not in err, err
+        assert sum("refused:" in ln for ln in err.splitlines()) == 1, err
+    finally:
+        s.stop()

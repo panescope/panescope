@@ -39,6 +39,10 @@ class StateDirUnusable(StateLockError):
     pass
 
 
+class StateLockNotTaken(StateLockError):
+    pass
+
+
 def _path(state: Path | None) -> Path:
     d = Path(os.path.expanduser(str(state if state is not None else config.state_dir())))
     return d.resolve() / LOCK_FILE
@@ -95,8 +99,8 @@ def require_held(state: Path | None = None) -> None:
     should a later framework release start the app another way, the start fails here instead of running
     unguarded."""
     if str(_path(state)) not in _HELD:
-        raise RuntimeError("refused: the state directory lock was not taken before the start "
-                           "(the web framework no longer calls the guard); this server will not run unguarded")
+        raise StateLockNotTaken("refused: the state directory lock was not taken before the start "
+                                "(the web framework no longer calls the guard); this server will not run unguarded")
 
 
 def held_router():
@@ -111,6 +115,40 @@ def held_router():
         yield
 
     return APIRouter(lifespan=lifespan)
+
+
+class QuietRefusal:
+    """Wraps the router's ASGI app (not a user middleware: the gate stays the only one): a ``StateLockError`` that
+    fails the start prints as its one line, not as the traceback the router's lifespan handler puts into
+    ``lifespan.startup.failed``. It only changes what is printed: the start fails either way. Any other failure
+    passes through unchanged."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+        held: list[dict] = []
+
+        async def hold(message) -> None:
+            if message.get("type") == "lifespan.startup.failed":
+                held.append(message)          # sent below, once we know why it failed
+            else:
+                await send(message)
+        try:
+            await self.app(scope, receive, hold)
+        except StateLockError as e:
+            log.error("%s", e)
+            await send({"type": "lifespan.startup.failed", "message": ""})
+            return
+        except BaseException:
+            for m in held:
+                await send(m)
+            raise
+        for m in held:
+            await send(m)
 
 
 def guard(router) -> None:
