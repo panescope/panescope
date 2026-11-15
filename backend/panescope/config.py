@@ -207,6 +207,8 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "tmux.bin": ("PANESCOPE_TMUX_BIN", _str, "tmux"),
     "tmux.socket": ("PANESCOPE_TMUX_SOCKET", _opt_str, None),
     "tmux.scope": ("PANESCOPE_TMUX_SCOPE", _opt_str, None),
+    # name patterns (shell globs) of tmux servers not offered; the default server is never hidden
+    "tmux.hide": (None, _str_list, ["pstest-*", "panescope-dev*"]),
     "storage.enabled": ("PANESCOPE_STORAGE", _bool, True),
     "storage.dir": ("PANESCOPE_STORAGE_DIR", _path, None),
     "storage.mounts": ("PANESCOPE_STORAGE_MOUNTS", _str_list, None),  # set = exact list, no auto-detection (P20)

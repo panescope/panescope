@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from ..aio import wait_event
-from . import cli
+from . import cli, servers
 
 log = logging.getLogger("panescope.tmux.control")
 
@@ -175,8 +175,10 @@ class ControlClient:
 
     def __init__(self, session_id: str, on_output: OnOutput, on_notify: OnNotify,
                  pause_after: int | None = PAUSE_AFTER_S,
-                 on_ready: Callable[[], None] | None = None) -> None:
+                 on_ready: Callable[[], None] | None = None, server: cli.Server | None = None) -> None:
         self.session_id = session_id
+        self.server = server
+        self.refused: str | None = None   # why the version check refused the last attach
         self._on_ready = on_ready
         self._on_output = on_output
         self._on_notify = on_notify
@@ -187,11 +189,22 @@ class ControlClient:
         self.pid: int | None = None
 
     async def run(self) -> int | None:
-        """Attach and pump events until tmux closes the connection. Returns the exit code."""
+        """Attach and pump events until tmux closes the connection. Returns the exit code, or None when the
+        version check refused the server (``refused`` says why; nothing was sent to it)."""
+        # P12/P22: the listener's binary is checked right before every attach, the default server's too: a socket
+        # name can get a new listener (an old tmux) between two scans, and control mode crashes tmux < 3.8.
+        try:
+            await servers.gate(self.server)
+        except cli.ServerRefused as e:
+            self.refused = e.reason
+            log.warning("control %s: not attached, %s", self.session_id, e)
+            return None
+        self.refused = None
         # -N: attach never starts a server (P54). If the server died since the listing, a new one would sit in
         # the service's cgroup, and the user's tmux.conf could give it a session; this attach just fails instead.
+        argv = cli.base_argv(self.server) if self.server is not None else [*cli.base_argv(), "-N"]
         self._proc = proc = await asyncio.create_subprocess_exec(
-            *cli.base_argv(), "-N", "-C", "attach-session", "-t", self.session_id,
+            *argv, "-C", "attach-session", "-t", self.session_id,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env=cli.child_env(), limit=READ_LIMIT,
         )
@@ -283,9 +296,9 @@ class ControlClient:
             except (asyncio.TimeoutError, Exception):
                 pass
             try:
-                for c in await cli.list_clients():
+                for c in await cli.list_clients(server=self.server):
                     if c.control and c.pid == proc.pid:
-                        await cli.run("detach-client", "-t", c.name, timeout=2.0, check=False)
+                        await cli.run("detach-client", "-t", c.name, timeout=2.0, check=False, server=self.server)
                 await asyncio.wait_for(proc.wait(), 2.0)
             except (asyncio.TimeoutError, Exception) as e:
                 log.warning("control client %s (pid %s) did not exit: %s", self.session_id, proc.pid, e)
@@ -308,7 +321,8 @@ class ControlManager:
     def __init__(self, on_output: OnOutput, on_structure: Callable[[], None],
                  on_pause: Callable[[str], None], on_state: Callable[[str], None],
                  *, session_filter: Callable[[str], bool] | None = None,
-                 pause_after: int | None = PAUSE_AFTER_S) -> None:
+                 pause_after: int | None = PAUSE_AFTER_S, server: cli.Server | None = None) -> None:
+        self.server = server
         self._on_output_cb = on_output
         self._on_structure = on_structure
         self._on_pause = on_pause
@@ -357,7 +371,7 @@ class ControlManager:
 
     async def _reconcile(self) -> None:
         try:
-            sessions = await cli.list_sessions()
+            sessions = await cli.list_sessions(server=self.server)
             self._tmux_ok = True
         except Exception as e:  # tmux missing/hung: keep what we have
             log.warning("list-sessions failed: %s", e)
@@ -380,7 +394,7 @@ class ControlManager:
         attempt = 0
         while True:
             client = ControlClient(sid, lambda p, d, s=sid: self._on_output(s, p, d), self._on_notify,
-                                   pause_after=self._pause_after, on_ready=self._update_state)
+                                   pause_after=self._pause_after, on_ready=self._update_state, server=self.server)
             self._clients[sid] = client
             t0 = time.monotonic()
             try:
@@ -411,11 +425,12 @@ class ControlManager:
             self._kick.set()  # the session may be gone: reconcile cancels us then
             await asyncio.sleep(delay)
 
-    @staticmethod
-    async def _session_exists(sid: str) -> bool:
+    async def _session_exists(self, sid: str) -> bool:
         try:
-            await cli.run("has-session", "-t", sid, timeout=3.0)
+            await cli.run("has-session", "-t", sid, timeout=3.0, server=self.server)
             return True
+        except cli.ServerRefused:
+            return True   # nothing sent; retry with backoff, every attach is checked again
         except cli.TmuxError as e:
             return e.returncode is None  # timeout: assume it exists, retry with backoff
         except Exception:

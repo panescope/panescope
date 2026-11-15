@@ -5,7 +5,8 @@
   started from inside a tmux pane behaves like the systemd service (no
   "current client" leaking into commands). The default socket is used (D12)
   unless ``PANESCOPE_TMUX_SOCKET`` names a private server (``tmux -L <name>``);
-  tests and dev servers always set it (a private ``-L`` socket).
+  tests and dev servers always set it (a private ``-L`` socket). Other servers of the user (``servers.py``)
+  are reached with ``server=`` (``-S <socket> -N``), each call behind the version check.
 * ``PANESCOPE_TMUX_BIN`` picks the binary; tmux < 3.8 is refused (P12/P22): 3.2a–3.6a
   segfault when a control client is mid-handshake during a notification.
 * ``-F`` formats use ASCII unit separator ``\\x1f``: tmux escapes control
@@ -41,8 +42,29 @@ class TmuxError(RuntimeError):
         self.stderr = stderr
 
 
-def base_argv() -> list[str]:
-    """``tmux`` plus the socket selection; every tmux invocation starts with this."""
+class ServerRefused(TmuxError):
+    """The server failed the version check (``servers.gate``): no command was sent to it."""
+
+    def __init__(self, name: str, reason: str) -> None:
+        super().__init__(f"tmux server {name}: {reason}")
+        self.name = name
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Server:
+    """A tmux server other than the default one: its name and the socket discovery found (``servers.py``).
+    The default server is ``None`` everywhere, so every call without a server behaves as before."""
+    name: str
+    socket: str
+
+
+def base_argv(server: Server | None = None) -> list[str]:
+    """``tmux`` plus the socket selection; every tmux invocation starts with this.
+
+    Another server is reached by its socket (``-S``) and ``-N``: the panel never starts a server but the default."""
+    if server is not None:
+        return [TMUX_BIN, "-S", server.socket, "-N"]
     return [TMUX_BIN, "-L", TMUX_SOCKET] if TMUX_SOCKET else [TMUX_BIN]
 
 
@@ -115,14 +137,23 @@ def child_env() -> dict[str, str]:
 
 
 async def run(*args: str, timeout: float = DEFAULT_TIMEOUT, check: bool = True,
-              input: bytes | None = None, prefix: tuple[str, ...] = (), may_start_server: bool = False) -> bytes:
+              input: bytes | None = None, prefix: tuple[str, ...] = (), may_start_server: bool = False,
+              server: Server | None = None) -> bytes:
     """Run ``tmux <args>`` and return stdout bytes. Raises TmuxError on failure/timeout.
+    ``server``: another server than the default; its version check runs right before the call and a refusal
+    (ServerRefused) means nothing was sent.
     ``prefix`` goes before tmux (``systemd-run ... --``, see ``new_session``). ``may_start_server``: the client's
     output goes to temporary files and only its exit is awaited, because a server it forks keeps the write end
     of an output pipe under uvloop (which the service runs on), so the pipe would never reach EOF."""
     for a in args:
         if not isinstance(a, str):
             raise TypeError(f"tmux argument must be str, got {type(a).__name__}")
+    if server is not None:
+        from . import servers
+        await servers.gate(server)
+        if may_start_server or prefix:
+            raise ServerRefused(server.name, "the panel starts no server but the default")
+    argv = base_argv(server) if server is not None else base_argv()
     with contextlib.ExitStack() as files:
         if may_start_server:
             o, e = files.enter_context(tempfile.TemporaryFile()), files.enter_context(tempfile.TemporaryFile())
@@ -130,13 +161,13 @@ async def run(*args: str, timeout: float = DEFAULT_TIMEOUT, check: bool = True,
             o = e = asyncio.subprocess.PIPE
         try:
             proc = await asyncio.create_subprocess_exec(
-                *prefix, *base_argv(), *args,
+                *prefix, *argv, *args,
                 stdin=asyncio.subprocess.PIPE if input is not None else asyncio.subprocess.DEVNULL,
                 stdout=o, stderr=e, env=child_env(),
             )
         except FileNotFoundError as ex:
             raise TmuxError(f"tmux {args[0] if args else ''}: cannot run "
-                            f"{ex.filename or (prefix or base_argv())[0]}: {ex.strerror}") from None
+                            f"{ex.filename or (prefix or argv)[0]}: {ex.strerror}") from None
         try:
             if may_start_server:
                 await asyncio.wait_for(proc.wait(), timeout)
@@ -176,20 +207,23 @@ def in_service_unit(cgroup_file: str = "/proc/self/cgroup") -> bool:
     return any(ln.split(":", 2)[-1].rstrip("/").endswith(".service") for ln in lines)
 
 
-async def server_running() -> bool:
+async def server_running(server: Server | None = None) -> bool:
     try:
-        await run("list-sessions", "-F", "#{session_id}")
+        await run("list-sessions", "-F", "#{session_id}", server=server)
         return True
     except TmuxError:
         return False
 
 
-async def new_session(*args: str) -> bytes:
+async def new_session(*args: str, server: Server | None = None) -> bytes:
     """``tmux new-session <args>``. When no server runs and the backend lives in a systemd service, the server
     this starts would be a child of the service and die at its next restart (P54); so the command runs through
     ``systemd-run --user --scope``, which puts it, and the server it forks, in a transient scope of its own.
     The unit keeps KillMode=control-group for its other children. A missing or failing systemd-run is an
-    error (TmuxError naming systemd-run), never a silent fallback to a server inside the unit."""
+    error (TmuxError naming systemd-run), never a silent fallback to a server inside the unit.
+    On another server (``server``) it never starts one (``-N``)."""
+    if server is not None:
+        return await run("new-session", *args, server=server)
     if in_service_unit() and not await server_running():
         try:
             return await run("new-session", *args, timeout=15, prefix=(SYSTEMD_RUN, *SCOPE_ARGV),
@@ -279,10 +313,10 @@ def parse_panes(out: bytes) -> list[PaneRow]:
     return rows
 
 
-async def list_panes() -> list[PaneRow]:
+async def list_panes(server: Server | None = None) -> list[PaneRow]:
     """All panes of all sessions (``list-panes -a``); [] when no server is running."""
     try:
-        out = await run("list-panes", "-a", "-F", PANE_FORMAT)
+        out = await run("list-panes", "-a", "-F", PANE_FORMAT, server=server)
     except TmuxError as e:
         if _no_server(e):
             return []
@@ -305,9 +339,9 @@ def parse_sessions(out: bytes) -> list[tuple[str, str, int]]:
     return res
 
 
-async def list_sessions() -> list[tuple[str, str, int]]:
+async def list_sessions(server: Server | None = None) -> list[tuple[str, str, int]]:
     try:
-        out = await run("list-sessions", "-F", SESSION_FORMAT)
+        out = await run("list-sessions", "-F", SESSION_FORMAT, server=server)
     except TmuxError as e:
         if _no_server(e):
             return []
@@ -336,9 +370,9 @@ def parse_clients(out: bytes) -> list[ClientRow]:
     return res
 
 
-async def list_clients() -> list[ClientRow]:
+async def list_clients(server: Server | None = None) -> list[ClientRow]:
     try:
-        out = await run("list-clients", "-F", CLIENT_FORMAT)
+        out = await run("list-clients", "-F", CLIENT_FORMAT, server=server)
     except TmuxError as e:
         if _no_server(e):
             return []
@@ -356,14 +390,14 @@ def user_attached(clients: list[ClientRow]) -> dict[str, int]:
     return counts
 
 
-async def list_panes_clients() -> tuple[list[PaneRow], list[ClientRow]]:
+async def list_panes_clients(server: Server | None = None) -> tuple[list[PaneRow], list[ClientRow]]:
     """``list-panes -a`` and ``list-clients`` in ONE tmux invocation (the structure poll).
 
     Each record is tagged (``P``/``C`` + SEP) so the two outputs can be told apart;
     halves the forks of the 2-s poll. ([], []) when no server/sessions exist."""
     try:
         out = await run("list-panes", "-a", "-F", "P" + SEP + PANE_FORMAT, ";",
-                        "list-clients", "-F", "C" + SEP + CLIENT_FORMAT)
+                        "list-clients", "-F", "C" + SEP + CLIENT_FORMAT, server=server)
     except TmuxError as e:
         if _no_server(e):
             return [], []
@@ -403,7 +437,8 @@ _CAP_INFO = SEP.join(["CAPINFO", "#{cursor_x}", "#{cursor_y}", "#{pane_width}", 
                       "#{cursor_flag}", "#{alternate_on}"])
 
 
-async def capture(pane_id: str, *, lines: int = 0, escapes: bool = True, join: bool = False) -> Capture:
+async def capture(pane_id: str, *, lines: int = 0, escapes: bool = True, join: bool = False,
+                  server: Server | None = None) -> Capture:
     """capture-pane plus cursor/size in one tmux invocation.
 
     ``lines`` = scrollback lines above the visible screen (``-S -lines``).
@@ -417,7 +452,7 @@ async def capture(pane_id: str, *, lines: int = 0, escapes: bool = True, join: b
     if lines > 0:
         args += ["-S", f"-{int(lines)}"]
     args += [";", "display-message", "-p", "-t", pane_id, _CAP_INFO]
-    out = await run(*args)
+    out = await run(*args, server=server)
     body, sep, info = out.rstrip(b"\n").rpartition(b"\n")
     if not sep:  # empty capture: only the info line
         body, info = b"", out.rstrip(b"\n")
@@ -428,9 +463,9 @@ async def capture(pane_id: str, *, lines: int = 0, escapes: bool = True, join: b
                    height=_int(f[4]), cursor_visible=f[5] != "0", alternate=f[6] == "1")
 
 
-async def capture_screen_lines(pane_id: str) -> list[str]:
+async def capture_screen_lines(pane_id: str, server: Server | None = None) -> list[str]:
     """Visible screen as plain text lines (``capture-pane -p -J``) for the classifier (D21)."""
-    out = await run("capture-pane", "-p", "-J", "-t", pane_id)
+    out = await run("capture-pane", "-p", "-J", "-t", pane_id, server=server)
     return out.decode("utf-8", "replace").split("\n")[:-1] if out.endswith(b"\n") else \
         out.decode("utf-8", "replace").split("\n")
 

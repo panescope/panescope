@@ -440,8 +440,9 @@ class TmuxModel:
     POLL_CAPTURE_EVERY = 2.0
 
     def __init__(self, hub: HubLike | None = None, *, scope: re.Pattern | None | bool = True,
-                 sampler: ProcSampler | None = None) -> None:
+                 sampler: ProcSampler | None = None, server: cli.Server | None = None) -> None:
         self.hub = hub
+        self.server = server                     # None: the default server
         self.scope = session_scope() if scope is True else (scope or None)
         self._sampler = sampler
         self.sessions: list[dict] = []          # [{id,name,attached,created,windows:[{...,panes:[ids]}]}]
@@ -454,7 +455,8 @@ class TmuxModel:
         self.ready = asyncio.Event()             # set after the first refresh attempt
         self.control = ControlManager(self._on_output, self.structure_changed, self._on_pause,
                                       self._on_control_state,
-                                      session_filter=lambda n: is_user_session(n, self.scope))
+                                      session_filter=lambda n: is_user_session(n, self.scope),
+                                      server=server)
         # output / status bookkeeping
         self.last_output: dict[str, float] = {}   # agents: last *screen change*; others: last %output
         self._raw_output_at: dict[str, float] = {}
@@ -508,7 +510,7 @@ class TmuxModel:
     async def refresh(self) -> bool:
         """Re-list panes/clients. Returns True when the structure changed."""
         async with self._refresh_lock:
-            rows, clients = await cli.list_panes_clients()
+            rows, clients = await cli.list_panes_clients(server=self.server)
             attached = cli.user_attached(clients)
             self.refreshed_at = time.monotonic()
             sessions: dict[str, dict] = {}
@@ -652,7 +654,7 @@ class TmuxModel:
     async def _capture_lines(self, pane_id: str) -> list[str] | None:
         async with self._cap_sem:
             try:
-                return await cli.capture_screen_lines(pane_id)
+                return await cli.capture_screen_lines(pane_id, server=self.server)
             except cli.TmuxError:
                 return None
 

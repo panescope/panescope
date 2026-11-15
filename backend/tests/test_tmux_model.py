@@ -137,7 +137,7 @@ def test_refresh_diffs_structure_vs_deltas(monkeypatch):
     rows = [_row(), _row(session_id="$9", session_name="panescope-0123456789ab", pane_id="%1"),
             _row(session_id="$2", session_name="other", pane_id="%5")]
 
-    async def lpc():
+    async def lpc(server=None):
         return list(rows), [cli.ClientRow("/dev/pts/1", "pstest-ev-x", False, 1),
                             cli.ClientRow("c", "pstest-ev-x", True, 2),
                             cli.ClientRow("/dev/pts/2", "panescope-0123456789ab", False, 3)]
@@ -203,7 +203,7 @@ def _model_with_pane(monkeypatch, kind):
     import asyncio
     rows = [_row(pane_pid=os.getpid())]
 
-    async def lpc():
+    async def lpc(server=None):
         return list(rows), []
     monkeypatch.setattr(cli, "list_panes_clients", lpc)
     hub = FakeHub()
@@ -223,7 +223,7 @@ def test_agent_redraw_without_screen_change_is_not_activity(monkeypatch):
     screen = ["╭────╮", "│ >  │", "╰────╯"]
     captures = []
 
-    async def cap(pane_id):
+    async def cap(pane_id, server=None):
         captures.append(pane_id)
         return list(screen)
     monkeypatch.setattr(cli, "capture_screen_lines", cap)
@@ -253,7 +253,7 @@ def test_agent_redraw_without_screen_change_is_not_activity(monkeypatch):
 def test_shell_output_still_counts_and_is_not_captured(monkeypatch):
     import asyncio
 
-    async def cap(pane_id):
+    async def cap(pane_id, server=None):
         raise AssertionError("shell panes are not captured in control mode")
     monkeypatch.setattr(cli, "capture_screen_lines", cap)
     model, _ = _model_with_pane(monkeypatch, "shell")
@@ -282,7 +282,7 @@ def test_output_with_new_tpgid_kicks_the_sampler(monkeypatch):
     model, _ = _model_with_pane(monkeypatch, "other")
     model.panes["%1"]["proc"]["pid"] = 1000
     monkeypatch.setattr(m, "read_stat", lambda pid: {"tpgid": 2000})   # the tty's new foreground
-    monkeypatch.setattr(cli, "capture_screen_lines", lambda p: None)
+    monkeypatch.setattr(cli, "capture_screen_lines", lambda p, server=None: None)
     asyncio.run(model.status_once())                  # first look at the pane
     model._sample_kick.clear()
     asyncio.run(model.status_once())
@@ -299,7 +299,7 @@ def test_identical_redraw_bytes_skip_the_capture(monkeypatch):
     captures = []
     screen = ["> "]
 
-    async def cap(pane_id):
+    async def cap(pane_id, server=None):
         captures.append(pane_id)
         return list(screen)
     monkeypatch.setattr(cli, "capture_screen_lines", cap)

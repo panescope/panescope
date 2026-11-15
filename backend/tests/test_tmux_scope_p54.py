@@ -188,7 +188,7 @@ def conf_creates_session(sock, tmp_path, monkeypatch):
     conf = tmp_path / "tmux.conf"
     conf.write_text("new-session -d -s fromconf\n")
     argv = [cli.TMUX_BIN, "-L", sock, "-f", str(conf)]
-    monkeypatch.setattr(cli, "base_argv", lambda: list(argv))
+    monkeypatch.setattr(cli, "base_argv", lambda server=None: list(argv))
     assert not has_session(sock, "fromconf")
     return argv
 

@@ -6,6 +6,9 @@
 #   bin/dev-backend --stop          kill the private tmux server (tmux -L <socket> kill-server)
 #   bin/dev-backend --env           print the shell lines to source for vite (no secret printed)
 #
+# The private server lives in a private socket folder (TMUX_TMPDIR, printed at start), so the backend's server
+# discovery never sees the user's own tmux servers; a check can start its own servers there.
+#
 # Env: PANESCOPE_TMUX_SOCKET (default "panescope-dev"; "default" is refused), PANESCOPE_TMUX_BIN (default:
 # the first tmux 3.8 or newer on PATH, then ~/.local/bin/tmux), PANESCOPE_ALLOWED_ORIGIN (default
 # http://127.0.0.1:5173, vite).
@@ -27,6 +30,9 @@ DEV_ENV="$ROOT/data/dev.env"
 [[ "$SOCK" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "bad PANESCOPE_TMUX_SOCKET" >&2; exit 2; }
 [[ "$SOCK" != default ]] || { echo "refusing the default tmux socket" >&2; exit 2; }
 unset TMUX TMUX_PANE   # never fall back to the user's server through $TMUX
+# never the user's socket folder (/tmp/tmux-<uid>): the server discovery would list their servers
+export TMUX_TMPDIR="${XDG_RUNTIME_DIR:-/tmp}/panescope-dev-$(id -u)"
+mkdir -p -m 700 "$TMUX_TMPDIR"
 priv() { "$TMUX_BIN" -L "$SOCK" "$@"; }
 
 case "${1:-}" in
@@ -49,7 +55,7 @@ set -a; . "$DEV_ENV"; set +a
 tmux_ok "$TMUX_BIN" || { echo "need tmux >= 3.8 at $TMUX_BIN (set PANESCOPE_TMUX_BIN)" >&2; exit 2; }
 CONF=/dev/null; [[ -r "$HOME/.tmux.conf" ]] && CONF="$HOME/.tmux.conf"
 priv has-session 2>/dev/null || priv -f "$CONF" start-server \; set-option -s exit-empty off
-echo "private tmux: $(priv display-message -p '#{socket_path}')  ·  backend: 127.0.0.1:$PORT"
+echo "private tmux: $(priv display-message -p '#{socket_path}')  ·  TMUX_TMPDIR=$TMUX_TMPDIR  ·  backend: 127.0.0.1:$PORT"
 
 export PANESCOPE_TMUX_SOCKET="$SOCK" PANESCOPE_TMUX_BIN="$TMUX_BIN"
 export PANESCOPE_ALLOWED_ORIGIN="${PANESCOPE_ALLOWED_ORIGIN:-http://127.0.0.1:5173}"
