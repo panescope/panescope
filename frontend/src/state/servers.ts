@@ -46,6 +46,27 @@ export function resolvePick(stored: Pick | null, servers: ServerInfo[]): { pick:
   return { pick: null, note: `tmux server “${stored.name}” ${why} — showing ${def.name}.` };
 }
 
+/** The pick a pane key needs (null: the default server). */
+export function pickFor(key: string): Pick | null {
+  const s = splitKey(key).server;
+  return s ? { kind: "one", name: s } : null;
+}
+
+/**
+ * The Sessions view's first pick: the stored one, unless the URL's hash opens a terminal on a
+ * server outside it (a link from Projects or a process). That pick is saved like one made in the
+ * picker, so a reload keeps it. ``unsaved``: a link to the default server, which the view saves
+ * once the backend names the default (a stored value is a server's name).
+ */
+export function firstPick(hash: string): { pick: Pick | null; unsaved: boolean } {
+  const stored = loadPick();
+  const term = termKeyFromHash(hash);
+  if (!term || inPick(term, stored) || stored?.kind === "all") return { pick: stored, unsaved: false };
+  const p = pickFor(term);
+  if (p) savePick(p);
+  return { pick: p, unsaved: p === null };
+}
+
 /** The `servers` message's names for a pick: null for the default server, ["<name>"] for one, "all" for All. */
 export function pickNames(pick: Pick | null): string[] | "all" | null {
   if (!pick) return null;
@@ -64,10 +85,10 @@ export function inPick(key: string, pick: Pick | null): boolean {
   return s === pick.name;
 }
 
-/** The picker button's label. */
-export function pickLabel(pick: Pick | null, defaultName: string | null): string {
+/** The picker button's label; ``short`` (a narrow screen) says "All" for All servers. */
+export function pickLabel(pick: Pick | null, defaultName: string | null, short = false): string {
   if (!pick) return defaultName ?? "default";
-  return pick.kind === "all" ? "All servers" : pick.name;
+  return pick.kind === "all" ? (short ? "All" : "All servers") : pick.name;
 }
 
 /**

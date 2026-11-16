@@ -13,22 +13,34 @@ export function DefaultBadge() {
  * name, then All. A server that cannot be watched is listed greyed with its reason and
  * cannot be picked. Shown only when the backend finds more than one server.
  */
-export function ServerPicker({ servers, pick, onPick }: { servers: ServerInfo[]; pick: Pick | null; onPick: (p: Pick | null) => void }) {
+export function ServerPicker({
+  servers,
+  pick,
+  onPick,
+  compact = false,
+}: {
+  servers: ServerInfo[];
+  pick: Pick | null;
+  onPick: (p: Pick | null) => void;
+  /** A narrow screen: a short label and a narrower button, so the status chips beside it keep their room. */
+  compact?: boolean;
+}) {
   const ordered = orderServers(servers);
   const def = ordered.find((s) => s.default) ?? null;
   const label = pickLabel(pick, def?.name ?? null);
+  const shown = pickLabel(pick, def?.name ?? null, compact);
   const isOn = (s: ServerInfo) => (pick === null ? s.default : pick.kind === "one" && pick.name === s.name);
   const item = "flex w-full items-start gap-2 px-3 py-2 text-left";
   return (
     <Menu
       label={`tmux server: ${label}`}
       align="left"
-      buttonClass="inline-flex h-7 max-w-[11rem] shrink-0 items-center gap-1 rounded-md border border-slate-300 px-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+      buttonClass={(compact ? "max-w-[6.5rem] " : "max-w-[11rem] ") + "inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-300 px-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"}
       button={
         <>
           <Server size={13} className="shrink-0 opacity-70" />
           <span className="truncate font-mono" data-server-pick={pick === null ? "" : pick.kind === "all" ? "*" : pick.name}>
-            {label}
+            {shown}
           </span>
           <ChevronDown size={13} className="shrink-0 opacity-70" />
         </>

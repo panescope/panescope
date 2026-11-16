@@ -8,14 +8,14 @@ import { createPortal } from "react-dom";
 import { Plus, TerminalSquare, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api/client";
-import { splitKey, type Pane, type ServerInfo, type Snapshot } from "../api/types";
+import { type Pane, type ServerInfo, type Snapshot } from "../api/types";
 import { useLayout } from "../hooks/useLayout";
 import { prepareCapture } from "../lib/ansi";
 import { useShell } from "../shell";
 import { EventsConnection, type SocketState } from "../state/connection";
 import { previewZoom, visibleOrder } from "../state/layout";
 import { emptyModel, modelReducer, routeEvent, statusCounts, type KeyState } from "../state/model";
-import { groupByServer, inPick, loadPick, orderServers, pickNames, resolvePick, savePick, termHash, termKeyFromHash, type Pick } from "../state/servers";
+import { firstPick, groupByServer, inPick, orderServers, pickFor, pickNames, resolvePick, savePick, termHash, termKeyFromHash, type Pick } from "../state/servers";
 import { PaneStreams } from "../state/streams";
 import { ViewportWatcher, VisibleSet } from "../state/viewport";
 import { DegradedBar } from "../components/Banners";
@@ -48,19 +48,6 @@ export function faviconSvg(waiting: number): string {
 
 function termFromHash(): string | null {
   return termKeyFromHash(window.location.hash);
-}
-
-/** The pick a pane key needs (null: the default server). */
-function pickFor(key: string): Pick | null {
-  const s = splitKey(key).server;
-  return s ? { kind: "one", name: s } : null;
-}
-
-/** The first pick: the stored one, unless the URL opens a terminal on a server outside it. */
-function firstPick(): Pick | null {
-  const stored = loadPick();
-  const term = termFromHash();
-  return term && !inPick(term, stored) && stored?.kind !== "all" ? pickFor(term) : stored;
 }
 
 /**
@@ -108,7 +95,10 @@ function SessionsWall() {
   const conn = useMemo(() => new EventsConnection((m) => routeEvent(m, dispatch, streams, keys), setSock, streams), [streams, keys]);
   const { health, slots, narrow } = useShell();
   // The tmux server pick: kept in this browser; null is the default server.
-  const [pick, setPick] = useState<Pick | null>(firstPick);
+  const first = useMemo(() => firstPick(window.location.hash), []);
+  const [pick, setPick] = useState<Pick | null>(first.pick);
+  // The default server was picked before its name was known: saved when the first list names it.
+  const unsavedDefault = useRef(first.unsaved);
   const [pickNote, setPickNote] = useState<string | null>(null);
   const inScope = useCallback((id: string) => inPick(id, pick), [pick]);
   const [layout, updateLayout] = useLayout(model.paneIds, model.loaded, inScope);
@@ -121,8 +111,10 @@ function SessionsWall() {
     (p: Pick | null) => {
       setPick(p);
       setPickNote(null);
+      unsavedDefault.current = false;
       if (p) savePick(p);
       else if (defaultName) savePick({ kind: "one", name: defaultName });
+      else unsavedDefault.current = true;
     },
     [defaultName],
   );
@@ -147,6 +139,13 @@ function SessionsWall() {
     if (termId && !inPick(termId, pick) && pick?.kind !== "all") choosePick(pickFor(termId));
     // only when the terminal changes: picking another server afterwards keeps the pick
   }, [termId]);
+
+  // The default server picked before its name was known (a first link, or a link while loading): save it now.
+  useEffect(() => {
+    if (!unsavedDefault.current || !defaultName) return;
+    unsavedDefault.current = false;
+    if (pick === null) savePick({ kind: "one", name: defaultName });
+  }, [defaultName, pick]);
 
   // Events socket lifecycle + subscriptions follow visible cards.
   useEffect(() => {
@@ -352,7 +351,7 @@ function SessionsWall() {
         {slots.toolbar &&
           createPortal(
             <div className="mx-auto flex max-w-[1920px] items-center gap-1 px-3 pb-1 sm:px-4">
-              {model.servers.length > 1 && <ServerPicker servers={model.servers} pick={pick} onPick={choosePick} />}
+              {model.servers.length > 1 && <ServerPicker servers={model.servers} pick={pick} onPick={choosePick} compact={narrow} />}
               <SessionsFilters
                 counts={counts}
                 total={model.paneIds.length}

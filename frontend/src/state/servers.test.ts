@@ -8,7 +8,7 @@ import { EventsConnection } from "./connection";
 import { defaultLayout, reconcile } from "./layout";
 import { emptyModel, modelReducer, routeEvent, type KeyState, type ModelAction } from "./model";
 import {
-  groupByServer, inPick, loadPick, orderServers, PICK_KEY, pickLabel, pickNames, resolvePick, savePick, termHash, termKeyFromHash,
+  firstPick, groupByServer, inPick, loadPick, orderServers, PICK_KEY, pickLabel, pickNames, resolvePick, savePick, termHash, termKeyFromHash,
 } from "./servers";
 import { PaneStreams } from "./streams";
 
@@ -114,6 +114,8 @@ describe("the picker", () => {
     expect(orderServers(SERVERS).map((s) => s.name)).toEqual(["work", "lab", "legacy", "scratch"]);
     expect(pickLabel(null, "work")).toBe("work");
     expect(pickLabel({ kind: "all" }, "work")).toBe("All servers");
+    expect(pickLabel({ kind: "all" }, "work", true)).toBe("All"); // a narrow screen
+    expect(pickLabel({ kind: "one", name: "lab" }, "work", true)).toBe("lab");
     expect(pickNames(null)).toBeNull();
     expect(pickNames({ kind: "all" })).toBe("all");
     expect(pickNames({ kind: "one", name: "lab" })).toEqual(["lab"]);
@@ -136,6 +138,27 @@ describe("the picker", () => {
     });
     expect(loadPick()).toBeNull();
     expect(savePick({ kind: "all" })).toBe(false);
+  });
+
+  it("saves a pick that comes from a terminal link, so a reload keeps it", () => {
+    savePick({ kind: "one", name: "scratch" });
+    // A link to a pane of another server (Projects, a process): picked and saved.
+    expect(firstPick("#term-lab/3")).toEqual({ pick: { kind: "one", name: "lab" }, unsaved: false });
+    expect(localStorage.getItem(PICK_KEY)).toBe("lab");
+    expect(loadPick()).toEqual({ kind: "one", name: "lab" }); // the reload
+    // A link inside the stored pick, or no link: the stored pick, nothing written.
+    expect(firstPick("#term-lab/9")).toEqual({ pick: { kind: "one", name: "lab" }, unsaved: false });
+    expect(firstPick("")).toEqual({ pick: { kind: "one", name: "lab" }, unsaved: false });
+    // A link to the default server: picked, saved by the view once the default's name is known.
+    expect(firstPick("#term-4")).toEqual({ pick: null, unsaved: true });
+    expect(localStorage.getItem(PICK_KEY)).toBe("lab");
+    // All covers every server: kept.
+    savePick({ kind: "all" });
+    expect(firstPick("#term-scratch/1")).toEqual({ pick: { kind: "all" }, unsaved: false });
+    expect(localStorage.getItem(PICK_KEY)).toBe("*");
+    // Nothing stored and a link to the default: nothing to save.
+    localStorage.clear();
+    expect(firstPick("#term-4")).toEqual({ pick: null, unsaved: false });
   });
 
   it("falls back to the default with a note when the picked server is gone or greyed", () => {
