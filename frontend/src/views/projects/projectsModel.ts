@@ -113,9 +113,9 @@ export function overrideChoices(e: ProjectEntry, child: boolean): OverrideChoice
   return kinds.map((k) => ({ kind: k, label: label[k]!, current: k === "auto" ? e.override === null : e.override === k }));
 }
 
-/** The full-terminal link for a pane: /sessions#term-N (mock mode survives). */
-export function paneHref(search: string, paneId: string): string {
-  return `/sessions${stickyQuery(search)}#term-${idNum(paneId)}`;
+/** The full-terminal link for a pane: /sessions#term-N, or #term-<server>/N on another tmux server (mock mode survives). */
+export function paneHref(search: string, paneId: string, server?: string | null): string {
+  return `/sessions${stickyQuery(search)}#term-${server ? `${server}/` : ""}${idNum(paneId)}`;
 }
 
 /** The list (rel null: every root) or a project page; ``root`` = the entry's root name

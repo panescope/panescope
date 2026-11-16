@@ -92,12 +92,14 @@ export function saveLayout(l: Layout): boolean {
 /**
  * Reconcile with the live pane ids: new panes are appended (in snapshot order),
  * vanished panes are pruned from order/sizes/pinned/hidden. Lazy: an empty id list
- * (no snapshot yet, or a transient empty one) never prunes. Returns the same object
- * if nothing changed.
+ * (no snapshot yet, or a transient empty one) never prunes. Ids outside ``inScope`` (panes
+ * of a tmux server the view does not look at now) are kept as they are. Returns the
+ * same object if nothing changed.
  */
-export function reconcile(l: Layout, ids: string[]): Layout {
+export function reconcile(l: Layout, ids: string[], inScope: (id: string) => boolean = () => true): Layout {
   if (ids.length === 0) return l;
   const live = new Set(ids);
+  for (const id of [...l.order, ...l.pinned, ...l.hidden, ...Object.keys(l.sizes)]) if (!inScope(id)) live.add(id);
   const known = new Set(l.order);
   const order = l.order.filter((id) => live.has(id));
   for (const id of ids) if (!known.has(id)) order.push(id);

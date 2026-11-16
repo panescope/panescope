@@ -65,7 +65,7 @@ export type LiveProc = {
   gpus: number[];
   start_time: number;
   container: string | null;
-  pane: { id: string; target: string } | null;
+  pane: { id: string; target: string; server?: string } | null; // server: not the default one
   project: { name: string; guessed: boolean } | null;
   cwd: string | null;
 };
@@ -86,6 +86,7 @@ export type HistProc = {
   cwd: string | null;
   container: string | null;
   pane_target: string | null;
+  pane_server?: string; // the pane's tmux server, when not the default one
   project: string | null;
   project_guessed: boolean;
   gpus: number[];

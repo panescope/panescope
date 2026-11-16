@@ -1,7 +1,8 @@
-// /ws/events client: auto-reconnect with backoff, debounced full-set subscribe.
+// /ws/events client: auto-reconnect with backoff, debounced full-set subscribe, and the
+// tmux servers it looks at ({"t": "servers"}, sent at once and again on every reconnect).
 import { transport, WS_OPEN, type SocketLike } from "../api/transport";
 import type { EventMsg } from "../api/types";
-import { parseEvent } from "./model";
+import { defaultOf, parseEvent } from "./model";
 import type { PaneStreams } from "./streams";
 
 export type SocketState = "connecting" | "open" | "closed";
@@ -15,6 +16,11 @@ export class EventsConnection {
   private wanted = new Set<string>();
   private sent: string | null = null; // JSON of the last subscribe sent on this socket
   private sentSet = new Set<string>();
+  private servers: string[] | "all" | null = null; // null: the default server only
+  private allow: (key: string) => boolean = () => true;
+  private sentServers = false; // this socket was told about servers (so going back to the default needs a message)
+  private skipSnapshot = false; // the snapshot sent on connect is the default server's: not the answer to our pick
+  private defaultName: string | null = null;
   state: SocketState = "closed";
   nextRetryAt = 0;
 
@@ -68,11 +74,41 @@ export class EventsConnection {
     }, this.debounceMs);
   }
 
+  /**
+   * The servers to look at (null: the default only) and which keys belong to them: the
+   * subscription never names a pane outside the pick, whatever is still mounted.
+   */
+  setServers(names: string[] | "all" | null, allow: (key: string) => boolean): void {
+    const same = JSON.stringify(names) === JSON.stringify(this.servers);
+    this.servers = names;
+    this.allow = allow;
+    if (!same) this.sendServers(false);
+    this.sendSubscribe();
+  }
+
+  private sendServers(onOpen: boolean): void {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return;
+    let names = this.servers;
+    if (names === null) {
+      if (onOpen || !this.sentServers) return; // a fresh socket looks at the default server already
+      if (!this.defaultName) return;
+      names = [this.defaultName];
+    }
+    try {
+      this.ws.send(JSON.stringify({ t: "servers", names }));
+      this.sentServers = true;
+      if (onOpen) this.skipSnapshot = true;
+    } catch {
+      /* socket closing; onclose handles it */
+    }
+  }
+
   private sendSubscribe(): void {
-    const panes = [...this.wanted].sort();
+    const panes = [...this.wanted].filter((k) => this.allow(k)).sort();
     const json = JSON.stringify({ t: "subscribe", panes });
     if (!this.ws || this.ws.readyState !== WS_OPEN || json === this.sent) return;
-    for (const id of this.sentSet) if (!this.wanted.has(id)) this.streams.drop(id);
+    const keep = new Set(panes);
+    for (const id of this.sentSet) if (!keep.has(id)) this.streams.drop(id);
     try {
       this.ws.send(json);
       this.sent = json;
@@ -102,12 +138,26 @@ export class EventsConnection {
       this.attempt = 0;
       this.sent = null;
       this.sentSet = new Set();
+      this.sentServers = false;
+      this.skipSnapshot = false;
       this.setState("open");
+      this.sendServers(true);
       this.sendSubscribe();
     };
     ws.onmessage = (ev) => {
       const m = parseEvent(ev.data);
-      if (m) this.onMessage(m);
+      if (!m) return;
+      if (m.t === "snapshot" && m.servers) {
+        this.defaultName = defaultOf(m.servers);
+        if (this.skipSnapshot) {
+          // The connect-time snapshot answers for the default server; the answer to our
+          // `servers` message follows. Pass it through only when that is what we asked for.
+          this.skipSnapshot = false;
+          const s = this.servers;
+          if (!(Array.isArray(s) && s.length === 1 && s[0] === this.defaultName)) return;
+        }
+      }
+      this.onMessage(m);
     };
     ws.onerror = () => {
       /* onclose follows */

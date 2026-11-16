@@ -1,9 +1,11 @@
 // In-browser fake backend for ?mock=1: ~30 panes of mixed kinds/statuses with
 // streaming ANSI output and status changes, REST actions, /ws/events and /ws/term.
 // Dev/screenshots/perf only; loaded through a dynamic import.
+// Several tmux servers: "default" holds the demo; "lab" and "scratch" are small and
+// both have a pane %0; "legacy" runs tmux 3.2a and is listed greyed, never watched.
 import type { Transport } from "../api/transport";
 import type { Instance } from "../api/instance";
-import { NAME_RE, type Control, type Pane, type PaneKind, type PaneStatus, type Session, type Snapshot } from "../api/types";
+import { NAME_RE, type Control, type Pane, type PaneKind, type PaneStatus, type ServerInfo, type Session, type Snapshot } from "../api/types";
 import { bytesToB64 } from "../lib/base64";
 import { FakeSocket } from "./fakeSocket";
 import { createDecisionsMock } from "./decisions";
@@ -33,6 +35,7 @@ const C = {
 type Gen = "shell" | "train" | "server" | "agent" | "watch" | "vim";
 
 type MockPane = Pane & {
+  srv: string;
   gen: Gen;
   script: Script;
   history: string;
@@ -44,6 +47,17 @@ type MockPane = Pane & {
 
 type Win = { id: string; index: number; name: string; panes: MockPane[] };
 type Sess = { id: string; name: string; created: number; attached: number; windows: Win[] };
+
+const DEFAULT = "default";
+const SERVERS: Omit<ServerInfo, "control">[] = [
+  { name: DEFAULT, default: true, running: true, version: "3.8", watchable: true, reason: null },
+  { name: "lab", default: false, running: true, version: "3.8", watchable: true, reason: null },
+  { name: "legacy", default: false, running: true, version: "3.2a", watchable: false, reason: "tmux 3.2a — not watched, it could crash" },
+  { name: "scratch", default: false, running: true, version: "3.8", watchable: true, reason: null },
+];
+const watchable = (name: string) => SERVERS.some((x) => x.name === name && x.watchable);
+/** The key /ws/events uses for a pane: "%N" on the default server, "<server>/%N" elsewhere. */
+const keyOf = (srv: string, id: string) => (srv === DEFAULT ? id : `${srv}/${id}`);
 
 let nextPane = 1;
 let nextWin = 1;
@@ -202,6 +216,7 @@ function makePane(sess: Sess, win: Win, gen: Gen, kind: PaneKind, cwd: string): 
   const procName: Record<Gen, string> = { shell: "bash", train: "python", server: "uvicorn", agent: kind, watch: "nvtop", vim: "nvim" };
   const p: MockPane = {
     id: `%${nextPane++}`,
+    srv: DEFAULT,
     target: "",
     session: sess.name,
     window_index: win.index,
@@ -383,20 +398,32 @@ export function mockInstance(degraded: boolean): Instance {
 }
 
 export function createMockTransport({ panes: target = 30, degraded = false }: { panes?: number; degraded?: boolean } = {}): Transport {
-  const sessions: Sess[] = [];
+  const sessions: Sess[] = []; // the default server's
+  const others: Record<string, Sess[]> = { lab: [], scratch: [] }; // the other watchable servers'
+  const counters: Record<string, { pane: number; win: number; sess: number }> = { lab: { pane: 0, win: 0, sess: 0 }, scratch: { pane: 0, win: 0, sess: 0 } };
+  const sessionsOf = (srv: string): Sess[] | undefined => (srv === DEFAULT ? sessions : others[srv]);
   let control: Control = "ok";
   let down = false;
-  const eventSockets = new Set<{ ws: FakeSocket; subs: Set<string>; pendingOut: Map<string, string> }>();
+  type EvConn = { ws: FakeSocket; subs: Set<string>; pendingOut: Map<string, string>; servers: string[] };
+  const eventSockets = new Set<EvConn>();
   const termSockets = new Set<{ ws: FakeSocket; pane: MockPane }>();
 
   // Each pane: generator, kind, cwd. The named sessions sit where projects.ts links them.
-  function addSession(name: string, wins: [string, [Gen, PaneKind, string][]][], attached = 0): Sess {
-    const s: Sess = { id: `$${nextSess++}`, name, created: Date.now() / 1000 - rnd() * 86400 * 3, attached, windows: [] };
-    sessions.push(s);
+  function addSession(name: string, wins: [string, [Gen, PaneKind, string][]][], attached = 0, srv = DEFAULT): Sess {
+    const c = counters[srv];
+    const s: Sess = { id: `$${c ? c.sess++ : nextSess++}`, name, created: Date.now() / 1000 - rnd() * 86400 * 3, attached, windows: [] };
+    sessionsOf(srv)!.push(s);
     wins.forEach(([wname, panes], i) => {
-      const w: Win = { id: `@${nextWin++}`, index: i + 1, name: wname, panes: [] };
+      const w: Win = { id: `@${c ? c.win++ : nextWin++}`, index: i + 1, name: wname, panes: [] };
       s.windows.push(w);
-      for (const [g, k, cwd] of panes) w.panes.push(makePane(s, w, g, k, cwd));
+      for (const [g, k, cwd] of panes) {
+        const p = makePane(s, w, g, k, cwd);
+        if (c) {
+          p.id = `%${c.pane++}`;
+          p.srv = srv;
+        }
+        w.panes.push(p);
+      }
     });
     return s;
   }
@@ -427,8 +454,13 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     };
     addSession(`job-${extra}`, [[`w${extra}`, [placed(), placed()]], ["shell", [["shell", "shell", fillerCwd("shell")]]]]);
   }
+  // The other servers: small, and both start at %0 (ids repeat across tmux servers).
+  addSession("notebook", [["explore", [["shell", "shell", at("ml-train")], ["shell", "shell", at("model-zoo")]]], ["sync", [["shell", "shell", at("notes")]]]], 0, "lab");
+  addSession("tmp", [["build", [["shell", "shell", at("infra")]]]], 0, "scratch");
   // Seed some states.
-  const all = () => sessions.flatMap((s) => s.windows.flatMap((w) => w.panes));
+  const panesOf = (ss: Sess[]) => ss.flatMap((s) => s.windows.flatMap((w) => w.panes));
+  const all = () => panesOf(sessions); // the default server's
+  const everywhere = () => [...all(), ...Object.values(others).flatMap(panesOf)];
   {
     const ps = all();
     // The states projects.ts shows for the linked panes.
@@ -456,16 +488,19 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     if (p.gen === "agent") emit(p, agentFrame(p));
   }
 
-  function findPane(num: string): MockPane | undefined {
-    return all().find((p) => p.id === `%${num}`);
+  function findPane(num: string, srv = DEFAULT): MockPane | undefined {
+    return panesOf(sessionsOf(srv) ?? []).find((p) => p.id === `%${num}`);
   }
 
-  function snapshot(): Snapshot {
+  const serverList = (): ServerInfo[] => SERVERS.map((x) => ({ ...x, control: x.watchable ? control : null }));
+
+  /** The default server's snapshot (as before: no list of servers; panescopeMock.snapshot). */
+  function snapshot(srv = DEFAULT): Snapshot {
     const strip = (p: MockPane): Pane => {
-      const { gen: _g, history: _h, tick: _t, step: _s, statusSince: _ss, dirty: _d, ...rest } = p;
-      return { ...rest };
+      const { gen: _g, history: _h, tick: _t, step: _s, statusSince: _ss, dirty: _d, srv: _v, script: _sc, ...rest } = p;
+      return { ...rest } as Pane;
     };
-    const ss: Session[] = sessions.map((s) => ({
+    const ss: Session[] = (sessionsOf(srv) ?? []).map((s) => ({
       id: s.id,
       name: s.name,
       attached: s.attached,
@@ -482,11 +517,17 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     return { ts: Date.now() / 1000, control, sessions: ss };
   }
 
-  function broadcast(obj: unknown) {
-    const s = JSON.stringify(obj);
-    for (const c of eventSockets) c.ws.push(s);
+  /** What the backend sends: the sessions of ``names``, each with its server, and every server found. */
+  function snapshotOf(names: string[]): Snapshot {
+    return {
+      ts: Date.now() / 1000, control, servers: serverList(),
+      sessions: names.flatMap((n) => snapshot(n).sessions.map((x) => ({ ...x, server: n }))),
+    };
   }
-  const pushSnapshot = () => broadcast({ t: "snapshot", ...snapshot() });
+
+  const pushSnapshot = () => {
+    for (const c of eventSockets) c.ws.push(JSON.stringify({ t: "snapshot", ...snapshotOf(c.servers) }));
+  };
 
   function emit(p: MockPane, data: string) {
     if (!data) return;
@@ -497,7 +538,8 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     }
     p.last_output = Date.now() / 1000;
     p.dirty.add("last_output");
-    for (const c of eventSockets) if (c.subs.has(p.id)) c.pendingOut.set(p.id, (c.pendingOut.get(p.id) ?? "") + data);
+    const key = keyOf(p.srv, p.id);
+    for (const c of eventSockets) if (c.subs.has(key)) c.pendingOut.set(key, (c.pendingOut.get(key) ?? "") + data);
     const bytes = enc.encode(data);
     for (const t of termSockets) if (t.pane === p) t.ws.push(bytes);
   }
@@ -506,15 +548,19 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     // Agent/watch/vim panes redraw from scratch; history from the last clear is enough.
     const i = p.history.lastIndexOf("\x1b[2J");
     const data = i >= 0 ? p.history.slice(i) : p.history;
-    return { t: "reset", pane: p.id, data: bytesToB64(enc.encode(data)), width: p.width, height: p.height };
+    return { t: "reset", pane: p.id, server: p.srv, data: bytesToB64(enc.encode(data)), width: p.width, height: p.height };
   }
 
   // Output producers + coalesced delivery every 100 ms.
   setInterval(() => {
     if (down) return;
-    for (const p of all()) if (!p.dead) emit(p, produce(p));
+    for (const p of everywhere()) if (!p.dead) emit(p, produce(p));
     for (const c of eventSockets) {
-      for (const [pane, data] of c.pendingOut) c.ws.push(JSON.stringify({ t: "output", pane, data: bytesToB64(enc.encode(data)) }));
+      for (const [key, data] of c.pendingOut) {
+        const i = key.lastIndexOf("/");
+        const [server, pane] = i < 0 ? [DEFAULT, key] : [key.slice(0, i), key.slice(i + 1)];
+        c.ws.push(JSON.stringify({ t: "output", pane, server, data: bytesToB64(enc.encode(data)) }));
+      }
       c.pendingOut.clear();
     }
   }, 100);
@@ -523,7 +569,7 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
   setInterval(() => {
     if (down) return;
     const now = Date.now() / 1000;
-    for (const p of all()) {
+    for (const p of everywhere()) {
       if (p.dead) continue;
       if (p.proc) {
         p.proc = { ...p.proc, cpu: Math.max(0, p.proc.cpu + (rnd() - 0.5) * (p.gen === "train" ? 40 : 3)), rss: Math.max(1e6, p.proc.rss * (0.98 + rnd() * 0.04)) };
@@ -543,15 +589,18 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
         if (p.proc) p.proc = { ...p.proc, name: p.status === "running" ? pick(["make", "rsync", "pytest"]) : "bash" };
       }
     }
-    const upd = all()
+    const upd = everywhere()
       .filter((p) => p.dirty.size)
       .map((p) => {
-        const o: Record<string, unknown> = { id: p.id };
+        const o: Record<string, unknown> = { id: p.id, server: p.srv };
         for (const k of p.dirty) o[k] = p[k];
         p.dirty.clear();
         return o;
       });
-    if (upd.length) broadcast({ t: "panes", panes: upd });
+    for (const c of eventSockets) {
+      const mine = upd.filter((o) => c.servers.includes(o.server as string));
+      if (mine.length) c.ws.push(JSON.stringify({ t: "panes", panes: mine }));
+    }
   }, 1000);
 
   function json(status: number, body: unknown): Response {
@@ -570,6 +619,11 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     const p = url.pathname;
     let m: RegExpExecArray | null;
     const b = (body ?? {}) as Record<string, unknown>;
+    // ?server= on the sessions routes: a listed, watchable server, else 404 without repeating it.
+    const srv = url.searchParams.get("server") ?? DEFAULT;
+    const tmuxRoute = p === "/api/sessions" || p.startsWith("/api/sessions/") || p.startsWith("/api/panes/") || p.startsWith("/api/windows/");
+    if (tmuxRoute && !degraded && (!watchable(srv) || !sessionsOf(srv))) return json(404, { detail: "unknown tmux server" });
+    const sessions = sessionsOf(srv) ?? [];
     const nameErr = (n: unknown) =>
       typeof n !== "string" || !NAME_RE.test(n) ? json(422, { detail: "invalid name" }) : n.startsWith("panescope-") ? json(403, { detail: "names starting with panescope- are reserved" }) : sessions.some((s) => s.name === n) ? json(409, { detail: `session ${n} exists` }) : null;
 
@@ -601,14 +655,14 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     if (method === "POST" && p === "/api/code/stop") return json(200, { stopped: true });
     if (method === "GET" && p === "/api/health") return json(200, { ok: true, host: "demo", uptime_s: 1234.5, version: "mock" });
     if (method === "GET" && p === "/api/whoami") return json(200, { email: "mock@example.com", via: "google", mode: "proxy" });
-    if (method === "GET" && p === "/api/sessions") return json(200, snapshot());
+    if (method === "GET" && p === "/api/sessions") return json(200, snapshotOf([srv]));
     if (method === "GET" && (m = /^\/api\/panes\/(\d+)\/capture$/.exec(p))) {
-      const pane = findPane(m[1]!);
+      const pane = findPane(m[1]!, srv);
       if (!pane) return json(404, { detail: "unknown pane" });
       return json(200, { pane: pane.id, data: pane.history, width: pane.width, height: pane.height, cursor: { x: 0, y: 0 } });
     }
     if (method === "POST" && (m = /^\/api\/panes\/(\d+)\/keys$/.exec(p))) {
-      const pane = findPane(m[1]!);
+      const pane = findPane(m[1]!, srv);
       if (!pane) return json(404, { detail: "unknown pane" });
       if (typeof b.text === "string") {
         emit(pane, b.text + (b.enter ? `\r\n${C.gry}(mock) received ${b.text.length} chars${C.r}\r\n` : ""));
@@ -625,10 +679,10 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
       if (typeof b.cwd !== "string" || !(b.cwd === HOME || b.cwd.startsWith(HOME + "/"))) return json(422, { detail: [{ loc: ["body", "cwd"], msg: "must be under /home/alice" }] });
       const preset = String(b.preset ?? "shell");
       const kind = (preset === "shell" ? "shell" : preset) as PaneKind;
-      const s = addSession(String(b.name), [[preset, [[preset === "shell" ? "shell" : "agent", kind, b.cwd]]]]);
+      const s = addSession(String(b.name), [[preset, [[preset === "shell" ? "shell" : "agent", kind, b.cwd]]]], 0, srv);
       for (const pane of s.windows[0]!.panes) if (preset !== "shell") setStatus(pane, "idle", null);
       pushSnapshot();
-      return json(201, { session: snapshot().sessions.find((x) => x.id === s.id) });
+      return json(201, { session: { ...snapshot(srv).sessions.find((x) => x.id === s.id), server: srv } });
     }
     if (method === "PATCH" && (m = /^\/api\/sessions\/(\d+)$/.exec(p))) {
       const s = sessions.find((x) => x.id === `$${m![1]}`);
@@ -679,7 +733,7 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
         for (let i = sessions.length - 1; i >= 0; i--) if (!sessions[i]!.windows.length) sessions.splice(i, 1);
         if (!found) return json(404, { detail: "not found" });
       }
-      for (const t of [...termSockets]) if (!all().includes(t.pane)) {
+      for (const t of [...termSockets]) if (!everywhere().includes(t.pane)) {
         t.ws.push(JSON.stringify({ t: "exit", reason: "pane gone" }));
         t.ws.serverClose(1000);
       }
@@ -691,22 +745,35 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
 
   function eventsSocket(): FakeSocket {
     const ws = new FakeSocket();
-    const conn = { ws, subs: new Set<string>(), pendingOut: new Map<string, string>() };
+    const conn: EvConn = { ws, subs: new Set<string>(), pendingOut: new Map<string, string>(), servers: [DEFAULT] };
     setTimeout(() => {
       if (down) return ws.serverClose(1006);
       eventSockets.add(conn);
       ws.open();
-      ws.push(JSON.stringify({ t: "snapshot", ...snapshot() }));
+      ws.push(JSON.stringify({ t: "snapshot", ...snapshotOf(conn.servers) }));
     }, 120);
     ws.onServerClose = () => eventSockets.delete(conn);
+    const paneOf = (key: string): MockPane | undefined => {
+      const i = key.indexOf("/");
+      const [srv, id] = i < 0 ? [DEFAULT, key] : [key.slice(0, i), key.slice(i + 1)];
+      if (srv !== DEFAULT && !conn.servers.includes(srv)) return undefined; // as the backend: only servers it looks at
+      return panesOf(sessionsOf(srv) ?? []).find((p) => p.id === id);
+    };
     ws.onClientSend = (d) => {
       if (typeof d !== "string") return;
-      const msg = JSON.parse(d) as { t: string; panes?: string[] };
+      const msg = JSON.parse(d) as { t: string; panes?: string[]; names?: string[] | "all" };
+      if (msg.t === "servers") {
+        const want = msg.names === "all" ? SERVERS.map((x) => x.name) : Array.isArray(msg.names) ? msg.names : [];
+        conn.servers = SERVERS.map((x) => x.name).filter((n) => want.includes(n) && watchable(n));
+        for (const k of [...conn.subs]) if (!paneOf(k)) conn.subs.delete(k);
+        setTimeout(() => ws.push(JSON.stringify({ t: "snapshot", ...snapshotOf(conn.servers) })), 40);
+        return;
+      }
       if (msg.t !== "subscribe" || !Array.isArray(msg.panes)) return;
-      const next = new Set(msg.panes);
+      const next = new Set(msg.panes.filter((k) => paneOf(k)));
       for (const id of next)
         if (!conn.subs.has(id)) {
-          const pane = all().find((p) => p.id === id);
+          const pane = paneOf(id);
           if (pane) setTimeout(() => ws.push(JSON.stringify(resetMsg(pane))), 30);
         }
       for (const id of conn.subs) if (!next.has(id)) conn.pendingOut.delete(id);
@@ -718,7 +785,8 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
   function termSocket(path: string): FakeSocket {
     const ws = new FakeSocket();
     const m = /^\/ws\/term\/(\d+)/.exec(path);
-    const pane = m ? findPane(m[1]!) : undefined;
+    const srv = new URL(path, "http://mock").searchParams.get("server") ?? DEFAULT;
+    const pane = m && watchable(srv) ? findPane(m[1]!, srv) : undefined;
     setTimeout(() => {
       if (down) return ws.serverClose(1006);
       if (!pane) {
@@ -762,7 +830,7 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     },
     setControl(c: Control) {
       control = c;
-      broadcast({ t: "control", state: c });
+      for (const conn of eventSockets) for (const server of conn.servers) conn.ws.push(JSON.stringify({ t: "control", state: c, server }));
     },
     snapshot,
   };

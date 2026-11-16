@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { api, errorText } from "../api/client";
-import { NAME_RE, PRESETS, type Preset } from "../api/types";
+import { NAME_RE, PRESETS, type Preset, type ServerInfo } from "../api/types";
 import { useInstance } from "../state/instance";
 import { tildify } from "../lib/format";
 import { Modal } from "./Modal";
@@ -61,6 +61,9 @@ export function NewSessionDialog({
   cwdHint,
   projectPaths,
   existingNames,
+  namesByServer,
+  server = null,
+  servers,
   onClose,
   onCreated,
 }: {
@@ -71,6 +74,12 @@ export function NewSessionDialog({
   cwdHint?: string;
   projectPaths: string[];
   existingNames: string[];
+  /** Session names per tmux server, for the name check when the server field changes it. */
+  namesByServer?: Record<string, string[]>;
+  /** The tmux server the session goes to (null: the default one, no parameter). */
+  server?: string | null;
+  /** Under All: the servers to choose from, the default first; shows the server field. */
+  servers?: ServerInfo[];
   onClose: () => void;
   onCreated?: (name: string) => void;
 }) {
@@ -80,8 +89,12 @@ export function NewSessionDialog({
   const [name, setName] = useState(initialName ?? "");
   const [cwd, setCwd] = useState(initialCwd ?? (root ? tildify(root, home) + "/" : "~/"));
   const [preset, setPreset] = useState<Preset>("shell");
+  const [onServer, setOnServer] = useState<string>(() => server ?? servers?.[0]?.name ?? "");
   const { busy, err, run } = useAction();
-  const nErr = name ? nameError(name) ?? (existingNames.includes(name) ? "A session with this name exists" : null) : null;
+  const chosen = servers ? servers.find((s) => s.name === onServer) ?? null : null;
+  const target = servers ? (chosen && !chosen.default ? chosen.name : null) : server;
+  const taken = servers && namesByServer ? namesByServer[onServer] ?? [] : existingNames;
+  const nErr = name ? nameError(name) ?? (taken.includes(name) ? "A session with this name exists" : null) : null;
   const suggestions = useMemo(
     () => [...new Set(projectPaths)].sort().map((p) => tildify(p, home)),
     [projectPaths, home],
@@ -90,15 +103,27 @@ export function NewSessionDialog({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (nameError(name)) return;
-    if (await run(() => api.newSession(name, expandHome(cwd, home), preset))) {
+    if (await run(() => api.newSession(name, expandHome(cwd, home), preset, target))) {
       onCreated?.(name);
       onClose();
     }
   }
 
   return (
-    <Modal title="New tmux session" onClose={onClose}>
+    <Modal title={server && !servers ? `New tmux session on ${server}` : "New tmux session"} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
+        {servers && (
+          <label className="block">
+            <span className="label">tmux server</span>
+            <select className="input w-full font-mono" value={onServer} onChange={(e) => setOnServer(e.target.value)}>
+              {servers.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.default ? `${s.name} (default)` : s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="block">
           <span className="label">Name</span>
           <input className="input w-full font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. exp-42" autoCapitalize="off" autoCorrect="off" spellCheck={false} />

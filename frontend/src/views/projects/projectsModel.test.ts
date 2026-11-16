@@ -82,6 +82,7 @@ describe("projectsModel", () => {
   it("builds links", () => {
     expect(paneHref("?mock=1&p=x", "%12")).toBe("/sessions?mock=1#term-12");
     expect(paneHref("", "%3")).toBe("/sessions#term-3");
+    expect(paneHref("?mock=1", "%0", "lab")).toBe("/sessions?mock=1#term-lab/0"); // a pane on another tmux server
     expect(projectHref("?mock=1", "Teaching/ml101")).toBe("/projects?mock=1&p=Teaching%2Fml101");
     expect(projectHref("", null, true)).toBe("/projects?hidden=1");
   });

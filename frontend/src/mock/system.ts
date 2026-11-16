@@ -339,6 +339,8 @@ function makeProcs(): ProcSeed[] {
   add("root", "dockerd", "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", { cpu: 3, rss: 210 * MiB, gpu: 0 });
   add("netdata", "netdata", "/usr/sbin/netdata -P /run/netdata/netdata.pid -D", { cpu: 7, rss: 380 * MiB, gpu: 0 });
   add("alice", "claude", "claude", { cpu: 6, rss: 520 * MiB, gpu: 0 }, { pane: { id: "%2", target: "ai:2.1" }, project: { name: "webapp", guessed: false }, cwd: "/home/alice/Projects/webapp" });
+  // in a pane of the tmux server "lab": its chip names the server
+  add("alice", "python", "python -m model_zoo.verify --all", { cpu: 40, rss: 900 * MiB, gpu: 0 }, { pane: { id: "%1", target: "notebook:1.2", server: "lab" }, project: { name: "model-zoo", guessed: false }, cwd: "/home/alice/Projects/model-zoo" });
   add("alice", "uvicorn", "/home/alice/Projects/webapp/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8080", { cpu: 1.5, rss: 140 * MiB, gpu: 0 }, {
     project: { name: "webapp", guessed: false },
     cwd: "/home/alice/Projects/webapp/backend",

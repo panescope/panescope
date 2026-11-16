@@ -18,7 +18,8 @@ export type GitOk = {
   last_commit: LastCommit | null;
 };
 export type GitSummary = GitOk | { error: string };
-export type PaneLink = { id: string; target: string; kind: string; status: string; cwd: string };
+/** ``server``: set only for a pane on a tmux server other than the default. */
+export type PaneLink = { id: string; target: string; kind: string; status: string; cwd: string; server?: string };
 export type ContainerLink = { name: string; state: string; status: string; image: string; service: string | null };
 export type ProcSummary = { count: number; cpu: number; rss: number; gpu_mem: number | null };
 export type OverrideKind = "project" | "collection" | "hidden";

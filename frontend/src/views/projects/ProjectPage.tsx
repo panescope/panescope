@@ -117,7 +117,7 @@ export default function ProjectPage({ rel, rootName }: { rel: string; rootName: 
                 ) : (
                   <div className="flex flex-wrap gap-1.5 px-3 py-2.5">
                     {p.panes.map((x) => (
-                      <PaneChip key={x.id} p={x} />
+                      <PaneChip key={`${x.server ?? ""}/${x.id}`} p={x} />
                     ))}
                   </div>
                 )}

@@ -5,6 +5,8 @@ import { Box, Folder, TerminalSquare } from "lucide-react";
 import { errorText } from "../../api/client";
 import { systemApi, type LiveProc, type LiveProcs, type ProcSort } from "../../api/system";
 import { formatBytes, formatCpu, tildify } from "../../lib/format";
+import { navigate } from "../../router";
+import { paneHref } from "../projects/projectsModel";
 import { useTabVisible } from "./data";
 
 const POLL_MS = 3000;
@@ -29,7 +31,18 @@ export function Chip({ icon, children, title, subtle }: { icon?: React.ReactNode
   );
 }
 
-export function ProcChips({ container, pane, project, guessed, gpus }: { container: string | null; pane: string | null; project: string | null; guessed: boolean; gpus: number[] }) {
+/** "lab · ai:1.1" for a pane on a tmux server other than the default. */
+export function paneLabel(target: string, server?: string | null): string {
+  return server ? `${server} · ${target}` : target;
+}
+
+export function ProcChips({ container, pane, project, guessed, gpus, paneServer, paneId }: {
+  container: string | null; pane: string | null; project: string | null; guessed: boolean; gpus: number[];
+  /** The pane's tmux server when not the default one. */
+  paneServer?: string | null;
+  /** A live pane's id: the chip opens its terminal (on its own server). */
+  paneId?: string | null;
+}) {
   if (!container && !pane && !project && !gpus.length) return null;
   return (
     <span className="flex min-w-0 flex-wrap gap-1">
@@ -49,10 +62,26 @@ export function ProcChips({ container, pane, project, guessed, gpus }: { contain
           {container}
         </Chip>
       )}
-      {pane && (
-        <Chip icon={<TerminalSquare size={11} />} title={`tmux pane ${pane}`}>
-          {pane}
+      {pane && !paneId && (
+        <Chip icon={<TerminalSquare size={11} />} title={`tmux pane ${paneLabel(pane, paneServer)}`}>
+          {paneLabel(pane, paneServer)}
         </Chip>
+      )}
+      {pane && paneId && (
+        // a span, not a link: the row around it is a button
+        <span
+          className="cursor-pointer hover:opacity-80"
+          data-pane-link={paneHref("", paneId, paneServer)}
+          onClick={(e) => {
+            e.stopPropagation();
+            navigate(paneHref(window.location.search, paneId, paneServer));
+            window.scrollTo(0, 0);
+          }}
+        >
+          <Chip icon={<TerminalSquare size={11} />} title={`tmux pane ${paneLabel(pane, paneServer)} — open the terminal`}>
+            {paneLabel(pane, paneServer)}
+          </Chip>
+        </span>
       )}
     </span>
   );
@@ -75,7 +104,7 @@ function ProcRow({ p }: { p: LiveProc }) {
           </div>
           {open && p.cwd && <div className="truncate font-mono text-[11px] text-slate-500">cwd {tildify(p.cwd)}</div>}
           <div className="mt-0.5">
-            <ProcChips container={p.container} pane={p.pane?.target ?? null} project={p.project?.name ?? null} guessed={!!p.project?.guessed} gpus={p.gpus} />
+            <ProcChips container={p.container} pane={p.pane?.target ?? null} paneId={p.pane?.id ?? null} paneServer={p.pane?.server ?? null} project={p.project?.name ?? null} guessed={!!p.project?.guessed} gpus={p.gpus} />
           </div>
         </div>
         <span className="w-12 shrink-0 text-right text-xs tabular-nums sm:w-14">{formatCpu(p.cpu)}</span>

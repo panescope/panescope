@@ -6,11 +6,14 @@ export function Menu({
   label,
   children,
   align = "right",
+  buttonClass,
 }: {
   button: React.ReactNode;
   label: string;
   children: (close: () => void) => React.ReactNode;
   align?: "left" | "right";
+  /** Replaces the square icon button's classes (a button with text). */
+  buttonClass?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
@@ -43,7 +46,7 @@ export function Menu({
           setUp(window.innerHeight - r.bottom < 320 && r.top > 320);
           setOpen((o) => !o);
         }}
-        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+        className={buttonClass ?? "inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"}
       >
         {button}
       </button>

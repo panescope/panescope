@@ -201,7 +201,7 @@ function Row({ e, child, now, expanded, onToggle, onOverride, onNewSession }: Ro
         {extras && (
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             {e.panes.map((p) => (
-              <PaneChip key={p.id} p={p} />
+              <PaneChip key={`${p.server ?? ""}/${p.id}`} p={p} />
             ))}
             <ProcText procs={e.procs} />
             {e.containers.map((c) => (

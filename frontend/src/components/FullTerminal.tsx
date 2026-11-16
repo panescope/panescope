@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { ClipboardCopy, ClipboardPaste, Keyboard, Maximize, Maximize2, Minimize2, Minus, MoveHorizontal, Plus, RotateCw, Ruler, ScanLine, X } from "lucide-react";
 import { transport, WS_OPEN, type SocketLike } from "../api/transport";
 import { lastWhoAmI, type WhoAmI } from "../api/whoami";
-import { idNum, type Pane, type Session, type TermMsg } from "../api/types";
+import { idNum, serverQuery, splitKey, type Pane, type Session, type TermMsg } from "../api/types";
 import { clampGrid, followX, PAN_FONT, PIN_LIMITS, resolveMode, SIZE_PRESETS, type TermMode } from "../lib/termGeometry";
 import { cellSize, gridAt, largestFittingFont } from "../lib/cellMeasure";
 import { attachSwipeScroll } from "../lib/touchScroll";
@@ -378,7 +378,7 @@ export function FullTerminal({ pane, paneGeo, mode, panFont, onMode, onPanFont, 
         follow();
       }, 250);
     };
-    const ws = transport().socket(`/ws/term/${idNum(pane.id)}?cols=${term.cols}&rows=${term.rows}`);
+    const ws = transport().socket(`/ws/term/${idNum(pane.id)}?cols=${term.cols}&rows=${term.rows}${serverQuery(pane.id, "&")}`);
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
     let closedByUs = false;
@@ -494,7 +494,10 @@ export function FullTerminal({ pane, paneGeo, mode, panFont, onMode, onPanFont, 
         <div className="flex items-center gap-2 border-b border-slate-200 px-2 py-1.5 dark:border-slate-800">
           <StatusChip pane={pane} compact />
           <div className="min-w-0 flex-1">
-            <div className="truncate font-mono text-sm font-semibold">{pane.target}</div>
+            <div className="truncate font-mono text-sm font-semibold">
+              {splitKey(pane.id).server && <span className="font-normal opacity-70">{splitKey(pane.id).server} · </span>}
+              {pane.target}
+            </div>
             <div className="hidden truncate text-[11px] text-slate-500 sm:block">
               {pinned
                 ? `This pane only — window size set to ${pinned.cols}×${pinned.rows} from here (other tmux clients see it too) until you close this terminal.`

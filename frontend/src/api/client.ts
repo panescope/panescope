@@ -1,6 +1,6 @@
 import { transport } from "./transport";
 import type { Health, NamedKey, Preset, Session, Snapshot } from "./types";
-import { idNum } from "./types";
+import { idNum, serverQuery } from "./types";
 
 export const SIGN_IN_URL = "/oauth2/start?rd=/";
 
@@ -118,27 +118,33 @@ export function putJson<T>(path: string, body: unknown): Promise<T> {
   return call<T>("PUT", path, body);
 }
 
+// Every id below is the SPA's key (api/types.ts keyOf): "%7" acts on the default server as
+// before, "lab/%7" adds ?server=lab.
+const srv = (server: string | null | undefined) => (server ? `?server=${encodeURIComponent(server)}` : "");
+
 export const api = {
   health: () => call<Health>("GET", "/api/health"),
-  sessions: () => call<Snapshot>("GET", "/api/sessions"),
+  /** One server's sessions (null: the default one). */
+  sessions: (server: string | null = null) => call<Snapshot>("GET", `/api/sessions${srv(server)}`),
   capture: (paneId: string, lines = 200) =>
     call<{ pane: string; data: string; width: number; height: number; cursor: { x: number; y: number } }>(
       "GET",
-      `/api/panes/${idNum(paneId)}/capture?lines=${lines}`,
+      `/api/panes/${idNum(paneId)}/capture?lines=${lines}${serverQuery(paneId, "&")}`,
     ),
   sendText: (paneId: string, text: string, enter: boolean) =>
-    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys`, { text, enter }),
+    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`, { text, enter }),
   sendKeys: (paneId: string, keys: NamedKey[]) =>
-    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys`, { keys }),
-  newSession: (name: string, cwd: string, preset: Preset) =>
-    call<{ session: Session }>("POST", "/api/sessions", { name, cwd, preset }),
+    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`, { keys }),
+  /** ``server`` null: the default server (no parameter, as before). */
+  newSession: (name: string, cwd: string, preset: Preset, server: string | null = null) =>
+    call<{ session: Session }>("POST", `/api/sessions${srv(server)}`, { name, cwd, preset }),
   renameSession: (sessionId: string, name: string) =>
-    call<{ ok: true }>("PATCH", `/api/sessions/${idNum(sessionId)}`, { name }),
+    call<{ ok: true }>("PATCH", `/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`, { name }),
   renameWindow: (windowId: string, name: string) =>
-    call<{ ok: true }>("PATCH", `/api/windows/${idNum(windowId)}`, { name }),
-  killSession: (sessionId: string) => call<{ ok: true }>("DELETE", `/api/sessions/${idNum(sessionId)}`),
-  killWindow: (windowId: string) => call<{ ok: true }>("DELETE", `/api/windows/${idNum(windowId)}`),
-  killPane: (paneId: string) => call<{ ok: true }>("DELETE", `/api/panes/${idNum(paneId)}`),
+    call<{ ok: true }>("PATCH", `/api/windows/${idNum(windowId)}${serverQuery(windowId)}`, { name }),
+  killSession: (sessionId: string) => call<{ ok: true }>("DELETE", `/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`),
+  killWindow: (windowId: string) => call<{ ok: true }>("DELETE", `/api/windows/${idNum(windowId)}${serverQuery(windowId)}`),
+  killPane: (paneId: string) => call<{ ok: true }>("DELETE", `/api/panes/${idNum(paneId)}${serverQuery(paneId)}`),
 };
 
 export function errorText(e: unknown): string {

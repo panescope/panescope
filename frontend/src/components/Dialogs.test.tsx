@@ -75,8 +75,50 @@ describe("NewSessionDialog with home /home/alice", () => {
     await act(async () => {
       document.querySelector<HTMLFormElement>("form")!.requestSubmit();
     });
-    expect(post).toHaveBeenCalledWith("exp-42", "/home/alice/Projects/webapp", "shell");
+    expect(post).toHaveBeenCalledWith("exp-42", "/home/alice/Projects/webapp", "shell", null); // the default server: no parameter
     expect(created).toHaveBeenCalledWith("exp-42");
+  });
+
+  it("under All asks for the server, the default first, and checks the name on that server", async () => {
+    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never });
+    const servers = [
+      { name: "work", default: true, version: "3.8", watchable: true, reason: null },
+      { name: "lab", default: false, version: "3.8", watchable: true, reason: null },
+    ];
+    act(() => {
+      root.render(
+        <NewSessionDialog projectPaths={[]} existingNames={["main"]} namesByServer={{ work: ["main"], lab: ["exp"] }} servers={servers} onClose={() => {}} />,
+      );
+    });
+    const select = document.querySelector<HTMLSelectElement>("select")!;
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["work (default)", "lab"]);
+    expect(select.value).toBe("work");
+    const name = document.querySelectorAll<HTMLInputElement>("input")[0]!;
+    act(() => type(name, "exp"));
+    expect(document.body.textContent).not.toContain("A session with this name exists"); // "exp" lives on lab
+    act(() => {
+      select.value = "lab";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain("A session with this name exists");
+    act(() => type(name, "exp-2"));
+    await act(async () => {
+      document.querySelector<HTMLFormElement>("form")!.requestSubmit();
+    });
+    expect(post).toHaveBeenCalledWith("exp-2", "/home/alice/Projects/", "shell", "lab");
+  });
+
+  it("on a picked server other than the default posts to it and says so in the title", async () => {
+    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never });
+    act(() => {
+      root.render(<NewSessionDialog projectPaths={[]} existingNames={[]} server="lab" onClose={() => {}} />);
+    });
+    expect(document.body.textContent).toContain("New tmux session on lab");
+    act(() => type(document.querySelectorAll<HTMLInputElement>("input")[0]!, "x1"));
+    await act(async () => {
+      document.querySelector<HTMLFormElement>("form")!.requestSubmit();
+    });
+    expect(post).toHaveBeenCalledWith("x1", "/home/alice/Projects/", "shell", "lab");
   });
 });
 

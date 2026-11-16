@@ -66,7 +66,7 @@ export function GitLine({ git, now, subject = true }: { git: GitSummary | null; 
 
 export function PaneChip({ p }: { p: PaneLink }) {
   const search = useSearch();
-  const href = paneHref(search, p.id);
+  const href = paneHref(search, p.id, p.server);
   const st = STATUS_STYLE[p.status as PaneStatus] ?? STATUS_STYLE.unknown;
   return (
     <a
@@ -75,11 +75,14 @@ export function PaneChip({ p }: { p: PaneLink }) {
         e.stopPropagation();
         linkClick(e, href);
       }}
-      title={`${p.target} · ${p.kind} · ${p.status} — open the terminal`}
+      title={`${p.server ? `tmux server ${p.server} · ` : ""}${p.target} · ${p.kind} · ${p.status} — open the terminal`}
       className={"inline-flex max-w-full shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] leading-4 hover:opacity-80 " + st.cls.replace(/animate-\S+|ring-\S+/g, "")}
     >
       <TerminalSquare size={11} className="shrink-0" />
-      <span className="truncate">{p.target}</span>
+      <span className="truncate">
+        {p.server && <span className="opacity-70">{p.server} · </span>}
+        {p.target}
+      </span>
       <span className="opacity-70">{p.kind !== "shell" ? p.kind : ""}</span>
     </a>
   );

@@ -53,7 +53,7 @@ export function HistRow({ p, onOpen }: { p: HistProc; onOpen: (id: number) => vo
             {p.cmdline}
           </div>
           <div className="mt-0.5">
-            <ProcChips container={p.container} pane={p.pane_target} project={p.project} guessed={p.project_guessed} gpus={p.gpus} />
+            <ProcChips container={p.container} pane={p.pane_target} paneServer={p.pane_server ?? null} project={p.project} guessed={p.project_guessed} gpus={p.gpus} />
           </div>
         </div>
         <span className="w-14 shrink-0 text-right text-xs tabular-nums" title={`avg ${formatCpu(p.cpu_avg)} · max ${formatCpu(p.cpu_max)}`}>

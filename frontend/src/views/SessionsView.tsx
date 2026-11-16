@@ -5,22 +5,24 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useInstance } from "../state/instance";
 import { createPortal } from "react-dom";
-import { Plus, TerminalSquare } from "lucide-react";
+import { Plus, TerminalSquare, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api/client";
-import { idNum, type Pane } from "../api/types";
+import { splitKey, type Pane, type ServerInfo, type Snapshot } from "../api/types";
 import { useLayout } from "../hooks/useLayout";
 import { prepareCapture } from "../lib/ansi";
 import { useShell } from "../shell";
 import { EventsConnection, type SocketState } from "../state/connection";
 import { previewZoom, visibleOrder } from "../state/layout";
-import { emptyModel, modelReducer, routeEvent, statusCounts } from "../state/model";
+import { emptyModel, modelReducer, routeEvent, statusCounts, type KeyState } from "../state/model";
+import { groupByServer, inPick, loadPick, orderServers, pickNames, resolvePick, savePick, termHash, termKeyFromHash, type Pick } from "../state/servers";
 import { PaneStreams } from "../state/streams";
 import { ViewportWatcher, VisibleSet } from "../state/viewport";
 import { DegradedBar } from "../components/Banners";
 import { Ctx, type AppCtx } from "../components/context";
 import { KillDialog, NewSessionDialog, RenameDialog, type DialogSpec } from "../components/Dialogs";
 import { SessionsActions, SessionsFilters } from "../components/Header";
+import { ServerPicker } from "../components/ServerPicker";
 import { Wall } from "../components/Wall";
 
 // The full terminal (and xterm's fit addon) loads on first open: it is not needed
@@ -45,8 +47,40 @@ export function faviconSvg(waiting: number): string {
 }
 
 function termFromHash(): string | null {
-  const m = /^#term-(\d+)$/.exec(window.location.hash);
-  return m ? `%${m[1]}` : null;
+  return termKeyFromHash(window.location.hash);
+}
+
+/** The pick a pane key needs (null: the default server). */
+function pickFor(key: string): Pick | null {
+  const s = splitKey(key).server;
+  return s ? { kind: "one", name: s } : null;
+}
+
+/** The first pick: the stored one, unless the URL opens a terminal on a server outside it. */
+function firstPick(): Pick | null {
+  const stored = loadPick();
+  const term = termFromHash();
+  return term && !inPick(term, stored) && stored?.kind !== "all" ? pickFor(term) : stored;
+}
+
+/**
+ * GET /api/sessions while the events socket is down, for every picked server (All: every
+ * watchable one the last list named). Another server that fails is left out; the default must answer.
+ */
+async function fetchSessions(pick: Pick | null, servers: ServerInfo[]): Promise<Snapshot> {
+  if (!pick) return api.sessions();
+  if (pick.kind === "one") {
+    const name = pick.name;
+    // A server that is gone answers 404: the default's answer brings the list, and the view falls back.
+    return api.sessions(name).catch((e) => {
+      if (e instanceof ApiError && e.status === 404) return api.sessions().then((d) => ({ ...d, sessions: [] }));
+      throw e;
+    });
+  }
+  const others = servers.filter((s) => s.watchable && !s.default).map((s) => s.name);
+  const [first, ...rest] = await Promise.all([api.sessions(), ...others.map((n) => api.sessions(n).catch(() => null))]);
+  const snap = first as Snapshot;
+  return { ...snap, sessions: [...snap.sessions, ...rest.flatMap((r) => r?.sessions ?? [])] };
 }
 
 /** P22: without a usable tmux (missing, < 3.8, or fixed but not restarted) no
@@ -70,12 +104,49 @@ function SessionsWall() {
   const visible = useMemo(() => new VisibleSet(), []);
   const [sock, setSock] = useState<SocketState>("closed");
   const [sessionsApi, setSessionsApi] = useState<"ok" | "missing" | "error">("ok");
-  const conn = useMemo(() => new EventsConnection((m) => routeEvent(m, dispatch, streams), setSock, streams), [streams]);
+  const keys = useMemo<KeyState>(() => ({ defaultName: null }), []);
+  const conn = useMemo(() => new EventsConnection((m) => routeEvent(m, dispatch, streams, keys), setSock, streams), [streams, keys]);
   const { health, slots, narrow } = useShell();
-  const [layout, updateLayout] = useLayout(model.paneIds, model.loaded);
+  // The tmux server pick: kept in this browser; null is the default server.
+  const [pick, setPick] = useState<Pick | null>(firstPick);
+  const [pickNote, setPickNote] = useState<string | null>(null);
+  const inScope = useCallback((id: string) => inPick(id, pick), [pick]);
+  const [layout, updateLayout] = useLayout(model.paneIds, model.loaded, inScope);
   const [termId, setTermId] = useState<string | null>(() => termFromHash());
   const lastTermPane = useRef<Pane | null>(null);
   const [dialog, setDialog] = useState<DialogSpec | null>(null);
+  const defaultName = model.defaultServer;
+
+  const choosePick = useCallback(
+    (p: Pick | null) => {
+      setPick(p);
+      setPickNote(null);
+      if (p) savePick(p);
+      else if (defaultName) savePick({ kind: "one", name: defaultName });
+    },
+    [defaultName],
+  );
+
+  // The socket and the model follow the pick (before the socket starts, so it names them on connect).
+  useEffect(() => {
+    conn.setServers(pickNames(pick), (k) => inPick(k, pick));
+    dispatch({ type: "pick", servers: pick === null ? (defaultName ? [defaultName] : null) : pick.kind === "all" ? null : [pick.name] });
+  }, [conn, pick, defaultName]);
+
+  // A picked server that is gone or cannot be watched: back to the default, with a note.
+  useEffect(() => {
+    const r = resolvePick(pick, model.servers);
+    if (r.note) {
+      choosePick(null);
+      setPickNote(r.note);
+    } else if (r.pick !== pick && r.pick === null) setPick(null);
+  }, [model.servers, pick, choosePick]);
+
+  // A terminal link to a pane of another server (Projects, processes) switches the pick to it.
+  useEffect(() => {
+    if (termId && !inPick(termId, pick) && pick?.kind !== "all") choosePick(pickFor(termId));
+    // only when the terminal changes: picking another server afterwards keeps the pick
+  }, [termId]);
 
   // Events socket lifecycle + subscriptions follow visible cards.
   useEffect(() => {
@@ -102,6 +173,10 @@ function SessionsWall() {
     if (health.state === "ok") conn.reconnectNow();
   }, [health.state, health.checkedAt, conn]);
 
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const serversRef = useRef(model.servers);
+  serversRef.current = model.servers;
   // Fallback: poll GET /api/sessions while the events socket is not open.
   useEffect(() => {
     if (sock === "open" || health.state !== "ok") return;
@@ -109,7 +184,7 @@ function SessionsWall() {
     let t: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const snap = await api.sessions();
+        const snap = await fetchSessions(pickRef.current, serversRef.current);
         if (stop) return;
         dispatch({ type: "snapshot", snap });
         setSessionsApi("ok");
@@ -155,7 +230,7 @@ function SessionsWall() {
   // Terminal open/close with history so the phone's back button closes it.
   const openTerminal = useCallback((paneId: string) => {
     try {
-      window.history.pushState({ panescopeTerm: paneId }, "", `#term-${idNum(paneId)}`);
+      window.history.pushState({ panescopeTerm: paneId }, "", termHash(paneId));
     } catch {
       /* ignore */
     }
@@ -164,7 +239,7 @@ function SessionsWall() {
   // Status-bar window switch: same history entry (back still closes the terminal).
   const switchTerminal = useCallback((paneId: string) => {
     try {
-      window.history.replaceState({ panescopeTerm: paneId }, "", `#term-${idNum(paneId)}`);
+      window.history.replaceState({ panescopeTerm: paneId }, "", termHash(paneId));
     } catch {
       /* ignore */
     }
@@ -219,6 +294,10 @@ function SessionsWall() {
       ),
     [layout, model],
   );
+  const groups = useMemo(
+    () => (pick?.kind === "all" ? groupByServer(ids, (id) => model.panes[id]?.server ?? defaultName ?? "", model.servers) : undefined),
+    [pick, ids, model.panes, model.servers, defaultName],
+  );
   const hidden = useMemo(
     () => layout.hidden.filter((id) => model.panes[id]).map((id) => ({ id, label: model.panes[id]!.target })),
     [layout.hidden, model.panes],
@@ -252,6 +331,16 @@ function SessionsWall() {
           : null
       : null;
 
+  // New session: on the picked server; under All the dialog asks which (the default first).
+  const newServers = useMemo(() => orderServers(model.servers).filter((s) => s.watchable), [model.servers]);
+  const namesByServer = useMemo(() => {
+    const out: Record<string, string[]> = {};
+    for (const s of model.sessions) (out[s.server ?? ""] ??= []).push(s.name);
+    return out;
+  }, [model.sessions]);
+  const onServer = pick?.kind === "one" ? pick.name : null;
+  const sessionNames = useMemo(() => [...new Set(model.sessions.map((s) => s.name))], [model.sessions]);
+
   const actions = (
     <SessionsActions layout={layout} hidden={hidden} updateLayout={updateLayout} onNewSession={() => setDialog({ kind: "new" })} />
   );
@@ -263,11 +352,12 @@ function SessionsWall() {
         {slots.toolbar &&
           createPortal(
             <div className="mx-auto flex max-w-[1920px] items-center gap-1 px-3 pb-1 sm:px-4">
+              {model.servers.length > 1 && <ServerPicker servers={model.servers} pick={pick} onPick={choosePick} />}
               <SessionsFilters
                 counts={counts}
                 total={model.paneIds.length}
                 layout={layout}
-                sessions={model.sessions.map((s) => s.name)}
+                sessions={sessionNames}
                 updateLayout={updateLayout}
               />
               {narrow && actions}
@@ -275,6 +365,14 @@ function SessionsWall() {
             slots.toolbar,
           )}
         {degraded && <DegradedBar text={degraded} />}
+        {pickNote && (
+          <div className="mx-auto flex max-w-[1920px] items-center gap-2 px-3 pt-2 text-sm text-amber-800 dark:text-amber-300 sm:px-4" role="status">
+            <span className="min-w-0 flex-1 break-words">{pickNote}</span>
+            <button className="icon-btn h-7 w-7" onClick={() => setPickNote(null)} aria-label="Dismiss" title="Dismiss">
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <main ref={mainRef} className={"mx-auto max-w-[1920px] px-3 py-3 sm:px-4 " + (unreachable ? "opacity-40 grayscale" : "")}>
           {!model.loaded ? (
             <div className="py-20 text-center text-sm text-slate-500">
@@ -287,7 +385,7 @@ function SessionsWall() {
           ) : model.paneIds.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-20 text-center text-slate-500">
               <TerminalSquare size={40} />
-              <p>No tmux panes.</p>
+              <p>{onServer ? `No tmux panes on ${onServer}.` : "No tmux panes."}</p>
               <button className="btn-primary" onClick={() => setDialog({ kind: "new" })}>
                 <Plus size={16} /> New session
               </button>
@@ -300,7 +398,7 @@ function SessionsWall() {
               </button>
             </div>
           ) : (
-            <Wall ids={ids} model={model} layout={layout} />
+            <Wall ids={ids} model={model} layout={layout} groups={groups} />
           )}
         </main>
       </div>
@@ -315,7 +413,7 @@ function SessionsWall() {
           onMode={(m) => updateLayout((l) => ({ ...l, termMode: m }))}
           onPanFont={(f) => updateLayout((l) => ({ ...l, termFont: f }))}
           onClose={closeTerminal}
-          session={model.sessions.find((s) => s.name === termPane.session) ?? null}
+          session={model.sessions.find((s) => s.id === model.refs[termPane.id]?.sessionId) ?? null}
           host={health.host}
           onOpenPane={switchTerminal}
         />
@@ -325,7 +423,10 @@ function SessionsWall() {
         <NewSessionDialog
           initialCwd={dialog.cwd}
           projectPaths={Object.values(model.panes).flatMap((p) => (p.project ? [p.project.path] : []))}
-          existingNames={model.sessions.map((s) => s.name)}
+          existingNames={namesByServer[onServer ?? defaultName ?? ""] ?? (onServer ? [] : sessionNames)}
+          namesByServer={namesByServer}
+          server={onServer}
+          servers={pick?.kind === "all" && newServers.length > 1 ? newServers : undefined}
           onClose={() => setDialog(null)}
         />
       )}

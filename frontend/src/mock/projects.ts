@@ -395,7 +395,8 @@ const SPECS: Spec[] = [
   { path: "teaching/dl-lab", git: null, markers: ["README.md"] },
   { path: "teaching/tutorial-kit", git: { last_commit: { sha: "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed", ts: T0 - 35 * D, author: "Bob Example", subject: "Pin jupyterlab 4.2" } }, markers: [".git", "README.md"] },
   { path: "teaching/archive-2024", git: null, guess: "folder", markers: [] },
-  { path: "model-zoo", git: { last_commit: { sha: "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c", ts: T0 - 11 * D, author: "Alice Example", subject: "Add ConvNeXt-T weights" } }, markers: [".git", "README.md", "pyproject.toml"] },
+  // a pane on the tmux server "lab": the link names that server
+  { path: "model-zoo", git: { last_commit: { sha: "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c", ts: T0 - 11 * D, author: "Alice Example", subject: "Add ConvNeXt-T weights" } }, panes: [{ ...pane(1, "notebook:1.2", "shell", "idle", "model-zoo"), server: "lab" }], markers: [".git", "README.md", "pyproject.toml"] },
   { path: "notes", git: { ahead: 1, last_commit: { sha: "e1e2e3e4e5e6e7e8e9e0f1f2f3f4f5f6f7f8f9f0", ts: T0 - 5 * H, author: "Alice Example", subject: "Week 46" } }, markers: [".git", "README.md"] },
   { path: "infra", git: { detached: true, branch: null, upstream: null, ahead: null, behind: null, last_commit: { sha: "c0ffee1234567890abcdef", ts: T0 - 21 * D, author: "Bob Example", subject: "Release v2.3.0" } }, markers: [".git", "README.md"] },
   { path: "survey-paper", git: { branch: "draft", upstream: "origin/draft", ahead: 3, last_commit: { sha: "d1a2f3e4d5c6b7a8d9e0f1a2b3c4d5e6f7a8b9c0", ts: T0 - 9 * H, author: "Alice Example", subject: "Section 3: contrastive methods" } }, panes: [pane(5, "ai:4.1", "agy", "idle", "survey-paper"), pane(6, "ai:4.2", "claude", "waiting", "survey-paper")], markers: [".git", "README.md"] },

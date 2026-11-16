@@ -12,7 +12,7 @@ import { seriesPlots } from "./chartModel";
 import { useRange } from "./data";
 import { absWindow } from "./range";
 import { closeProc, HistRow, switchProc } from "./HistorySearch";
-import { ProcChips } from "./TopProcesses";
+import { paneLabel, ProcChips } from "./TopProcesses";
 
 function Info({ k, children }: { k: string; children: React.ReactNode }) {
   return (
@@ -136,11 +136,11 @@ export function ProcDetail({ id }: { id: number }) {
                 <Info k="cwd">{p.cwd ? tildify(p.cwd) : <span className="text-slate-400">not readable</span>}</Info>
                 <Info k="project">{p.project ? `${p.project}${p.project_guessed ? " (guessed from the command line)" : ""}` : "—"}</Info>
                 {p.container && <Info k="container">{p.container}</Info>}
-                {p.pane_target && <Info k="tmux pane">{p.pane_target}</Info>}
+                {p.pane_target && <Info k="tmux pane">{paneLabel(p.pane_target, p.pane_server)}</Info>}
                 {p.gpus.length > 0 && <Info k="GPUs">{p.gpus.join(", ")}</Info>}
                 <Info k="I/O total">{p.io_read == null ? "not readable" : `read ${formatBytes(p.io_read)} · write ${formatBytes(p.io_write)}`}</Info>
                 <div className="mt-1.5">
-                  <ProcChips container={p.container} pane={p.pane_target} project={p.project} guessed={p.project_guessed} gpus={p.gpus} />
+                  <ProcChips container={p.container} pane={p.pane_target} paneServer={p.pane_server ?? null} project={p.project} guessed={p.project_guessed} gpus={p.gpus} />
                 </div>
               </div>
               <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
