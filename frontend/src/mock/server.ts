@@ -639,6 +639,10 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
       const r = system.handle(url);
       if (r) return r;
     }
+    if (method === "POST" && p.startsWith("/api/system/alarms/")) {
+      const r = system.mutes(p, b);
+      if (r) return r;
+    }
     if (p.startsWith("/api/storage/")) {
       const r = storage.handle(method, url, b);
       if (r) return r;

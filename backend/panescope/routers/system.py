@@ -1,18 +1,24 @@
-"""System view REST: catalog, Netdata data, alarms (D32/D33).
+"""System view REST: catalog, Netdata data, alarms (D32/D33), alarm mutes.
 
-All ``GET``, all behind the D8 secret (middleware). Input is validated here
-(422) before anything reaches Netdata; ``panescope/system/netdata.py`` builds the
-upstream requests from the validated values only.
+The reads are ``GET``; the two mute routes are ``POST`` with a JSON body under the same gates
+(Origin + JSON, D24) and audited with the identity. All behind the D8 secret (middleware).
+Input is validated here (422) before anything reaches Netdata; ``panescope/system/netdata.py``
+builds the upstream requests from the validated values only.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+from functools import partial
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
+from ..security import audit
+from ..system import mutes
 from ..system import netdata as nd
 
 log = logging.getLogger("panescope.system")
@@ -68,6 +74,53 @@ async def data(
 @api.get("/alarms")
 async def alarms(request: Request):
     try:
-        return await nd.get_netdata(request.app).alarms()
+        result = await nd.get_netdata(request.app).alarms()
     except nd.NetdataUnreachable:
         raise HTTPException(503, UNREACHABLE)
+    held, warning = await asyncio.to_thread(mutes.load)
+    return mutes.apply(result, held, warning)
+
+
+class MuteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=mutes.MAX_LEN)
+    chart: str = Field(min_length=1, max_length=mutes.MAX_LEN)
+    duration: Literal["1h", "8h", "1d"] | None = None   # None = until unmuted
+
+
+class UnmuteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=mutes.MAX_LEN)
+    chart: str = Field(min_length=1, max_length=mutes.MAX_LEN)
+
+
+def _check_text(*values: str) -> None:
+    if not all(mutes.valid_text(v) for v in values):
+        raise HTTPException(422, "alarm name and chart must be printable text")
+
+
+def _sorted(held: list[dict]) -> list[dict]:
+    return sorted(held, key=lambda m: (m["name"], m["chart"]))
+
+
+@api.post("/alarms/mute")
+async def alarm_mute(request: Request, body: MuteBody) -> dict:
+    """Mute one alarm for the whole instance (by Netdata name and chart); audited."""
+    _check_text(body.name, body.chart)
+    try:
+        held = await asyncio.to_thread(partial(mutes.mute, body.name, body.chart, body.duration))
+    except mutes.TooMany as e:
+        raise HTTPException(409, str(e)) from None
+    until = next(m["until"] for m in held if (m["name"], m["chart"]) == (body.name, body.chart))
+    audit(request, "alarms.mute", name=body.name, chart=body.chart,
+          duration=body.duration or "until_unmuted", until=until)
+    return {"mutes": _sorted(held)}
+
+
+@api.post("/alarms/unmute")
+async def alarm_unmute(request: Request, body: UnmuteBody) -> dict:
+    """Remove one alarm's mute (no error when it had none); audited."""
+    _check_text(body.name, body.chart)
+    held = await asyncio.to_thread(partial(mutes.unmute, body.name, body.chart))
+    audit(request, "alarms.unmute", name=body.name, chart=body.chart)
+    return {"mutes": _sorted(held)}

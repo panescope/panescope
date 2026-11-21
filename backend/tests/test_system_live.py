@@ -103,7 +103,8 @@ def test_live_alarms(live):
     r = live.get("/api/system/alarms", headers=GOOD)
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"ts", "active", "log", "counts"}
-    assert body["counts"]["warning"] + body["counts"]["critical"] == len(body["active"])
+    assert set(body) == {"ts", "active", "log", "counts", "mutes", "mutes_warning"}
+    c = body["counts"]
+    assert c["warning"] + c["critical"] + c["muted"] == len(body["active"])
     assert len(body["log"]) <= 100
     assert all(e["when"] >= body["ts"] - 24 * 3600 for e in body["log"])

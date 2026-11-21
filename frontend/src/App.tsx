@@ -105,7 +105,7 @@ export function App() {
             </nav>
             <div className="ml-auto flex items-center gap-0.5">
               <div ref={setActions} className="flex items-center gap-0.5" />
-              <AlarmBadge alarms={alarms.alarms} error={alarms.error} />
+              <AlarmBadge alarms={alarms.alarms} error={alarms.error} onChanged={alarms.refresh} />
               <IdentityMenu enabled={health.state === "ok"} />
               <button
                 className="icon-btn"

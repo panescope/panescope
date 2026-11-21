@@ -1,17 +1,18 @@
 import { lazy, Suspense, useState } from "react";
-import { Bell, OctagonAlert } from "lucide-react";
+import { Bell, OctagonAlert, X } from "lucide-react";
 import type { Alarms } from "../api/system";
-import { alarmTitle, badgeState } from "../state/alarms";
+import { alarmTitle, badgeState, bannerShown, readClosed, writeClosed } from "../state/alarms";
 
 // The list (and the modal) load on first open; the badge and banner are in the shell.
 const AlarmList = lazy(() => import("./AlarmList"));
 
-/** Header badge (every view): count, amber for WARNING, red for CRITICAL; opens the list. */
-export function AlarmBadge({ alarms, error }: { alarms: Alarms | null; error: string | null }) {
+/** Header badge (every view): count without muted alarms, amber for WARNING, red for CRITICAL; opens the list. */
+export function AlarmBadge({ alarms, error, onChanged }: { alarms: Alarms | null; error: string | null; onChanged?: () => void }) {
   const [open, setOpen] = useState(false);
   const st = badgeState(alarms);
+  const mutedNote = st.muted > 0 ? ` (${st.muted} muted)` : "";
   const label =
-    st.level === "none" ? (error && !alarms ? "Alarms unavailable" : "No active alarms") : `${st.count} active alarm${st.count === 1 ? "" : "s"}`;
+    (st.level === "none" ? (error && !alarms ? "Alarms unavailable" : "No active alarms") : `${st.count} active alarm${st.count === 1 ? "" : "s"}`) + mutedNote;
   return (
     <>
       <button className="icon-btn relative" onClick={() => setOpen(true)} title={label} aria-label={label}>
@@ -30,22 +31,24 @@ export function AlarmBadge({ alarms, error }: { alarms: Alarms | null; error: st
       </button>
       {open && (
         <Suspense fallback={null}>
-          <AlarmList alarms={alarms} error={error} onClose={() => setOpen(false)} />
+          <AlarmList alarms={alarms} error={error} onClose={() => setOpen(false)} onChanged={onChanged} />
         </Suspense>
       )}
     </>
   );
 }
 
-/** Full-width banner, only while a CRITICAL alarm is active (D33). */
+/** Full-width banner while a CRITICAL alarm that is not muted is active (D33). Closing it hides it
+ *  in this browser for the alarms it shows; a critical alarm that was not among them brings it back. */
 export function CriticalBanner({ alarms }: { alarms: Alarms | null }) {
+  const [closed, setClosed] = useState<string[]>(readClosed);
   const crit = badgeState(alarms).banner;
-  if (!crit.length) return null;
+  if (!bannerShown(crit, closed)) return null;
   return (
-    <div className="border-b border-red-800 bg-red-600 px-3 py-2 text-white dark:bg-red-800" role="alert">
+    <div className="border-b border-red-800 bg-red-600 px-3 py-2 text-white dark:bg-red-800" role="alert" data-testid="critical-banner">
       <div className="mx-auto flex max-w-[1920px] items-start gap-2 text-sm">
         <OctagonAlert size={18} className="mt-px shrink-0" />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <span className="font-bold">Critical: </span>
           {crit.map((a, i) => (
             <span key={a.id}>
@@ -54,6 +57,14 @@ export function CriticalBanner({ alarms }: { alarms: Alarms | null }) {
             </span>
           ))}
         </div>
+        <button
+          className="-my-1 -mr-1 shrink-0 rounded p-1 hover:bg-white/15"
+          onClick={() => setClosed(writeClosed(crit))}
+          title="Close: it comes back for a new critical alarm"
+          aria-label="Close the critical alarm bar"
+        >
+          <X size={16} />
+        </button>
       </div>
     </div>
   );

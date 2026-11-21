@@ -41,7 +41,11 @@ export type Alarm = {
   value: string | null;
   info: string;
   since: number;
+  /** Muted for the whole instance: until a Unix time, or until unmuted (null). Absent from older backends. */
+  mute?: { until: number | null } | null;
 };
+/** One mute held on the server, by Netdata alarm name and chart (also for an alarm not active now). */
+export type AlarmMute = { name: string; chart: string; until: number | null; at: number };
 export type AlarmEvent = {
   unique_id: number;
   name: string;
@@ -52,7 +56,16 @@ export type AlarmEvent = {
   value: string | null;
   info: string;
 };
-export type Alarms = { ts: number; active: Alarm[]; log: AlarmEvent[]; counts: { warning: number; critical: number } };
+export type Alarms = {
+  ts: number;
+  active: Alarm[];
+  log: AlarmEvent[];
+  /** warning and critical leave muted alarms out; muted counts the active ones that are muted. */
+  counts: { warning: number; critical: number; muted?: number };
+  mutes?: AlarmMute[];
+  /** The server's mutes file is broken: no alarm is muted until it is fixed or the next mute. */
+  mutes_warning?: string | null;
+};
 
 export type LiveProc = {
   pid: number;

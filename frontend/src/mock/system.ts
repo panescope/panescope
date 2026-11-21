@@ -1,8 +1,8 @@
 // Fake System backend for ?mock=1: catalog, Netdata-shaped chart data
 // (deterministic waves, so live mode moves), alarms (2 WARNINGs; a CRITICAL with
 // ?critical=1 or panescopeMock.setCritical(true)), ~1,300 live processes, and a
-// recorded history. Shapes follow api/system.ts exactly.
-import type { Alarm, AlarmEvent, Alarms, Catalog, ChartData, HistProc, LiveProc, Series } from "../api/system";
+// recorded history, and the alarm mutes (kept in memory). Shapes follow api/system.ts exactly.
+import type { Alarm, AlarmEvent, AlarmMute, Alarms, Catalog, ChartData, HistProc, LiveProc, Series } from "../api/system";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -283,12 +283,37 @@ function mockAlarms(): Alarms {
     { unique_id: 9002, name: "10min_cpu_usage", chart: "system.cpu", when: now - 7 * 3600 - 1500, status: "WARNING", old_status: "CLEAR", value: "86 %", info: "Average CPU utilization over the last 10 minutes" },
     { unique_id: 9001, name: "gpu_nvidia_smi_gpu_temperature", chart: "nvidia_smi.gpu_gpu-00000000-0000-4000-8000-000000000001_temperature", when: now - 15 * 3600, status: "CLEAR", old_status: "WARNING", value: "71 °C", info: "GPU temperature" },
   ];
+  // the instance's mutes laid over the answer, as the backend does
+  const live = MUTES.filter((m) => m.until == null || m.until > now);
+  const marked = active.map((a) => {
+    const m = live.find((x) => x.name === a.name && x.chart === a.chart);
+    return { ...a, mute: m ? { until: m.until } : null };
+  });
+  const loud = marked.filter((a) => !a.mute);
   return {
     ts: now,
-    active,
+    active: marked,
     log,
-    counts: { warning: active.filter((a) => a.status === "WARNING").length, critical: active.filter((a) => a.status === "CRITICAL").length },
+    counts: { warning: loud.filter((a) => a.status === "WARNING").length, critical: loud.filter((a) => a.status === "CRITICAL").length, muted: marked.length - loud.length },
+    mutes: live,
+    mutes_warning: null,
   };
+}
+
+let MUTES: AlarmMute[] = [];
+const MUTE_SECS: Record<string, number> = { "1h": 3600, "8h": 8 * 3600, "1d": 86400 };
+
+function mutesRoute(p: string, b: Record<string, unknown>): { status: number; body: unknown } | null {
+  const { name, chart, duration } = b;
+  if (p !== "/api/system/alarms/mute" && p !== "/api/system/alarms/unmute") return null;
+  if (typeof name !== "string" || !name || typeof chart !== "string" || !chart) return { status: 422, body: { detail: "name and chart" } };
+  const now = Math.floor(Date.now() / 1000);
+  MUTES = MUTES.filter((m) => !(m.name === name && m.chart === chart) && (m.until == null || m.until > now));
+  if (p.endsWith("/mute")) {
+    if (duration != null && !(typeof duration === "string" && duration in MUTE_SECS)) return { status: 422, body: { detail: "duration" } };
+    MUTES.push({ name, chart, until: duration == null ? null : now + (MUTE_SECS[duration as string] ?? 0), at: now });
+  }
+  return { status: 200, body: { mutes: MUTES } };
 }
 
 // ---------------------------------------------------------------- processes
@@ -548,6 +573,10 @@ export function createSystemMock() {
   return {
     setCritical(v: boolean) {
       critical = v;
+    },
+    mutes(p: string, b: Record<string, unknown>): Response | null {
+      const r = mutesRoute(p, b);
+      return r ? json(r.status, r.body) : null;
     },
     handle(url: URL): Response | null {
       const p = url.pathname;

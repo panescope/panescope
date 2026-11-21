@@ -460,8 +460,10 @@ def test_alarms_shaping(client, fake):
     a = body["active"][0]
     raw = next(iter(src["alarms"].values()))
     assert a == {"id": raw["id"], "name": raw["name"], "chart": raw["chart"], "status": raw["status"],
-                 "value": raw["value_string"], "info": raw["summary"], "since": raw["last_status_change"]}
-    assert body["counts"] == {"warning": 1, "critical": 0}
+                 "value": raw["value_string"], "info": raw["summary"], "since": raw["last_status_change"],
+                 "mute": None}
+    assert body["counts"] == {"warning": 1, "critical": 0, "muted": 0}
+    assert body["mutes"] == [] and body["mutes_warning"] is None
     # the log keeps only transitions into/out of WARNING/CRITICAL, newest first
     log_ = body["log"]
     assert log_ and all({"WARNING", "CRITICAL"} & {e["status"], e["old_status"]} for e in log_)
@@ -502,7 +504,7 @@ def test_alarms_cache_and_incremental_log(client, fake, clock):
     assert incr.url.params["after"] == str(last)
     assert body["log"][0]["unique_id"] == last + 2 and body["log"][0]["status"] == "CRITICAL"
     assert all(e["unique_id"] != last + 1 for e in body["log"])  # churn filtered
-    assert body["counts"] == {"warning": 1, "critical": 1}
+    assert body["counts"] == {"warning": 1, "critical": 1, "muted": 0}
     assert body["active"][0]["status"] == "CRITICAL"            # critical first
 
 
