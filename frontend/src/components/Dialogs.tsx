@@ -12,6 +12,9 @@ export type DialogSpec =
   | { kind: "rename"; target: "session" | "window"; id: string; name: string }
   | { kind: "kill"; target: "session" | "window" | "pane"; id: string; label: string; confirmName?: string };
 
+/** The pane a new session starts with, and its tmux server (null: the default one). */
+export type CreatedPane = { pane: string; server: string | null };
+
 export function nameError(name: string): string | null {
   if (!name) return "Name is required";
   if (!NAME_RE.test(name)) return "Letters, digits, . _ - only (max 64)";
@@ -84,7 +87,8 @@ export function NewSessionDialog({
   /** Under All: the servers to choose from, the default first; shows the server field. */
   servers?: ServerInfo[];
   onClose: () => void;
-  onCreated?: (name: string) => void;
+  /** After the create: the name, and the new pane with its server (null: the default) when the backend gave it. */
+  onCreated?: (name: string, made: CreatedPane | null) => void;
 }) {
   const instance = useInstance();
   const home = instance?.home ?? null;
@@ -106,8 +110,13 @@ export function NewSessionDialog({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (nameError(name)) return;
-    if (await run(() => api.newSession(name, expandHome(cwd, home), preset, target))) {
-      onCreated?.(name);
+    let made: CreatedPane | null = null;
+    const create = async () => {
+      const r = await api.newSession(name, expandHome(cwd, home), preset, target);
+      if (r.pane) made = { pane: r.pane, server: target };
+    };
+    if (await run(create)) {
+      onCreated?.(name, made);
       onClose();
     }
   }

@@ -267,7 +267,7 @@ export default function FilesView() {
           }}
         />
       )}
-      {sessionRel !== null && <NewSessionHere rel={sessionRel} onClose={() => setSessionRel(null)} onCreated={(name) => push(`Session ${name} started`, "info", sessionsLink(name))} />}
+      {sessionRel !== null && <NewSessionHere rel={sessionRel} onClose={() => setSessionRel(null)} onCreated={(name, made) => push(`Session ${name} started`, "info", sessionsLink(made))} />}
       <Toasts toasts={toasts} drop={drop} />
     </main>
   );

@@ -3,21 +3,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { loadRoots, rootOf, urlRoot } from "../../lib/roots";
 import { X } from "lucide-react";
 import { api } from "../../api/client";
-import { NewSessionDialog } from "../../components/Dialogs";
+import { NewSessionDialog, type CreatedPane } from "../../components/Dialogs";
 import { Modal } from "../../components/Modal";
 import { tildify } from "../../lib/format";
 import { linkClick, stickyQuery, useSearch } from "../../router";
 import { absPath, baseName, proposeSessionName } from "./filesModel";
 
-export type Toast = { id: number; text: string; tone: "error" | "info"; link?: { label: string; href: string } };
+export type ToastLink = { label: string; href: string };
+export type Toast = { id: number; text: string; tone: "error" | "info"; links?: ToastLink[] };
 
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const next = useRef(1);
-  const push = useCallback((text: string, tone: Toast["tone"] = "error", link?: Toast["link"]) => {
+  const push = useCallback((text: string, tone: Toast["tone"] = "error", link?: ToastLink | ToastLink[]) => {
     const id = next.current++;
-    setToasts((t) => [...t.slice(-2), { id, text, tone, link }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : link ? 6000 : 3500);
+    const links = link === undefined ? undefined : Array.isArray(link) ? link : [link];
+    setToasts((t) => [...t.slice(-2), { id, text, tone, links }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : links?.length ? 6000 : 3500);
   }, []);
   const drop = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
   return { toasts, push, drop };
@@ -36,11 +38,11 @@ export function Toasts({ toasts, drop }: { toasts: Toast[]; drop: (id: number) =
           }
         >
           <span className="min-w-0 break-words">{t.text}</span>
-          {t.link && (
-            <a className="shrink-0 font-semibold underline" href={t.link.href} onClick={(e) => linkClick(e, t.link!.href)}>
-              {t.link.label}
+          {t.links?.map((l) => (
+            <a key={l.href} className="shrink-0 font-semibold underline" href={l.href} onClick={(e) => linkClick(e, l.href)}>
+              {l.label}
             </a>
-          )}
+          ))}
           <button className="shrink-0 opacity-80 hover:opacity-100" onClick={() => drop(t.id)} aria-label="Dismiss">
             <X size={16} />
           </button>
@@ -62,7 +64,7 @@ export async function projectsRoot(name?: string | null): Promise<string> {
  * <root>/<rel> and a proposed name from the folder, numbered on collision.
  * ``root``: the root's name (undefined = the current URL's).
  */
-export function NewSessionHere({ rel, root, onClose, onCreated }: { rel: string; root?: string | null; onClose: () => void; onCreated?: (name: string) => void }) {
+export function NewSessionHere({ rel, root, onClose, onCreated }: { rel: string; root?: string | null; onClose: () => void; onCreated?: (name: string, made: CreatedPane | null) => void }) {
   const [st, setSt] = useState<{ root: string; names: string[] } | { error: string } | null>(null);
   const rootName = root === undefined ? urlRoot() : root;
   useEffect(() => {
@@ -96,10 +98,18 @@ export function NewSessionHere({ rel, root, onClose, onCreated }: { rel: string;
   );
 }
 
-/** Toast link to the Sessions view after a session was created. */
-export function useSessionsLink(): (name: string) => Toast["link"] {
+/** The toast's links after a session was created: the Sessions view, and the new session's terminal
+ * when the backend named its pane (the hash of paneHref: #term-N, or #term-<server>/N). */
+export function sessionLinks(search: string, made: CreatedPane | null): ToastLink[] {
+  const sessions = "/sessions" + stickyQuery(search);
+  const links = [{ label: "Open Sessions", href: sessions }];
+  if (made) links.push({ label: "Open terminal", href: `${sessions}#term-${made.server ? `${made.server}/` : ""}${made.pane.replace(/^%/, "")}` });
+  return links;
+}
+
+export function useSessionsLink(): (made: CreatedPane | null) => ToastLink[] {
   const search = useSearch();
-  return useCallback(() => ({ label: "Open Sessions", href: "/sessions" + stickyQuery(search) }), [search]);
+  return useCallback((made: CreatedPane | null) => sessionLinks(search, made), [search]);
 }
 
 export function Badge({ children, tone = "muted", title }: { children: React.ReactNode; tone?: "warn" | "info" | "bad" | "muted" | "ok" | "violet"; title?: string }) {

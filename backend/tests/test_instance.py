@@ -155,7 +155,9 @@ def test_endpoint_shape(monkeypatch):
     c = TestClient(app)
     assert c.get("/api/instance").status_code == 401
     d = c.get("/api/instance", headers=GOOD).json()
-    assert set(d) == {"name", "hostname", "user", "home", "version", "roots", "features", "checked", "warnings"}
+    assert set(d) == {"name", "hostname", "user", "home", "version", "roots", "features", "checked", "warnings",
+                      "timezone"}
+    assert d["timezone"] == inst_mod.server_timezone()
     assert d["warnings"] == []  # proxy mode (P58)
     assert d["home"] == os.path.expanduser("~")
     assert d["roots"] == [{"name": os.path.basename(os.environ["PANESCOPE_PROJECTS_ROOT"]),
@@ -163,6 +165,58 @@ def test_endpoint_shape(monkeypatch):
     assert set(d["features"]) == {"tmux", "netdata", "gpu", "docker", "vscode", "git"}
     assert c.get("/api/instance?recheck=1", headers=GOOD).status_code == 200
     assert c.get("/api/instance?recheck=maybe", headers=GOOD).status_code == 422
+
+
+# --- the server's time zone ------------------------------------------------------------
+
+def _etc(tmp_path, link: str | None = None, timezone: str | None = None) -> str:
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    if link is not None:
+        os.symlink(link, etc / "localtime")      # the target need not exist: only the link is read
+    if timezone is not None:
+        (etc / "timezone").write_text(timezone)
+    return str(etc)
+
+
+@pytest.mark.parametrize("tz, want", [
+    ("Asia/Tokyo", "Asia/Tokyo"),
+    (":Europe/Berlin", "Europe/Berlin"),
+    (":/usr/share/zoneinfo/America/St_Johns", "America/St_Johns"),
+    ("UTC", "UTC"),
+])
+def test_timezone_from_tz(tmp_path, tz, want):
+    assert inst_mod.server_timezone({"TZ": tz}, _etc(tmp_path, "/usr/share/zoneinfo/Asia/Baku")) == want
+
+
+@pytest.mark.parametrize("link, want", [
+    ("/usr/share/zoneinfo/Asia/Baku", "Asia/Baku"),
+    ("../usr/share/zoneinfo/Etc/UTC", "Etc/UTC"),
+    ("/usr/share/zoneinfo/posix/Asia/Kolkata", "Asia/Kolkata"),
+])
+def test_timezone_from_localtime_link(tmp_path, link, want):
+    assert inst_mod.server_timezone({}, _etc(tmp_path, link)) == want
+
+
+@pytest.mark.parametrize("tz", ["", "<+04>-4", "Nowhere/Nothing", "../../etc/passwd", "Asia/Baku\nx", "A" * 200])
+def test_timezone_unreadable_tz_falls_back(tmp_path, tz):
+    assert inst_mod.server_timezone({"TZ": tz}, _etc(tmp_path, "/usr/share/zoneinfo/Asia/Baku")) == "Asia/Baku"
+
+
+def test_timezone_from_etc_timezone(tmp_path):
+    etc = _etc(tmp_path, timezone="Europe/Paris\n")
+    assert inst_mod.server_timezone({}, etc) == "Europe/Paris"
+    (tmp_path / "etc" / "localtime").write_text("TZif-copy")  # a copied file, not a link
+    assert inst_mod.server_timezone({}, etc) == "Europe/Paris"
+
+
+@pytest.mark.parametrize("link, timezone", [
+    (None, None),
+    ("/somewhere/else", "not a zone"),
+    ("/usr/share/zoneinfo/../../../etc/passwd", "../../etc/shadow"),
+])
+def test_timezone_is_utc_when_nothing_names_one(tmp_path, link, timezone):
+    assert inst_mod.server_timezone({}, _etc(tmp_path, link, timezone)) == "UTC"
 
 
 # --- individual probes -----------------------------------------------------------------

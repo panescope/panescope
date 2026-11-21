@@ -137,7 +137,8 @@ export const api = {
     call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`, { keys }),
   /** ``server`` null: the default server (no parameter, as before). */
   newSession: (name: string, cwd: string, preset: Preset, server: string | null = null) =>
-    call<{ session: Session }>("POST", `/api/sessions${srv(server)}`, { name, cwd, preset }),
+    // pane: the new session's first pane ("%7"); absent from older backends
+    call<{ session: Session; pane?: string | null }>("POST", `/api/sessions${srv(server)}`, { name, cwd, preset }),
   /** The folders under a typed directory that a new session would accept (``[]`` for anything else). */
   sessionDirs: (path: string) => call<{ dirs: string[] }>("GET", `/api/sessions/dirs?path=${encodeURIComponent(path)}`),
   renameSession: (sessionId: string, name: string) =>

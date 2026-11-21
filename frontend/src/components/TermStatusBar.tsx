@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type { Session } from "../api/types";
+import { useInstance } from "../state/instance";
 
 // The tmux status line's information under the browser terminal (the pane-only
 // terminal of D23 has no tmux status line):
-//   [session] 1:name* 2:name  …  up 3d 4h | host | Sat 08 Nov 00:42 GMT+1
-// The clock is the browser's local time. Tapping a window opens that window's
-// active pane (replaces tmux window switching).
+//   [session] 1:name* 2:name  …  up 3d 4h | host | Sat 08 Nov 00:42 GMT+1 · server 23:42 UTC
+// The clocks are the browser's local time and the server's (its zone from /api/instance).
+// Tapping a window opens that window's active pane (replaces tmux window switching).
 
 /** A session's age: "3d 4h", "2h 15m", "7m". */
 export function uptime(createdS: number, nowS: number): string {
@@ -30,6 +31,28 @@ export function clock(now: Date, withDate: boolean, timeZone?: string): { time: 
   }
 }
 
+/** A zone's short name: the offset ("GMT+4", "GMT-3:30"), and "UTC" for a zero offset. */
+function zoneLabel(zone: string): string {
+  return /^(GMT|UTC)([+-]0(:00)?)?$/.test(zone) ? "UTC" : zone;
+}
+
+/** How much room the bar has: narrow (a phone) drops both dates, medium the server's. */
+export type ClockWidth = "narrow" | "medium" | "wide";
+
+/** The bar's clock: the browser's time with its zone, then the server's, labelled:
+ * "Sat 08 Nov 00:42 GMT+4 · server Fri 07 Nov 20:42 UTC". The same offset: one time, labelled as
+ * both ("00:42 GMT+4 · browser and server"). No server zone (an older backend): the browser's only.
+ * Both come from the browser's clock; ``browserZone`` defaults to the browser's own. */
+export function barClock(now: Date, serverZone: string | null | undefined, width: ClockWidth, browserZone?: string): string {
+  const here = clock(now, width !== "narrow", browserZone);
+  const hereText = `${here.time} ${zoneLabel(here.zone)}`;
+  if (!serverZone) return hereText;
+  const there = clock(now, width === "wide", serverZone);
+  if (!there.time) return hereText; // a zone this browser does not know
+  if (there.zone === here.zone) return `${hereText} · browser and server`;
+  return `${hereText} · server ${there.time} ${zoneLabel(there.zone)}`;
+}
+
 type Props = {
   session: Session | null;
   paneId: string;
@@ -44,6 +67,7 @@ export function TermStatusBar({ session, paneId, host, onOpenPane }: Props) {
     return () => window.clearInterval(t);
   }, []);
   const cur = session?.windows.find((w) => w.panes.some((p) => p.id === paneId));
+  const zone = useInstance()?.timezone ?? null;
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 whitespace-nowrap border-t border-slate-800 bg-emerald-700/90 px-2 py-0.5 font-mono text-[11px] leading-5 text-emerald-50 [scrollbar-width:none]">
@@ -69,8 +93,11 @@ export function TermStatusBar({ session, paneId, host, onOpenPane }: Props) {
       <span className="ml-auto pl-3 text-emerald-100">
         {session && <>up {uptime(session.created, now.getTime() / 1000)} | </>}
         {host && <>{host} | </>}
-        <span className="hidden sm:inline">{clock(now, true).time}</span>
-        <span className="sm:hidden">{clock(now, false).time}</span> {clock(now, false).zone}
+        <span title={zone ? `Your browser's time, then the server's (${zone})` : "Your browser's time"}>
+          <span className="sm:hidden">{barClock(now, zone, "narrow")}</span>
+          <span className="hidden sm:inline lg:hidden">{barClock(now, zone, "medium")}</span>
+          <span className="hidden lg:inline">{barClock(now, zone, "wide")}</span>
+        </span>
       </span>
     </div>
   );

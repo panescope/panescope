@@ -440,8 +440,9 @@ async def new_session(request: Request, body: NewSessionBody, on: On = Depends(o
         raise HTTPException(409, "session name already exists")
     # P54: a server it has to start lives outside the service's cgroup (cli.new_session)
     # (another server: never started, cli.new_session)
-    out = await _tmux(on, "-d", "-s", body.name, "-c", cwd, "-P", "-F", "#{session_id}", runner=cli.new_session)
-    sid = out.decode().strip()
+    out = await _tmux(on, "-d", "-s", body.name, "-c", cwd, "-P", "-F", "#{session_id} #{pane_id}",
+                      runner=cli.new_session)
+    sid, _, pane = out.decode().strip().partition(" ")
     cmd = PRESETS[body.preset]
     if cmd:
         await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", cmd, ";", "send-keys", "-t", f"{sid}:", "Enter")
@@ -457,7 +458,8 @@ async def new_session(request: Request, body: NewSessionBody, on: On = Depends(o
     sess = next((s for s in snap["sessions"] if s["id"] == sid), None)
     if sess is None:
         sess = {"id": sid, "name": body.name, "attached": 0, "created": 0, "windows": []}
-    return {"session": {**sess, "server": on.name}}
+    # the new session's only pane, so the SPA can open its terminal at once
+    return {"session": {**sess, "server": on.name}, "pane": pane if pane.startswith("%") else None}
 
 
 @api.patch("/sessions/{n}")

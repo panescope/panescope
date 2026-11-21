@@ -394,6 +394,7 @@ export function mockInstance(degraded: boolean): Instance {
           git: { ok: true, version: "2.43.0" },
         },
     checked: Math.floor(Date.now() / 1000),
+    timezone: "Etc/UTC",
   };
 }
 
@@ -692,7 +693,7 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
       const s = addSession(String(b.name), [[preset, [[preset === "shell" ? "shell" : "agent", kind, b.cwd]]]], 0, srv);
       for (const pane of s.windows[0]!.panes) if (preset !== "shell") setStatus(pane, "idle", null);
       pushSnapshot();
-      return json(201, { session: { ...snapshot(srv).sessions.find((x) => x.id === s.id), server: srv } });
+      return json(201, { session: { ...snapshot(srv).sessions.find((x) => x.id === s.id), server: srv }, pane: s.windows[0]!.panes[0]!.id });
     }
     if (method === "PATCH" && (m = /^\/api\/sessions\/(\d+)$/.exec(p))) {
       const s = sessions.find((x) => x.id === `$${m![1]}`);

@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { clock, uptime } from "./TermStatusBar";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
+import type { Instance } from "../api/instance";
+import { setInstance } from "../state/instance";
+import { barClock, clock, TermStatusBar, uptime } from "./TermStatusBar";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("uptime", () => {
   it("formats minutes, hours and days", () => {
@@ -27,5 +33,67 @@ describe("clock", () => {
   });
   it("gives empty strings for an unknown zone", () => {
     expect(clock(t, false, "Nowhere/Nothing")).toEqual({ time: "", zone: "" });
+  });
+});
+
+describe("barClock: the browser's time and the server's", () => {
+  // 22:42 UTC on Friday is 02:42 on Saturday in Baku (GMT+4)
+  const t = new Date(Date.UTC(2025, 10, 7, 22, 42));
+  it("two zones with different offsets: both times, the server's labelled", () => {
+    expect(barClock(t, "Etc/UTC", "wide", "Asia/Baku")).toBe("Sat 08 Nov 02:42 GMT+4 · server Fri 07 Nov 22:42 UTC");
+    expect(barClock(t, "Asia/Baku", "wide", "Etc/UTC")).toBe("Fri 07 Nov 22:42 UTC · server Sat 08 Nov 02:42 GMT+4");
+    expect(barClock(t, "Asia/Kolkata", "medium", "America/St_Johns")).toBe("Fri 07 Nov 19:12 GMT-3:30 · server 04:12 GMT+5:30");
+  });
+  it("equal offsets: one time, labelled as both", () => {
+    expect(barClock(t, "Asia/Baku", "wide", "Asia/Dubai")).toBe("Sat 08 Nov 02:42 GMT+4 · browser and server");
+    expect(barClock(t, "Etc/UTC", "narrow", "Europe/London")).toBe("22:42 UTC · browser and server"); // London in winter
+  });
+  it("a narrow bar drops the server's date first, then the browser's", () => {
+    expect(barClock(t, "Etc/UTC", "medium", "Asia/Baku")).toBe("Sat 08 Nov 02:42 GMT+4 · server 22:42 UTC");
+    expect(barClock(t, "Etc/UTC", "narrow", "Asia/Baku")).toBe("02:42 GMT+4 · server 22:42 UTC");
+    expect(barClock(t, "Asia/Baku", "narrow", "Asia/Dubai")).toBe("02:42 GMT+4 · browser and server");
+  });
+  it("without a server zone (an older backend), or one the browser does not know: the browser's only", () => {
+    expect(barClock(t, null, "wide", "Asia/Baku")).toBe("Sat 08 Nov 02:42 GMT+4");
+    expect(barClock(t, undefined, "narrow", "Asia/Baku")).toBe("02:42 GMT+4");
+    expect(barClock(t, "Nowhere/Nothing", "narrow", "Asia/Baku")).toBe("02:42 GMT+4");
+  });
+});
+
+describe("TermStatusBar's clock", () => {
+  const ok = { ok: true, detail: null };
+  const inst = (timezone?: string): Instance => ({
+    name: "workstation", hostname: "demo", user: "alice", home: "/home/alice", version: "test", roots: [],
+    features: { tmux: { ...ok, version: "3.8", need: "3.8", bin: "tmux", active: true }, netdata: ok, gpu: ok, docker: ok, vscode: ok, git: ok },
+    checked: 0, ...(timezone ? { timezone } : {}),
+  });
+  function render(i: Instance) {
+    setInstance(i);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => root.render(createElement(TermStatusBar, { session: null, paneId: "%1", host: null, onOpenPane: () => {} })));
+    const spans = Array.from(host.querySelectorAll("span[title] > span")).map((s) => ({ cls: s.className, text: s.textContent }));
+    act(() => root.unmount());
+    host.remove();
+    return spans;
+  }
+
+  it("shows one text per width, the narrow one on a phone, with the server's zone from the instance", () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date(Date.UTC(2025, 10, 7, 22, 42));
+      vi.setSystemTime(now);
+      const spans = render(inst("Pacific/Kiritimati")); // GMT+14: never the test machine's offset in practice
+      expect(spans).toEqual([
+        { cls: "sm:hidden", text: barClock(now, "Pacific/Kiritimati", "narrow") },
+        { cls: "hidden sm:inline lg:hidden", text: barClock(now, "Pacific/Kiritimati", "medium") },
+        { cls: "hidden lg:inline", text: barClock(now, "Pacific/Kiritimati", "wide") },
+      ]);
+      expect(spans[0]!.text).not.toMatch(/Nov/); // no date on a narrow bar
+      expect(render(inst())[2]!.text).toBe(barClock(now, null, "wide"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

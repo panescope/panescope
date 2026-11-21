@@ -131,6 +131,7 @@ def test_every_route_on_a_second_server(app, two, caplog):
     assert r.status_code == 201, r.text
     sess = r.json()["session"]
     assert sess["server"] == a and _tmux(a, "has-session", "-t", "=pstest-ev-new").returncode == 0
+    assert r.json()["pane"] == sess["windows"][0]["panes"][0]["id"]   # the new pane, for the toast's link
     assert _tmux(b, "has-session", "-t", "=pstest-ev-new").returncode != 0
     sid, wid = sess["id"][1:], sess["windows"][0]["id"][1:]
     assert c.patch(f"/api/windows/{wid}?server={a}", json={"name": "w-a"}, headers=MUT).status_code == 200
@@ -159,7 +160,12 @@ def test_without_server_audits_the_default(app, caplog):
     c = TestClient(app)
     name = f"pstest-ev-d{secrets.token_hex(3)}"
     try:
-        assert c.post("/api/sessions", json={"name": name}, headers=MUT).status_code == 201
+        r = c.post("/api/sessions", json={"name": name}, headers=MUT)
+        assert r.status_code == 201
+        pane = r.json()["pane"]
+        owner = subprocess.run([*cli.base_argv(), "display-message", "-p", "-t", pane, "#{session_name}"],
+                               capture_output=True, text=True, env=cli.child_env()).stdout.strip()
+        assert pane.startswith("%") and owner == name
         assert any("tmux.new_session" in x and f'"server": "{servers.default_name()}"' in x for x in _audit(caplog))
     finally:
         subprocess.run([*cli.base_argv(), "kill-session", "-t", name], capture_output=True, env=cli.child_env())

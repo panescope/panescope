@@ -29,7 +29,7 @@ export function useEntryActions(after: (fresh: Awaited<ReturnType<typeof project
   const dialogs = (
     <>
       {sessionFor !== null && (
-        <NewSessionHere rel={sessionFor.rel} root={sessionFor.root} onClose={() => setSessionFor(null)} onCreated={(name) => push(`Session ${name} started`, "info", sessionsLink(name))} />
+        <NewSessionHere rel={sessionFor.rel} root={sessionFor.root} onClose={() => setSessionFor(null)} onCreated={(name, made) => push(`Session ${name} started`, "info", sessionsLink(made))} />
       )}
       <Toasts toasts={toasts} drop={drop} />
     </>

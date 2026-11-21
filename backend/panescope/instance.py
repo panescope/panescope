@@ -4,6 +4,9 @@ dependencies work (P11). Probes run nothing derived from client input, are cache
 
 ``warnings`` (P58): certificates that end within 30 days (``expiry.for_mode``), read on every
 call (a few small files); always ``[]`` in proxy mode.
+
+``timezone``: the server's IANA time zone (``server_timezone``), read on every call, so the SPA can
+show the server's time beside the browser's.
 """
 from __future__ import annotations
 
@@ -11,8 +14,10 @@ import asyncio
 import getpass
 import logging
 import os
+import re
 import socket
 import time
+import zoneinfo
 from typing import Awaitable, Callable
 
 import httpx
@@ -112,6 +117,45 @@ async def probe_git() -> dict:
     return {"ok": True, "version": out.removeprefix("git version ").strip()}
 
 
+_ZONE = re.compile(r"[A-Za-z0-9_+-]{1,32}(?:/[A-Za-z0-9_+-]{1,32}){0,3}")
+
+
+def _zone_name(raw: str) -> str | None:
+    """An IANA name the browser can use, from ``TZ`` or a path into a zoneinfo folder; None otherwise."""
+    name = raw.strip().removeprefix(":")
+    if "zoneinfo/" in name:
+        name = name.rsplit("zoneinfo/", 1)[1]
+    for prefix in ("posix/", "right/"):
+        name = name.removeprefix(prefix)
+    if not _ZONE.fullmatch(name):
+        return None
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+    return name
+
+
+def server_timezone(environ: dict | None = None, etc: str = "/etc") -> str:
+    """The server's time zone as an IANA name: ``TZ``, else the link ``/etc/localtime``, else
+    ``/etc/timezone``; ``UTC`` when none of them names one."""
+    env = os.environ if environ is None else environ
+    if (tz := env.get("TZ")) and (name := _zone_name(tz)):
+        return name
+    try:
+        if name := _zone_name(os.readlink(os.path.join(etc, "localtime"))):
+            return name
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(etc, "timezone"), encoding="utf-8", errors="replace") as f:
+            if name := _zone_name(f.read(200)):
+                return name
+    except OSError:
+        pass
+    return "UTC"
+
+
 PROBES: dict[str, Probe] = {
     "tmux": probe_tmux, "netdata": probe_netdata, "gpu": probe_gpu,
     "docker": probe_docker, "vscode": probe_vscode, "git": probe_git,
@@ -158,6 +202,7 @@ class Instance:
             "features": features,
             "checked": self._checked,
             "warnings": warnings,
+            "timezone": server_timezone(),
         }
 
 

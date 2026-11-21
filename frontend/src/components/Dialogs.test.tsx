@@ -62,7 +62,7 @@ describe("NewSessionDialog with home /home/alice", () => {
   });
 
   it("posts the cwd under the instance's home and names it in the hint", async () => {
-    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never });
+    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never, pane: "%9" });
     const created = vi.fn();
     act(() => {
       root.render(
@@ -85,7 +85,7 @@ describe("NewSessionDialog with home /home/alice", () => {
       document.querySelector<HTMLFormElement>("form")!.requestSubmit();
     });
     expect(post).toHaveBeenCalledWith("exp-42", "/home/alice/Projects/webapp", "shell", null); // the default server: no parameter
-    expect(created).toHaveBeenCalledWith("exp-42");
+    expect(created).toHaveBeenCalledWith("exp-42", { pane: "%9", server: null }); // the new pane, for the toast's link
   });
 
   it("under All asks for the server, the default first, and checks the name on that server", async () => {
@@ -118,9 +118,10 @@ describe("NewSessionDialog with home /home/alice", () => {
   });
 
   it("on a picked server other than the default posts to it and says so in the title", async () => {
-    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never });
+    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never, pane: "%3" });
+    const created = vi.fn();
     act(() => {
-      root.render(<NewSessionDialog projectPaths={[]} existingNames={[]} server="lab" onClose={() => {}} />);
+      root.render(<NewSessionDialog projectPaths={[]} existingNames={[]} server="lab" onClose={() => {}} onCreated={created} />);
     });
     expect(document.body.textContent).toContain("New tmux session on lab");
     act(() => type(document.querySelectorAll<HTMLInputElement>("input")[0]!, "x1"));
@@ -128,6 +129,20 @@ describe("NewSessionDialog with home /home/alice", () => {
       document.querySelector<HTMLFormElement>("form")!.requestSubmit();
     });
     expect(post).toHaveBeenCalledWith("x1", "/home/alice/Projects", "shell", "lab");
+    expect(created).toHaveBeenCalledWith("x1", { pane: "%3", server: "lab" });
+  });
+
+  it("an older backend without the pane: created, with no pane to open", async () => {
+    vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never });
+    const created = vi.fn();
+    act(() => {
+      root.render(<NewSessionDialog projectPaths={[]} existingNames={[]} onClose={() => {}} onCreated={created} />);
+    });
+    act(() => type(document.querySelectorAll<HTMLInputElement>("input")[0]!, "x2"));
+    await act(async () => {
+      document.querySelector<HTMLFormElement>("form")!.requestSubmit();
+    });
+    expect(created).toHaveBeenCalledWith("x2", null);
   });
 });
 

@@ -25,6 +25,8 @@ export type Instance = {
   // P58: certificates ending within 30 days (standalone only; [] in proxy). Optional: an
   // older backend, or an answer kept in localStorage before the field existed, has none.
   warnings?: InstanceWarning[];
+  // The server's IANA time zone ("Etc/UTC"); absent from an older backend.
+  timezone?: string;
 };
 export type InstanceWarning = { id: string; text: string; cmd: string | null };
 
