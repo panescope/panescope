@@ -47,11 +47,15 @@ describe("deny list format (src/test/deny.ts)", () => {
     [/\Bzorblax/i, "xZorblax Roe", true],
     [/\Broe/i, "xZorblax Roe", false], // \B holds inside the value itself
     [/zorblax roe/i, "Zorblax Roe x", false],
+    [/zorblax roe(?:x(?!(?!corp)))??/i, "Zorblax Roexcorp", true], // a doubly negated lookahead is one
+    [/zorblax roe(?!x)/i, "Zorblax Roe", true], // any lookaround turns clearing off: (?!
+    [/(?<![a-z])zorblax roe/i, "Zorblax Roe", true], // (?<!
+    [/(?<=)zorblax roe/i, "Zorblax Roe", true], // (?<=
   ])("an allowed value clears no match that needs the text around it (%s, %s)", (re, text, found) => {
     expect(denyHit(re, text, ["Zorblax Roe"])).toBe(found);
   });
 
-  it.each(["Zorblax Roe\nalice@example.org\nThird Value\n", "Zorblax Roe\nalice\n"])(
+  it.each(["Zorblax Roe\nalice@example.org\nThird Value\n", "Zorblax Roe\nalice\n", "Zorblax Roe\na\u{1F600}bcd\n"])(
     "the allow list holds at most two values of six characters (%j)",
     (text) => {
       expect(() => parseAllow(text)).toThrow(/at most 2 values of 6 or more/);

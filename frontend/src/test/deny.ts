@@ -41,6 +41,9 @@ export function compileDeny(pats: string[]): RegExp {
 const MAX_ALLOWED = 2; // the author's name and contact address, as backend/tests/deny.py
 const MIN_LEN = 6;
 
+/** The length in code points, as Python's len (String.length counts UTF-16 units). */
+const chars = (s: string): number => [...s].length;
+
 /** The exact values of an allow file, longest first; throws on more than two or one shorter than six characters. */
 export function parseAllow(text: string): string[] {
   const vals = new Set(
@@ -49,27 +52,29 @@ export function parseAllow(text: string): string[] {
       .map((s) => s.trim())
       .filter((s) => s && !s.startsWith("#")),
   );
-  if (vals.size > MAX_ALLOWED || [...vals].some((v) => v.length < MIN_LEN)) {
+  if (vals.size > MAX_ALLOWED || [...vals].some((v) => chars(v) < MIN_LEN)) {
     throw new Error(`the allow file holds at most ${MAX_ALLOWED} values of ${MIN_LEN} or more characters`);
   }
-  return [...vals].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
+  return [...vals].sort((a, b) => chars(b) - chars(a) || (a < b ? -1 : 1));
 }
 
 const REACH = 1024; // how far past an allowed value a longer match is looked for
+const LOOKAROUND = ["(?=", "(?!", "(?<=", "(?<!"]; // an escaped "\(?=" counts too: fail closed
 
 /**
  * Whether `re` matches `text` outside the allowed values, as backend/tests/deny.py `hit`: the untouched
  * text is matched, and a match is cleared only when it lies wholly inside an occurrence of an allowed
  * value and no longer match from the same start runs past it (within the line, up to REACH characters).
  * The match must also be one the pattern finds in the allowed value's own text (a lookbehind or `\B` that
- * needs the text around it is not cleared), and a pattern with a lookahead `(?=` is never cleared: the
- * search for a longer match cannot show it the text past its end.
+ * needs the text around it is not cleared), and a pattern with any lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`;
+ * a doubly negated one is a lookahead too) is never cleared: the search for a longer match cannot show it the
+ * text past its end.
  */
 export function denyHit(re: RegExp, text: string, allowed: string[] = []): boolean {
   const flags = re.flags.replace(/[gy]/g, "");
   const from = new RegExp(re.source, flags + "g");
   const spans: [number, number][] = [];
-  for (const a of re.source.includes("(?=") ? [] : allowed) {
+  for (const a of LOOKAROUND.some((t) => re.source.includes(t)) ? [] : allowed) {
     for (let i = text.indexOf(a); i !== -1; i = text.indexOf(a, i + 1)) spans.push([i, i + a.length]);
   }
   const upTo = new RegExp(`(?:${re.source})$`, flags + "y");

@@ -78,6 +78,7 @@ def load_allowed() -> list[str]:
 
 
 REACH = 1024  # how far past an allowed value a longer match is looked for
+LOOKAROUND = ("(?=", "(?!", "(?<=", "(?<!")  # an escaped "\(?=" counts too: fail closed
 
 
 def hit(pattern: re.Pattern[str], text: str, allowed: list[str]) -> bool:
@@ -86,9 +87,10 @@ def hit(pattern: re.Pattern[str], text: str, allowed: list[str]) -> bool:
     match from the same start runs past that occurrence (within the line, up to REACH characters); the
     search goes on from the next character. So ``Jane Example`` allowed still finds ``examplecorp`` in
     ``Jane Examplecorp``. The match must also be one the pattern finds in the allowed value's own text (a
-    lookbehind or ``\\B`` that needs the text around it is not cleared), and a pattern with a lookahead ``(?=``
-    is never cleared: the search for a longer match cannot show it the text past its end."""
-    if "(?=" in pattern.pattern:
+    lookbehind or ``\\B`` that needs the text around it is not cleared), and a pattern with any lookaround
+    (``(?=``, ``(?!``, ``(?<=``, ``(?<!``; a doubly negated one is a lookahead too) is never cleared: the search
+    for a longer match cannot show it the text past its end."""
+    if any(t in pattern.pattern for t in LOOKAROUND):
         allowed = []
     spans = []
     for a in allowed:

@@ -140,6 +140,10 @@ def test_a_match_is_cleared_only_wholly_inside_an_allowed_value(pat, text, found
     (r"\Bzorblax", "xZorblax Roe", True),
     (r"\Broe", "xZorblax Roe", False),                          # \B holds inside the value itself
     ("zorblax roe", "Zorblax Roe x", False),
+    ("zorblax roe(?:x(?!(?!corp)))??", "Zorblax Roexcorp", True),  # a doubly negated lookahead is one
+    ("zorblax roe(?!x)", "Zorblax Roe", True),                # any lookaround turns clearing off: (?!
+    ("(?<![a-z])zorblax roe", "Zorblax Roe", True),           # (?<!
+    ("(?<=)zorblax roe", "Zorblax Roe", True),                # (?<=
 ])
 def test_an_allowed_value_clears_no_match_that_needs_the_text_around_it(pat, text, found):
     assert deny.hit(re.compile(pat, re.I), text, ["Zorblax Roe"]) is found
