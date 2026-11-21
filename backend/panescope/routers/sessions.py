@@ -286,7 +286,7 @@ def _projects_cwd(cwd: str) -> str | None:
 
 
 MAX_SUGGEST = 50          # folders offered at most
-MAX_SCAN = 10_000         # names that match the typed start checked in one folder at most
+MAX_SCAN = 10_000         # folders that match the typed start collected from one folder at most
 MAX_READ = 200_000        # names read from one folder at most (a huge folder cannot stall the call)
 
 
@@ -333,12 +333,13 @@ def suggest_dirs(text: str) -> list[str]:
                 n = e.name
                 if not n.startswith(start) or (n.startswith(".") and not start.startswith(".")):
                     continue
-                checked += 1
                 try:
-                    if e.is_dir():   # follows a symlink; where it leads is judged by _accepted below
-                        names.append(n)
+                    if not e.is_dir():   # follows a symlink; where it leads is judged by _accepted below
+                        continue
                 except OSError:
                     continue
+                checked += 1   # folders only: the files of a large folder never hide its folders
+                names.append(n)
     except (OSError, ValueError):
         return []
     out: list[str] = []

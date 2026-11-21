@@ -116,6 +116,15 @@ def test_match_after_many_other_names_is_found(world, monkeypatch):
     assert len(suggest_dirs("~/big/")) <= 3
 
 
+def test_files_never_hide_the_folders(world, monkeypatch):
+    big = world / "home" / "big"
+    (big / "zz").mkdir(parents=True)
+    for i in range(200):
+        (big / f"file{i:03d}").write_text("")
+    monkeypatch.setattr(sessions, "MAX_SCAN", 5)   # the bound counts folders, not the files beside them
+    assert check("~/big/") == ["~/big/zz"]
+
+
 def test_at_most_fifty(world):
     many = world / "home" / "many"
     for i in range(80):
