@@ -1,0 +1,153 @@
+"""Folder suggestions for the new-session dialog (``GET /api/sessions/dirs``).
+
+The route reads folder names under the home folder, so its confinement is the point: it may offer only
+what ``POST /api/sessions`` accepts as a directory (``_resolve_cwd``, D61), and anything else is an empty
+list that never tells whether a path exists.
+"""
+import os
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from panescope.config import Settings
+from panescope.main import create_app
+from panescope.routers import sessions
+from panescope.routers.sessions import _accepted, suggest_dirs
+from tests.conftest import ORIGIN, SECRET
+
+GOOD = {"X-Panescope-Secret": SECRET}
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A home folder, a projects root and an outside folder, side by side under tmp_path."""
+    home, root, outside, other = (tmp_path / n for n in ("home", "root", "outside", "other"))
+    for d in ("work/alpha", "work/Beta", "work/.hid", "work/gamma/deep"):
+        (home / d).mkdir(parents=True)
+    (home / "work" / "file.txt").write_text("x")
+    (home / "work" / "alphafile").write_text("x")
+    (outside / "secret").mkdir(parents=True)
+    (other / "x").mkdir(parents=True)
+    (home / "out").symlink_to(outside)             # a symlink out of the home folder
+    (home / "inlink").symlink_to(home / "work")    # a symlink that stays inside
+    (home / "work" / "loop").symlink_to(home / "work" / "loop")   # a link to itself
+    (root / "proj" / "sub").mkdir(parents=True)
+    (root / "data").symlink_to(outside)            # a symlink inside a projects root: offered (D61)
+    (tmp_path / "rootx" / "y").mkdir(parents=True)  # a sibling with the root's name as a prefix
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sessions, "HOME", home)
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", str(root))
+    return tmp_path
+
+
+def check(text: str) -> list[str]:
+    """``suggest_dirs`` plus the property itself: every offer is accepted by the create route."""
+    got = suggest_dirs(text)
+    for p in got:
+        assert _accepted(p) is not None, p
+    return got
+
+
+# --- what is offered --------------------------------------------------------------------------------
+
+def test_home_folders(world):
+    assert check("~/") == ["~/inlink", "~/work"]   # "out" leads out of the home folder
+    assert check(f"{world}/home/w") == [f"{world}/home/work"]
+
+
+def test_start_of_name_and_case_insensitive_order(world):
+    assert check("~/work/") == ["~/work/alpha", "~/work/Beta", "~/work/gamma"]
+    assert check("~/work/a") == ["~/work/alpha"]   # a file with the same start is not a folder
+    assert check("~/work/gamma/") == ["~/work/gamma/deep"]
+    assert check("~/inlink/") == ["~/inlink/alpha", "~/inlink/Beta", "~/inlink/gamma"]
+
+
+def test_hidden_only_when_typed_with_a_dot(world):
+    assert "~/work/.hid" not in check("~/work/")
+    assert check("~/work/.") == ["~/work/.hid"]
+
+
+def test_symlink_inside_projects_root_is_offered(world):
+    root = f"{world}/root"
+    assert check(f"{root}/") == [f"{root}/data", f"{root}/proj"]
+    assert check(f"{root}/data/") == [f"{root}/data/secret"]   # D61: lexical inside the root
+    assert check(f"{root}/proj/") == [f"{root}/proj/sub"]
+
+
+def test_at_most_fifty(world):
+    many = world / "home" / "many"
+    for i in range(80):
+        (many / f"d{i:03d}").mkdir(parents=True)
+    got = check("~/many/")
+    assert len(got) == 50 and got == sorted(got) and got[0] == "~/many/d000"
+
+
+# --- what is never offered: all give an empty list --------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "/etc/", "/", "/e", "/proc/self/", "/root/",                       # outside the home folder and the roots
+    "~/out/", "~/out/s", "~/o/",                                       # a symlink out of the home folder
+    "~/../", "~/work/../", "~/work/..", "~/work/../../other/", "~/./work/",   # .. and .
+    "~/work\0/", "~/\0", "\0/",                                        # a NUL
+    "~/" + "a/" * 2100, "~/" + "a" * 5000, "/" + "x" * 300 + "/",      # very long paths and names
+    "~/work/file.txt/", "~/work/alphafile/",                           # a file instead of a folder
+    "~/missing/", "~/work/loop/",                                      # missing; a link loop
+    "work/", "home/", "", "~", "alpha",                                # relative, empty, no folder typed
+    "~nobody-such-user/", "~root/",                                    # another user's home
+])
+def test_refused_gives_empty(world, text):
+    assert suggest_dirs(text) == []
+
+
+def test_outside_listed_by_path(world):
+    for d in ("outside", "other", "rootx"):
+        assert suggest_dirs(f"{world}/{d}/") == []
+    assert suggest_dirs(f"{world}/home/out/") == []
+    assert suggest_dirs(f"{world}/root/../other/") == []
+    assert suggest_dirs(f"{world}/root/proj/../../other/") == []
+    assert suggest_dirs(f"{world}/root//proj/") == []          # D48: an empty component
+    assert suggest_dirs(f"{world}/roo") == []                   # the root's parent is not listed
+
+
+def test_out_link_not_offered_from_its_parent(world):
+    assert all("out" not in Path(p).name for p in check("~/"))
+    assert check("~/ou") == []
+
+
+def test_unreadable_folder_gives_empty(world):
+    locked = world / "home" / "locked"
+    (locked / "x").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("running as root: permissions do not apply")
+        assert suggest_dirs("~/locked/") == []
+    finally:
+        locked.chmod(0o755)
+
+
+# --- the route ---------------------------------------------------------------------------------------
+
+@pytest.fixture
+def client(world):
+    return TestClient(create_app(Settings(secret=SECRET, allowed_origin=ORIGIN)))
+
+
+def test_route_answers(client, world):
+    r = client.get("/api/sessions/dirs", params={"path": "~/work/"}, headers=GOOD)
+    assert r.status_code == 200
+    assert r.json() == {"dirs": ["~/work/alpha", "~/work/Beta", "~/work/gamma"]}
+
+
+@pytest.mark.parametrize("path", ["/etc/", "/nonexistent-folder-xyz/", "~/missing/", "~/out/", "~/work/file.txt/",
+                                  "a" * 10000, "~/\x00", ""])
+def test_route_never_tells_whether_a_path_exists(client, path):
+    r = client.get("/api/sessions/dirs", params={"path": path}, headers=GOOD)
+    assert r.status_code == 200 and r.json() == {"dirs": []}
+    assert path not in r.text or path == ""
+
+
+def test_route_without_path(client):
+    r = client.get("/api/sessions/dirs", headers=GOOD)
+    assert r.status_code == 200 and r.json() == {"dirs": []}

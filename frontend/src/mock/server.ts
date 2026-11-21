@@ -656,6 +656,16 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     if (method === "GET" && p === "/api/health") return json(200, { ok: true, host: "demo", uptime_s: 1234.5, version: "mock" });
     if (method === "GET" && p === "/api/whoami") return json(200, { email: "mock@example.com", via: "google", mode: "proxy" });
     if (method === "GET" && p === "/api/sessions") return json(200, snapshotOf([srv]));
+    if (method === "GET" && p === "/api/sessions/dirs") {
+      // the new-session dialog's folders: a small invented tree under the home folder
+      const tree: Record<string, string[]> = { "": ["Projects", "data", "notes"], "/Projects": ["api", "notebooks", "webapp"], "/Projects/webapp": ["src", "tests"] };
+      const t = url.searchParams.get("path") ?? "";
+      const cut = t.lastIndexOf("/") + 1;
+      const [base, start] = [t.slice(0, cut), t.slice(cut)];
+      const key = base.replace(/^~/, HOME).replace(/\/+$/, "");
+      const names = key === HOME || key.startsWith(HOME + "/") ? tree[key.slice(HOME.length)] ?? [] : [];
+      return json(200, { dirs: names.filter((n) => n.startsWith(start)).map((n) => base + n) });
+    }
     if (method === "GET" && (m = /^\/api\/panes\/(\d+)\/capture$/.exec(p))) {
       const pane = findPane(m[1]!, srv);
       if (!pane) return json(404, { detail: "unknown pane" });

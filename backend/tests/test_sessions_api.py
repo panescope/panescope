@@ -22,6 +22,7 @@ MUT = {**GOOD, "Origin": ORIGIN}
 
 ROUTES = [
     ("GET", "/api/sessions", None),
+    ("GET", "/api/sessions/dirs?path=~/", None),
     ("GET", "/api/panes/1/capture", None),
     ("POST", "/api/panes/1/keys", {"keys": ["C-c"]}),
     ("POST", "/api/sessions", {"name": "pstest-ev-x"}),

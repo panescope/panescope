@@ -138,6 +138,8 @@ export const api = {
   /** ``server`` null: the default server (no parameter, as before). */
   newSession: (name: string, cwd: string, preset: Preset, server: string | null = null) =>
     call<{ session: Session }>("POST", `/api/sessions${srv(server)}`, { name, cwd, preset }),
+  /** The folders under a typed directory that a new session would accept (``[]`` for anything else). */
+  sessionDirs: (path: string) => call<{ dirs: string[] }>("GET", `/api/sessions/dirs?path=${encodeURIComponent(path)}`),
   renameSession: (sessionId: string, name: string) =>
     call<{ ok: true }>("PATCH", `/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`, { name }),
   renameWindow: (windowId: string, name: string) =>

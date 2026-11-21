@@ -285,6 +285,65 @@ def _projects_cwd(cwd: str) -> str | None:
     return cwd
 
 
+MAX_SUGGEST = 50          # folders offered at most
+MAX_SCAN = 10_000         # entries read from one folder at most (a huge folder cannot stall the call)
+
+
+def _accepted(cwd: str) -> str | None:
+    """What ``POST /api/sessions`` would use for ``cwd``, or None where it would refuse."""
+    try:
+        return _resolve_cwd(cwd)
+    except (HTTPException, OSError, ValueError):
+        return None
+
+
+def suggest_dirs(text: str) -> list[str]:
+    """The folders under what is typed that a new session would accept as its directory.
+
+    ``text`` (absolute or ``~``) is split at its last ``/`` into a folder and the start of a name. The
+    folder must itself be accepted by ``_resolve_cwd``, so nothing outside the home folder and the
+    projects roots is ever listed, and each offer ``<folder>/<name>`` is checked by ``_resolve_cwd`` again
+    before it is offered: a symlink out of the home folder is left out, one inside a projects root stays
+    (D61). Every refusal, error or odd input gives ``[]``, so the answer never tells whether a path
+    exists. Hidden folders only when the typed name starts with a dot. Sorted, at most ``MAX_SUGGEST``."""
+    if (not isinstance(text, str) or "\0" in text or len(text) > 4096 or "/" not in text
+            or not text.startswith(("/", "~"))):
+        return []
+    cut = text.rindex("/") + 1
+    base, start = text[:cut], text[cut:]
+    if start == ".." or any(p in (".", "..") for p in base.split("/")):
+        return []
+    if not os.path.isabs(os.path.expanduser(base)):   # "~nosuchuser/" stays relative: never the process's cwd
+        return []
+    folder = _accepted(base.rstrip("/") or "/")
+    if folder is None:
+        return []
+    names: list[str] = []
+    try:
+        with os.scandir(folder) as it:
+            for i, e in enumerate(it):
+                if i >= MAX_SCAN:
+                    break
+                n = e.name
+                if not n.startswith(start) or (n.startswith(".") and not start.startswith(".")):
+                    continue
+                try:
+                    if e.is_dir():   # follows a symlink; where it leads is judged by _accepted below
+                        names.append(n)
+                except OSError:
+                    continue
+    except (OSError, ValueError):
+        return []
+    out: list[str] = []
+    for n in sorted(names, key=lambda s: (s.lower(), s)):
+        cand = base + n
+        if _accepted(cand) is not None:
+            out.append(cand)
+            if len(out) >= MAX_SUGGEST:
+                break
+    return out
+
+
 def _changed(on: On) -> None:
     if on.svc is not None:
         on.svc.model.structure_changed()
@@ -317,6 +376,13 @@ async def _snapshot(app, on: On) -> dict:
 @api.get("/sessions")
 async def list_sessions(request: Request, on: On = Depends(on_server)) -> dict:
     return _tagged(request.app, on, await _snapshot(request.app, on))
+
+
+@api.get("/sessions/dirs")
+async def session_dirs(path: str = Query("")) -> dict:
+    """Folder suggestions for the new-session dialog: only what ``POST /api/sessions`` would accept,
+    ``[]`` for anything else (``suggest_dirs``). No constraint on the Query: a 422 would echo the value."""
+    return {"dirs": await asyncio.to_thread(suggest_dirs, path)}
 
 
 @api.get("/panes/{n}/capture")

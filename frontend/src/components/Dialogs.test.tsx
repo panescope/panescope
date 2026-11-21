@@ -29,9 +29,13 @@ function type(input: HTMLInputElement, value: string) {
 describe("expandHome", () => {
   it("uses the given home", () => {
     expect(expandHome("~", "/home/alice")).toBe("/home/alice");
-    expect(expandHome(" ~/Projects/webapp/ ", "/home/alice/")).toBe("/home/alice/Projects/webapp/");
+    // a trailing slash goes in every form (a completed folder ends in one; "<root>/proj/" is refused, D61)
+    expect(expandHome(" ~/Projects/webapp/ ", "/home/alice/")).toBe("/home/alice/Projects/webapp");
+    expect(expandHome("~/", "/home/alice")).toBe("/home/alice");
     expect(expandHome("/srv/x/", "/home/alice")).toBe("/srv/x");
+    expect(expandHome("/", "/home/alice")).toBe("/");
     expect(expandHome("~/x", "/")).toBe("/x");
+    expect(expandHome("~/x/", null)).toBe("~/x");
   });
   it("leaves ~ to the backend while the home is unknown", () => {
     expect(expandHome("~/Projects/webapp", null)).toBe("~/Projects/webapp");
@@ -39,10 +43,13 @@ describe("expandHome", () => {
   });
 });
 
+const offers = () => Array.from(document.querySelectorAll('[role="option"]')).map((o) => o.textContent);
+
 describe("NewSessionDialog with home /home/alice", () => {
   let host: HTMLDivElement;
   let root: Root;
   beforeEach(() => {
+    vi.spyOn(api, "sessionDirs").mockResolvedValue({ dirs: [] });
     setInstance(alice);
     host = document.createElement("div");
     document.body.appendChild(host);
@@ -65,8 +72,10 @@ describe("NewSessionDialog with home /home/alice", () => {
     const [name, cwd] = Array.from(host.ownerDocument.querySelectorAll<HTMLInputElement>("input")) as [HTMLInputElement, HTMLInputElement];
     expect(cwd.value).toBe("~/Projects/");
     expect(document.body.textContent).toContain("Must exist under /home/alice.");
-    const options = Array.from(document.querySelectorAll("#panescope-project-dirs option")).map((o) => o.getAttribute("value"));
-    expect(options).toEqual(["~/Projects/webapp", "/srv/shared"]);
+    // an empty field offers the project paths, as the old datalist did
+    act(() => cwd.focus());
+    act(() => type(cwd, ""));
+    expect(offers()).toEqual(["~/Projects/webapp", "/srv/shared"]);
 
     act(() => {
       type(name, "exp-42");
@@ -105,7 +114,7 @@ describe("NewSessionDialog with home /home/alice", () => {
     await act(async () => {
       document.querySelector<HTMLFormElement>("form")!.requestSubmit();
     });
-    expect(post).toHaveBeenCalledWith("exp-2", "/home/alice/Projects/", "shell", "lab");
+    expect(post).toHaveBeenCalledWith("exp-2", "/home/alice/Projects", "shell", "lab");
   });
 
   it("on a picked server other than the default posts to it and says so in the title", async () => {
@@ -118,7 +127,97 @@ describe("NewSessionDialog with home /home/alice", () => {
     await act(async () => {
       document.querySelector<HTMLFormElement>("form")!.requestSubmit();
     });
-    expect(post).toHaveBeenCalledWith("x1", "/home/alice/Projects/", "shell", "lab");
+    expect(post).toHaveBeenCalledWith("x1", "/home/alice/Projects", "shell", "lab");
+  });
+});
+
+describe("NewSessionDialog: the folders under what is typed", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 200))));
+  const key = (el: HTMLElement, k: string, shiftKey = false) =>
+    act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true })));
+  let dirs: ReturnType<typeof vi.fn>;
+  let closed: ReturnType<typeof vi.fn>;
+  let cwd: HTMLInputElement;
+
+  beforeEach(async () => {
+    setInstance(alice);
+    const tree: Record<string, string[]> = {
+      "~/Projects/": ["~/Projects/api", "~/Projects/webapp"],
+      "~/Projects/w": ["~/Projects/webapp"],
+      "~/Projects/webapp/": ["~/Projects/webapp/src"],
+    };
+    dirs = vi.fn(async (p: string) => ({ dirs: tree[p] ?? [] }));
+    vi.spyOn(api, "sessionDirs").mockImplementation(dirs as never);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    closed = vi.fn();
+    act(() => root.render(<NewSessionDialog projectPaths={["/srv/shared"]} existingNames={[]} onClose={closed as never} />));
+    cwd = document.querySelectorAll<HTMLInputElement>("input")[1]!;
+    act(() => cwd.focus());
+    await wait();
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("offers what the route answers for the text, and only that", async () => {
+    expect(dirs).toHaveBeenLastCalledWith("~/Projects/");
+    expect(offers()).toEqual(["~/Projects/api", "~/Projects/webapp"]);
+    expect(cwd.getAttribute("aria-expanded")).toBe("true");
+    act(() => type(cwd, "~/Projects/w"));
+    expect(offers()).toEqual([]); // the answer for the old text is not shown for the new one
+    await wait();
+    expect(offers()).toEqual(["~/Projects/webapp"]);
+    act(() => type(cwd, "/etc/"));
+    await wait();
+    expect(dirs).toHaveBeenLastCalledWith("/etc/");
+    expect(offers()).toEqual([]);
+    expect(cwd.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("Tab completes the first, arrows and Enter the chosen one, and the next level follows", async () => {
+    key(cwd, "Tab");
+    expect(cwd.value).toBe("~/Projects/api/");
+    act(() => type(cwd, "~/Projects/"));
+    await wait();
+    key(cwd, "ArrowDown");
+    key(cwd, "ArrowDown");
+    expect(cwd.getAttribute("aria-activedescendant")).toBe(document.querySelectorAll('[role="option"]')[1]!.id);
+    key(cwd, "Enter");
+    expect(cwd.value).toBe("~/Projects/webapp/");
+    await wait();
+    expect(offers()).toEqual(["~/Projects/webapp/src"]);
+    key(cwd, "ArrowUp"); // from the field up wraps to the last
+    expect(document.querySelector('[aria-selected="true"]')!.textContent).toBe("~/Projects/webapp/src");
+  });
+
+  it("a tap completes; Escape closes the list and not the dialog; Enter without a choice submits", async () => {
+    const post = vi.spyOn(api, "newSession").mockResolvedValue({ session: {} as never });
+    const opt = document.querySelectorAll<HTMLElement>('[role="option"]')[1]!;
+    act(() => void opt.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+    expect(cwd.value).toBe("~/Projects/webapp/");
+    expect(document.activeElement).toBe(cwd);
+    await wait();
+    key(cwd, "Escape");
+    expect(offers()).toEqual([]);
+    expect(closed).not.toHaveBeenCalled();
+    act(() => type(document.querySelectorAll<HTMLInputElement>("input")[0]!, "exp-1"));
+    await act(async () => {
+      document.querySelector<HTMLFormElement>("form")!.requestSubmit();
+    });
+    expect(post).toHaveBeenCalledWith("exp-1", "/home/alice/Projects/webapp", "shell", null);
+  });
+
+  it("a failed call offers nothing", async () => {
+    dirs.mockRejectedValue(new Error("offline"));
+    act(() => type(cwd, "~/Projects/webapp/"));
+    await wait();
+    expect(offers()).toEqual([]);
   });
 });
 
@@ -130,6 +229,7 @@ describe("NewSessionDialog under periodic parent re-renders", () => {
   let root: Root;
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(api, "sessionDirs").mockResolvedValue({ dirs: [] });
     setInstance(alice);
     host = document.createElement("div");
     document.body.appendChild(host);

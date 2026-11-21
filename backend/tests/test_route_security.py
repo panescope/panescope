@@ -73,6 +73,7 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     # the sessions routes and terminals, also with ?server= (the tmux server picked)
     "GET /api/sessions": [("GET", "/api/sessions"), ("GET", "/api/sessions?server=other")],
     "POST /api/sessions": [("POST", "/api/sessions"), ("POST", "/api/sessions?server=other")],
+    "GET /api/sessions/dirs": [("GET", "/api/sessions/dirs?path=~/")],  # the new-session dialog's folders
     "GET /api/panes/{n}/capture": [("GET", "/api/panes/1/capture"), ("GET", "/api/panes/1/capture?server=other")],
     "POST /api/panes/{n}/keys": [("POST", "/api/panes/1/keys"), ("POST", "/api/panes/1/keys?server=other")],
     "PATCH /api/sessions/{n}": [("PATCH", "/api/sessions/1"), ("PATCH", "/api/sessions/1?server=other")],

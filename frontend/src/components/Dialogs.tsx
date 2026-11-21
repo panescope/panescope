@@ -4,6 +4,7 @@ import { api, errorText } from "../api/client";
 import { NAME_RE, PRESETS, type Preset, type ServerInfo } from "../api/types";
 import { useInstance } from "../state/instance";
 import { tildify } from "../lib/format";
+import { DirField } from "./DirField";
 import { Modal } from "./Modal";
 
 export type DialogSpec =
@@ -18,13 +19,15 @@ export function nameError(name: string): string | null {
   return null;
 }
 
-/** "~/x" → "<home>/x" with the instance's home (P9). Home unknown: "~" stays, the backend expands it. */
+/** "~/x" → "<home>/x" with the instance's home (P9). Home unknown: "~" stays, the backend expands it.
+ *  Trailing slashes go in every form: a completed folder ends in "/", and a path inside a projects
+ *  root is checked as typed (D61), where "proj/" is refused. */
 export function expandHome(p: string, home: string | null): string {
-  const t = p.trim();
+  const t = p.trim().replace(/\/+$/, "");
   const h = home ? home.replace(/\/+$/, "") || "/" : null;
   if (h && t === "~") return h;
   if (h && t.startsWith("~/")) return (h === "/" ? "" : h) + t.slice(1);
-  return t.replace(/\/+$/, "") || "/";
+  return t || "/";
 }
 
 function useAction() {
@@ -129,16 +132,13 @@ export function NewSessionDialog({
           <input className="input w-full font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. exp-42" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
           {nErr && <span className="mt-1 block text-xs text-red-600 dark:text-red-400">{nErr}</span>}
         </label>
-        <label className="block">
-          <span className="label">Working directory</span>
-          <input className="input w-full font-mono" value={cwd} onChange={(e) => setCwd(e.target.value)} list="panescope-project-dirs" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
-          <datalist id="panescope-project-dirs">
-            {suggestions.map((s) => (
-              <option key={s} value={s} />
-            ))}
-          </datalist>
+        <div>
+          <label className="label" htmlFor="panescope-new-cwd">
+            Working directory
+          </label>
+          <DirField inputId="panescope-new-cwd" value={cwd} onChange={setCwd} empty={suggestions} />
           <span className="mt-1 block text-xs text-slate-500">{cwdHint ?? `Must exist under ${home ?? "your home directory"}.`}</span>
-        </label>
+        </div>
         <fieldset>
           <legend className="label">Start with</legend>
           <div className="grid grid-cols-4 gap-1.5">
