@@ -4,6 +4,7 @@ import { vi } from "vitest";
 import type { Alarm, Alarms } from "../api/system";
 import { AlarmBadge, CriticalBanner } from "./Alarms";
 import AlarmList from "./AlarmList";
+import { BANNER_KEY, bannerKey } from "../state/alarms";
 
 const api = vi.hoisted(() => ({ muteAlarm: vi.fn(), unmuteAlarm: vi.fn() }));
 vi.mock("../api/alarms", () => ({ ...api, fetchAlarms: vi.fn() }));
@@ -63,6 +64,22 @@ describe("alarms in the shell", () => {
     act(() => root.render(<CriticalBanner alarms={answer([al(1, "ram_in_use", "CRITICAL", 100), al(3, "gpu_hot", "CRITICAL", 300)])} />));
     expect(bar()!.textContent).toContain("gpu hot");
     expect(bar()!.textContent).toContain("ram in use");
+  });
+
+  it("a bar closed in another tab of this browser closes here too, without a reload", () => {
+    const crit = al(1, "ram_in_use", "CRITICAL", 100);
+    const one = answer([crit]);
+    act(() => root.render(<CriticalBanner alarms={one} />));
+    expect(bar()).not.toBeNull();
+    // the other tab writes the closed set; this tab only hears the storage event
+    const value = JSON.stringify([bannerKey(crit)]);
+    window.localStorage.setItem(BANNER_KEY, value);
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: BANNER_KEY, newValue: value })));
+    expect(bar()).toBeNull();
+    // the other tab clearing the storage brings the bar back
+    window.localStorage.clear();
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: null })));
+    expect(bar()).not.toBeNull();
   });
 
   it("the list mutes with a time, groups muted alarms and unmutes", async () => {

@@ -1,7 +1,7 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Bell, OctagonAlert, X } from "lucide-react";
 import type { Alarms } from "../api/system";
-import { alarmTitle, badgeState, bannerShown, readClosed, writeClosed } from "../state/alarms";
+import { alarmTitle, BANNER_KEY, badgeState, bannerShown, readClosed, writeClosed } from "../state/alarms";
 
 // The list (and the modal) load on first open; the badge and banner are in the shell.
 const AlarmList = lazy(() => import("./AlarmList"));
@@ -42,6 +42,14 @@ export function AlarmBadge({ alarms, error, onChanged }: { alarms: Alarms | null
  *  in this browser for the alarms it shows; a critical alarm that was not among them brings it back. */
 export function CriticalBanner({ alarms }: { alarms: Alarms | null }) {
   const [closed, setClosed] = useState<string[]>(readClosed);
+  // Another tab of this browser closed the bar: follow it without a reload.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === BANNER_KEY || e.key === null) setClosed(readClosed());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   const crit = badgeState(alarms).banner;
   if (!bannerShown(crit, closed)) return null;
   return (

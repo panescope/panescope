@@ -103,6 +103,12 @@ def _sorted(held: list[dict]) -> list[dict]:
     return sorted(held, key=lambda m: (m["name"], m["chart"]))
 
 
+def _unsaved(e: OSError) -> HTTPException:
+    log.warning("could not save the alarm mutes: %s", e)
+    return HTTPException(503, f"the change was not saved: the alarm mutes file in the state folder "
+                              f"cannot be written ({e.strerror or e})")
+
+
 @api.post("/alarms/mute")
 async def alarm_mute(request: Request, body: MuteBody) -> dict:
     """Mute one alarm for the whole instance (by Netdata name and chart); audited."""
@@ -111,6 +117,8 @@ async def alarm_mute(request: Request, body: MuteBody) -> dict:
         held = await asyncio.to_thread(partial(mutes.mute, body.name, body.chart, body.duration))
     except mutes.TooMany as e:
         raise HTTPException(409, str(e)) from None
+    except OSError as e:
+        raise _unsaved(e) from None
     until = next(m["until"] for m in held if (m["name"], m["chart"]) == (body.name, body.chart))
     audit(request, "alarms.mute", name=body.name, chart=body.chart,
           duration=body.duration or "until_unmuted", until=until)
@@ -121,6 +129,9 @@ async def alarm_mute(request: Request, body: MuteBody) -> dict:
 async def alarm_unmute(request: Request, body: UnmuteBody) -> dict:
     """Remove one alarm's mute (no error when it had none); audited."""
     _check_text(body.name, body.chart)
-    held = await asyncio.to_thread(partial(mutes.unmute, body.name, body.chart))
+    try:
+        held = await asyncio.to_thread(partial(mutes.unmute, body.name, body.chart))
+    except OSError as e:
+        raise _unsaved(e) from None
     audit(request, "alarms.unmute", name=body.name, chart=body.chart)
     return {"mutes": _sorted(held)}

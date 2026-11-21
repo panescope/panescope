@@ -6,8 +6,9 @@
   unmuted".
 * Written atomically (the overrides store's writer). Expired mutes are ignored on read and
   dropped on the next write.
-* A file that cannot be read or parsed means no mutes and a warning on the alarms answer, never a
-  failed alarms call. The next mute or unmute keeps the broken file beside the new one
+* A file that cannot be read or parsed, is larger than ``MAX_BYTES``, holds more than ``MAX_MUTES``
+  entries or has a format other than ``"v": 1`` means no mutes and a warning on the alarms answer,
+  never a failed alarms call. The next mute or unmute keeps the broken file beside the new one
   (``alarm-mutes.json.broken``) instead of overwriting it silently.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -28,6 +30,9 @@ FILE_NAME = "alarm-mutes.json"
 DURATIONS = {"1h": 3600, "8h": 8 * 3600, "1d": 86400}   # None = until unmuted
 MAX_MUTES = 200
 MAX_LEN = 255
+FORMAT = 1
+MAX_TIME = 2**53              # a Unix time the browser holds exactly
+MAX_BYTES = 2 * 1024 * 1024   # MAX_MUTES entries with the longest escaped names fit well inside
 _lock = threading.Lock()
 _warned: str | None = None   # the last warning logged, so a broken file is logged once, not per poll
 
@@ -41,34 +46,69 @@ def state_path() -> Path:
 
 
 def valid_text(s: object) -> bool:
-    return isinstance(s, str) and 0 < len(s) <= MAX_LEN and all(32 <= ord(c) != 127 for c in s)
+    """Printable text, 1 to 255 long: no control, format (bidi), separator or unassigned
+    character; the plain space is the only blank allowed (``str.isprintable``)."""
+    return isinstance(s, str) and 0 < len(s) <= MAX_LEN and s.isprintable()
+
+
+def _stamp(v: object) -> bool:
+    """A Unix time the browser holds exactly: an int (not a bool), 0 to 2**53."""
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_TIME
 
 
 def _entry(m: object) -> dict | None:
     if not isinstance(m, dict) or not valid_text(m.get("name")) or not valid_text(m.get("chart")):
         return None
     until, at = m.get("until"), m.get("at", 0)
-    if until is not None and (isinstance(until, bool) or not isinstance(until, int)):
+    if until is not None and not _stamp(until):
         return None
-    if isinstance(at, bool) or not isinstance(at, int):
+    if not _stamp(at):
         at = 0
     return {"name": m["name"], "chart": m["chart"], "until": until, "at": at}
 
 
-def _read(path: Path) -> tuple[list[dict], str | None]:
-    """(entries that fit, a warning); expired ones are still in the list."""
+def _read_capped(path: Path) -> bytes | None:
+    """The file's bytes, or None when it is larger than ``MAX_BYTES``. Opened without blocking, so
+    a FIFO in its place cannot hang the call; anything but a regular file is an ``OSError``."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
-        raw = path.read_bytes()
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(0, "not a regular file")
+        chunks, left = [], MAX_BYTES + 1
+        while left > 0:
+            b = os.read(fd, min(left, 1 << 16))
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+        raw = b"".join(chunks)
+        return None if len(raw) > MAX_BYTES else raw
+    finally:
+        os.close(fd)
+
+
+def _read(path: Path) -> tuple[list[dict], str | None]:
+    """(entries that fit, a warning); expired ones are still in the list. No content of the file
+    raises: anything this module could not have written is a warning."""
+    try:
+        raw = _read_capped(path)
     except FileNotFoundError:
         return [], None
     except OSError as e:
         return [], f"the alarm mutes file {path} cannot be read ({e.strerror or e}); no alarm is muted"
+    if raw is None:
+        return [], f"the alarm mutes file {path} is larger than {MAX_BYTES} bytes; no alarm is muted"
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (ValueError, RecursionError, MemoryError):   # UnicodeDecodeError is a ValueError
         return [], f"the alarm mutes file {path} is not valid JSON; no alarm is muted"
     if not isinstance(data, dict) or not isinstance(data.get("mutes"), list):
         return [], f"the alarm mutes file {path} has an unexpected shape; no alarm is muted"
+    v = data.get("v")
+    if isinstance(v, bool) or v != FORMAT:
+        return [], f"the alarm mutes file {path} has a format this version does not know; no alarm is muted"
+    if len(data["mutes"]) > MAX_MUTES:
+        return [], f"the alarm mutes file {path} holds more than {MAX_MUTES} mutes; no alarm is muted"
     out, seen = [], set()
     for m in data["mutes"]:
         e = _entry(m)
@@ -93,7 +133,7 @@ def load(path: Path | None = None) -> tuple[list[dict], str | None]:
 
 
 def _write(path: Path, entries: list[dict]) -> None:
-    body = json.dumps({"v": 1, "mutes": entries}, indent=1, sort_keys=True).encode() + b"\n"
+    body = json.dumps({"v": FORMAT, "mutes": entries}, indent=1, sort_keys=True).encode() + b"\n"
     _atomic_write(path, body)
 
 

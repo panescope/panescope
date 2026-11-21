@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 
 import pytest
 
@@ -190,6 +191,100 @@ def test_unreadable_state_file_is_a_warning(client, state):
     state.mkdir(parents=True)   # a folder where the file should be
     body = alarms(client)
     assert body["mutes"] == [] and body["mutes_warning"]
+
+
+DEEP = 100_000
+ENTRY = '{"name": "cpu_hot", "chart": "system.cpu", "until": null, "at": 1}'
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param(b'{"v": 1, "mutes": ' + b"[" * DEEP + b"]" * DEEP + b"}", id="nested-at-the-top"),
+    pytest.param(('{"v": 1, "mutes": [' + ENTRY + ', {"name": "a", "chart": "b", "x": '
+                  + "[" * DEEP + "]" * DEEP + "}]}").encode(), id="nested-inside-an-entry"),
+    pytest.param(b'{"v": 1, "mutes": [' + b'{"a": ' * DEEP + b"1" + b"}" * DEEP + b"]}", id="nested-objects"),
+    pytest.param(b'{"v": 2, "mutes": [' + ENTRY.encode() + b'], "more": 1}', id="unknown-format"),
+    pytest.param(b'{"mutes": [' + ENTRY.encode() + b"]}", id="no-format"),
+    pytest.param(b'{"v": true, "mutes": [' + ENTRY.encode() + b"]}", id="format-true"),
+    pytest.param(b'{"v": 1, "mutes": [' + b",".join([ENTRY.encode()] * (mutes.MAX_MUTES + 1)) + b"]}",
+                 id="more-than-max-mutes"),
+])
+def test_any_content_is_a_warning_never_a_failed_call(client, state, raw):
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_bytes(raw)
+    for _ in range(2):
+        body = alarms(client)   # 200, with the real alarms still counted
+        assert body["counts"] == {"warning": 2, "critical": 1, "muted": 0}
+        assert body["mutes"] == [] and "no alarm is muted" in body["mutes_warning"]
+    # the next mute sets the file aside and starts a clean one; so does the next unmute
+    assert mute(client, "ram_in_use", "system.ram").status_code == 200
+    assert state.with_name(state.name + ".broken").read_bytes() == raw
+    assert json.loads(state.read_text())["v"] == 1
+    body = alarms(client)
+    assert body["mutes_warning"] is None and body["counts"]["critical"] == 0
+    state.write_bytes(raw)
+    assert client.post("/api/system/alarms/unmute", json={"name": "a", "chart": "b"}, headers=MUT).status_code == 200
+    assert alarms(client)["mutes_warning"] is None
+
+
+def test_a_file_too_large_is_not_read(client, state, monkeypatch):
+    monkeypatch.setattr(mutes, "MAX_BYTES", 1000)
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"v": 1, "mutes": [{"name": "cpu_hot", "chart": "system.cpu",
+                                                     "until": None, "at": 1, "pad": "x" * 1000}]}))
+    body = alarms(client)
+    assert body["mutes"] == [] and "larger than 1000 bytes" in body["mutes_warning"]
+    assert mute(client, "cpu_hot", "system.cpu").status_code == 200
+    assert state.with_name(state.name + ".broken").exists()
+
+
+def test_the_largest_file_the_writer_makes_fits_the_cap(client, state):
+    long = "\U0001f525" * mutes.MAX_LEN   # each one written as a 12-byte escape pair
+    assert mutes.valid_text(long)
+    mutes._write(state, [{"name": f"{i:03d}" + long[3:], "chart": long, "until": 2**53, "at": 2**53}
+                         for i in range(mutes.MAX_MUTES)])
+    assert state.stat().st_size <= mutes.MAX_BYTES
+    assert len(alarms(client)["mutes"]) == mutes.MAX_MUTES
+
+
+def test_a_fifo_in_place_of_the_file_does_not_hang(client, state):
+    state.parent.mkdir(parents=True)
+    os.mkfifo(state)
+    body = alarms(client)
+    assert body["mutes"] == [] and "not a regular file" in body["mutes_warning"]
+    assert mute(client, "cpu_hot", "system.cpu").status_code == 200
+    assert alarms(client)["mutes_warning"] is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_unwritable_state_folder_answers_a_plain_reason(client, state):
+    state.parent.mkdir(parents=True)
+    state.parent.chmod(0o500)
+    try:
+        for route in ("mute", "unmute"):
+            r = client.post(f"/api/system/alarms/{route}", json={"name": "cpu_hot", "chart": "system.cpu"},
+                            headers=MUT)
+            assert r.status_code == 503
+            assert "cannot be written" in r.json()["detail"] and "Permission denied" in r.json()["detail"]
+        body = alarms(client)   # the alarms call is untouched
+        assert body["counts"] == {"warning": 2, "critical": 1, "muted": 0} and body["mutes_warning"] is None
+    finally:
+        state.parent.chmod(0o700)
+
+
+@pytest.mark.parametrize("bad", ["a\u0085b", "a‮b", "a​b", "a b", "a b", "a\ud800b"])
+def test_controls_and_bidi_are_not_printable(bad):
+    assert not mutes.valid_text(bad)
+    assert mutes.valid_text("disk_space./ hot")
+
+
+@pytest.mark.parametrize("stamp", [-1, 2**53 + 1, 10**400, 1.5])
+def test_times_outside_what_a_browser_holds_are_skipped(client, state, stamp):
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"v": 1, "mutes": [
+        {"name": "cpu_hot", "chart": "system.cpu", "until": stamp, "at": 1},
+        {"name": "ram_in_use", "chart": "system.ram", "until": None, "at": stamp},
+    ]}))
+    assert alarms(client)["mutes"] == [{"name": "ram_in_use", "chart": "system.ram", "until": None, "at": 0}]
 
 
 def test_entries_that_do_not_fit_are_skipped(client, state):
