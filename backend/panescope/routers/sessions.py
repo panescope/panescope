@@ -286,7 +286,8 @@ def _projects_cwd(cwd: str) -> str | None:
 
 
 MAX_SUGGEST = 50          # folders offered at most
-MAX_SCAN = 10_000         # entries read from one folder at most (a huge folder cannot stall the call)
+MAX_SCAN = 10_000         # names that match the typed start checked in one folder at most
+MAX_READ = 200_000        # names read from one folder at most (a huge folder cannot stall the call)
 
 
 def _accepted(cwd: str) -> str | None:
@@ -315,18 +316,24 @@ def suggest_dirs(text: str) -> list[str]:
         return []
     if not os.path.isabs(os.path.expanduser(base)):   # "~nosuchuser/" stays relative: never the process's cwd
         return []
-    folder = _accepted(base.rstrip("/") or "/")
+    # "~/" is judged as the dialog sends it at create (expandHome, the instance's home), so a folder
+    # lexically inside a projects root under the home folder (D61) is found in the "~" form too; the
+    # offers keep the typed form.
+    real = str(HOME).rstrip("/") + base[1:] if base.startswith("~/") else base
+    folder = _accepted(real.rstrip("/") or "/")
     if folder is None:
         return []
     names: list[str] = []
+    checked = 0
     try:
         with os.scandir(folder) as it:
             for i, e in enumerate(it):
-                if i >= MAX_SCAN:
+                if i >= MAX_READ or checked >= MAX_SCAN:
                     break
                 n = e.name
                 if not n.startswith(start) or (n.startswith(".") and not start.startswith(".")):
                     continue
+                checked += 1
                 try:
                     if e.is_dir():   # follows a symlink; where it leads is judged by _accepted below
                         names.append(n)
@@ -336,9 +343,8 @@ def suggest_dirs(text: str) -> list[str]:
         return []
     out: list[str] = []
     for n in sorted(names, key=lambda s: (s.lower(), s)):
-        cand = base + n
-        if _accepted(cand) is not None:
-            out.append(cand)
+        if _accepted(real + n) is not None:
+            out.append(base + n)
             if len(out) >= MAX_SUGGEST:
                 break
     return out

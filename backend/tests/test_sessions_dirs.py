@@ -42,10 +42,13 @@ def world(tmp_path, monkeypatch):
 
 
 def check(text: str) -> list[str]:
-    """``suggest_dirs`` plus the property itself: every offer is accepted by the create route."""
+    """``suggest_dirs`` plus the property itself: every offer is accepted by the create route, in the
+    form the dialog sends it (``expandHome``: a leading ``~/`` becomes the home folder)."""
     got = suggest_dirs(text)
+    home = str(sessions.HOME).rstrip("/")
     for p in got:
-        assert _accepted(p) is not None, p
+        sent = home + p[1:] if p.startswith("~/") else p
+        assert _accepted(sent) is not None, p
     return got
 
 
@@ -73,6 +76,44 @@ def test_symlink_inside_projects_root_is_offered(world):
     assert check(f"{root}/") == [f"{root}/data", f"{root}/proj"]
     assert check(f"{root}/data/") == [f"{root}/data/secret"]   # D61: lexical inside the root
     assert check(f"{root}/proj/") == [f"{root}/proj/sub"]
+
+
+@pytest.fixture
+def home_root(world, monkeypatch):
+    """The projects root under the home folder, configured in the "~" form (this instance's default)."""
+    home = world / "home"
+    proj = home / "Projects"
+    (proj / "p1").mkdir(parents=True)
+    (proj / "ext").symlink_to(world / "outside")   # a symlink out of the home folder, inside the root
+    (proj / "ext2").symlink_to("/")
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", "~/Projects")
+    return home
+
+
+def test_symlink_in_root_under_home_offered_in_tilde_form(home_root):
+    assert check("~/Projects/") == ["~/Projects/ext", "~/Projects/ext2", "~/Projects/p1"]
+    assert check(f"{home_root}/Projects/") == [f"{home_root}/Projects/{n}" for n in ("ext", "ext2", "p1")]
+    assert check("~/Projects/e") == ["~/Projects/ext", "~/Projects/ext2"]
+    assert check("~/Projects/ext/") == ["~/Projects/ext/secret"]          # one level inside the link
+    assert check(f"{home_root}/Projects/ext/") == [f"{home_root}/Projects/ext/secret"]
+    assert "~/Projects/ext2/etc" in check("~/Projects/ext2/e")             # D61: lexical inside the root
+
+
+@pytest.mark.parametrize("text", ["~/Projects/ext/../", "~/Projects//ext/", "~/Projects/../out/", "~/Projectsx/",
+                                  "~/out/", "~/Projects/missing/", "~/Projects/ext/secret/../../"])
+def test_tilde_root_refusals_stay_empty(home_root, text):
+    assert suggest_dirs(text) == []
+
+
+def test_match_after_many_other_names_is_found(world, monkeypatch):
+    big = world / "home" / "big"
+    for i in range(30):
+        (big / f"a{i:02d}").mkdir(parents=True)
+    (big / "zz").mkdir()
+    monkeypatch.setattr(sessions, "MAX_SCAN", 5)   # only names that match the typed start count
+    assert check("~/big/z") == ["~/big/zz"]
+    monkeypatch.setattr(sessions, "MAX_READ", 3)   # the hard bound on names read still holds
+    assert len(suggest_dirs("~/big/")) <= 3
 
 
 def test_at_most_fifty(world):
