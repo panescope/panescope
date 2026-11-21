@@ -56,7 +56,7 @@ GROUPS = ("average", "max")
 
 ALLOW = re.compile(r"""(?x)
     system\.(cpu|load|ram|io|net|cpu_some_pressure|io_some_pressure|memory_some_pressure)
-  | mem\.available
+  | mem\.(available|swap)
   | disk\.(sd[a-z]+|nvme\w+|dm-\d+(-\w+)?)
   | disk_space\./[\w./-]*
   | nvidia_smi\.gpu_gpu-[0-9a-f-]{36}_(gpu_utilization|memory_utilization|frame_buffer_memory_usage
@@ -145,6 +145,7 @@ LOG_MAX = 100
 
 SYSTEM_CHARTS = {"cpu": "system.cpu", "load": "system.load", "ram": "system.ram", "io": "system.io",
                  "net": "system.net", "mem_available": "mem.available"}
+SWAP_CHART = "mem.swap"
 
 
 def _clean_title(title: str, cid: str) -> str:
@@ -558,6 +559,8 @@ def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None
     users.sort(key=lambda u: u["name"])
 
     system = dict(SYSTEM_CHARTS)
+    if SWAP_CHART in charts:     # Netdata has no swap chart on a machine without swap
+        system["swap"] = SWAP_CHART
     return {"ts": int(time.time()), "gpus": gpu_out, "disks": disks, "mounts": mounts, "ifaces": ifaces,
             "containers": containers, "users": users, "system": system}
 

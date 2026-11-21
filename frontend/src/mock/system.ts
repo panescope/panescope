@@ -2,7 +2,7 @@
 // (deterministic waves, so live mode moves), alarms (2 WARNINGs; a CRITICAL with
 // ?critical=1 or panescopeMock.setCritical(true)), ~1,300 live processes, and a
 // recorded history, and the alarm mutes (kept in memory). Shapes follow api/system.ts exactly.
-import type { Alarm, AlarmEvent, AlarmMute, Alarms, Catalog, ChartData, HistProc, LiveProc, Series } from "../api/system";
+import type { Alarm, AlarmEvent, AlarmMute, Alarms, Catalog, ChartData, HistProc, LiveProc, Series, SwapInfo, SwapProc } from "../api/system";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -99,7 +99,7 @@ export function mockCatalog(): Catalog {
       name,
       charts: { cpu: `user.${name}_cpu_utilization`, mem: `user.${name}_mem_usage`, io: `user.${name}_disk_physical_io` },
     })),
-    system: { cpu: "system.cpu", load: "system.load", ram: "system.ram", io: "system.io", net: "system.net", mem_available: "mem.available" },
+    system: { cpu: "system.cpu", load: "system.load", ram: "system.ram", io: "system.io", net: "system.net", mem_available: "mem.available", swap: "mem.swap" },
   };
 }
 
@@ -134,6 +134,10 @@ function specFor(id: string): Spec | null {
       },
     };
   if (id === "mem.available") return { title: "Available RAM for applications", units: "MiB", labels: ["avail"], gen: (t) => [RAM_TOTAL - 120_000 - w(1, t) * 90_000 + 60_000] };
+  if (id === "mem.swap") {
+    const total = SWAP_TOTAL / MiB;
+    return { title: "System Swap", units: "MiB", labels: ["free", "used"], gen: (t) => { const used = swapUsed(t) / MiB; return [total - used, used]; } };
+  }
   if (id === "system.io") return { title: "Disk I/O", units: "KiB/s", labels: ["reads", "writes"], gen: (t) => [w(1, t) ** 2 * 180_000, -(w(2, t) ** 2) * 90_000] };
   if (id === "system.net") return { title: "Physical Network Interfaces Aggregated Bandwidth", units: "kilobits/s", labels: ["received", "sent"], gen: (t) => [w(1, t) ** 2 * 400_000, -(w(2, t) ** 3) * 250_000] };
   const ds = /^disk_space\.(\/[\w./-]*)$/.exec(id);
@@ -219,7 +223,7 @@ function specFor(id: string): Spec | null {
 
 const ALLOWED = [
   /^system\.(cpu|load|ram|io|net|cpu_some_pressure|io_some_pressure|memory_some_pressure)$/,
-  /^mem\.available$/,
+  /^mem\.(available|swap)$/,
   /^disk\.(sd[a-z]+|nvme\w+|dm-\d+(-\w+)?)$/,
   /^disk_space\.(\/[\w./-]*)$/,
   /^net\.[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/, // the backend also requires the chart in Netdata's list
@@ -441,6 +445,38 @@ function liveProcs(sort: string, limit: number, user: string | null): { ts: numb
   return { ts: Math.floor(now), interval: 2, procs: list.slice(0, limit) };
 }
 
+// ---------------------------------------------------------------- swap
+
+const SWAP_TOTAL = 64 * GiB;
+/** What the listed processes do not account for (shared and short-lived pages). */
+const swapRest = (t: number) => Math.round((0.6 + wave(4242, t) * 0.5) * GiB);
+
+/** The processes that hold swap: some recorded runs (they link to their history) and some filler. */
+function swapHolders(t: number): SwapProc[] {
+  const recorded = HIST.filter((x) => x.alive).slice(0, 4).map((x, i) => ({
+    pid: x.pid, user: x.user, name: x.name, cmdline: x.cmdline, start_time: x.start_time, container: x.container,
+    rss: x.rss_max, proc_id: x.id, base: [5.2, 2.1, 0.9, 0.35][i]! * GiB,
+  }));
+  const filler = PROCS.filter((p) => hash(p.pid) < 0.02 && !p.cmdline.startsWith("[")).slice(0, 40).map(({ base, ...p }) => ({
+    pid: p.pid, user: p.user, name: p.name, cmdline: p.cmdline, start_time: p.start_time, container: p.container,
+    rss: Math.round(base.rss), proc_id: null, base: hash(p.pid * 7) ** 3 * 300 * MiB + 64 * 1024,
+  }));
+  return [...recorded, ...filler]
+    .map(({ base, ...p }) => ({ ...p, swap: Math.round((base * (0.9 + wave(p.pid, t) * 0.2)) / 4096) * 4096 }))
+    .sort((a, b) => b.swap - a.swap);
+}
+
+function swapUsed(t: number): number {
+  return swapHolders(t).reduce((s, p) => s + p.swap, 0) + swapRest(t);
+}
+
+function mockSwap(): SwapInfo {
+  const t = Date.now() / 1000;
+  const procs = swapHolders(t);
+  const used = procs.reduce((s, p) => s + p.swap, 0) + swapRest(t);
+  return { ts: Math.floor(t), total: SWAP_TOTAL, used, free: SWAP_TOTAL - used, cached: 180 * MiB, procs: procs.slice(0, 50), unreadable: 0, limit: 50, scan_ms: 18 };
+}
+
 // ---------------------------------------------------------------- history
 
 const HIST: HistProc[] = (() => {
@@ -606,6 +642,7 @@ export function createSystemMock() {
         const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50)));
         return json(200, liveProcs(url.searchParams.get("sort") ?? "cpu", limit, url.searchParams.get("user") || null));
       }
+      if (p === "/api/system/swap") return json(200, mockSwap());
       if (p === "/api/system/history/facets") {
         const [a, b] = histWindow(url, now);
         const inR = HIST.filter((x) => overlaps(x, a, b));

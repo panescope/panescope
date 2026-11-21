@@ -5,6 +5,7 @@ export const SECTIONS = [
   { id: "overview", label: "Overview" },
   { id: "cpu", label: "CPU & load" },
   { id: "memory", label: "Memory" },
+  { id: "swap", label: "Swap" },
   { id: "gpus", label: "GPUs" },
   { id: "disks", label: "Disks" },
   { id: "network", label: "Network" },

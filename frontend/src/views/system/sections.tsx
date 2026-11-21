@@ -180,6 +180,16 @@ function MemoryBody({ cat, active, cols, points }: { cat: Catalog; active: boole
   );
 }
 
+// Used only: with a large, mostly free swap area a stacked free band would flatten "used" to a line.
+const SWAP_OPTS: PlotOpts = { keep: ["used"] };
+
+/** Swap over time (Netdata's mem.swap), shown in the Swap section when the catalog names the chart. */
+export function SwapChart({ id, active, points }: { id: string; active: boolean; points: number }) {
+  const st = useCharts([id], active, points);
+  const p = useChartProps(st);
+  return <Chart title="Swap used over time" plot={plotOf(st, id, SWAP_OPTS)} height={170} {...p(id)} />;
+}
+
 // ---------------------------------------------------------------- GPUs
 
 export function GpuSection({ cat }: { cat: Catalog }) {

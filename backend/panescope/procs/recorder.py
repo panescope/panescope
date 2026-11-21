@@ -31,6 +31,7 @@ from typing import Callable
 from .. import config
 from . import scan
 from .gpu import Gpus
+from .swap import SwapView
 
 log = logging.getLogger("panescope.procs.recorder")
 
@@ -572,6 +573,9 @@ class ProcsState:
         containers, users = scan.ContainerResolver(), scan.UserNames()
         self.live = LiveTop(enricher=scan.Enricher(containers=containers, users=users),
                             gpus=self.gpus, pane_source=source)
+        # Its own Enricher (the caches are keyed by process, and the live top prunes its own).
+        self.swap = SwapView(enricher=scan.Enricher(containers=containers, users=users),
+                             db_path=self.db_path if self.enabled else None)
         self.recorder: Recorder | None = None
         if self.enabled:
             self.recorder = Recorder(self.db_path, cap_bytes=self.cap_bytes,

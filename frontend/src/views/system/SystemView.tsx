@@ -16,6 +16,7 @@ import { parseRange, rangeQuery, zoomTo, type Range } from "./range";
 import { RangePicker } from "./RangePicker";
 import { Section, SECTIONS, type SectionId } from "./Section";
 import { CpuSection, DisksSection, GpuSection, MemorySection, NetworkSection, Overview } from "./sections";
+import { SwapSection } from "./Swap";
 import { TopProcesses } from "./TopProcesses";
 
 const CATALOG_MS = 60_000;
@@ -125,7 +126,7 @@ export default function SystemView() {
     <div className="mx-auto flex max-w-[1920px] items-center gap-2 px-3 pb-2 sm:px-4">
       <RangePicker range={range} onChange={setRange} />
       <div ref={chipsRef} className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-        {(cat ? SECTIONS : SECTIONS.filter((s) => s.id === "processes")).map((s) => (
+        {(cat ? SECTIONS : SECTIONS.filter((s) => s.id === "swap" || s.id === "processes")).map((s) => (
           <a
             key={s.id}
             href={`#${s.id}`}
@@ -167,6 +168,7 @@ export default function SystemView() {
           <>
             {/* P24: no Netdata → no charts, but processes and history come from psutil. */}
             {noNetdata ? <MissingDep feature="netdata" /> : <div className="py-6 text-center text-sm text-slate-500">Could not load the system catalog: {error}</div>}
+            <SwapSection />
             {processes([], inst?.features.gpu.count ?? 0)}
           </>
         ) : !cat ? (
@@ -176,6 +178,7 @@ export default function SystemView() {
             <Overview cat={cat} />
             <CpuSection cat={cat} />
             <MemorySection cat={cat} />
+            <SwapSection chart={cat.system.swap} />
             {noGpu && !cat.gpus.length ? <MissingDep feature="gpu" compact /> : <GpuSection cat={cat} />}
             <DisksSection cat={cat} />
             <NetworkSection cat={cat} />

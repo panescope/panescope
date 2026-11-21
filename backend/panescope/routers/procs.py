@@ -99,6 +99,12 @@ async def processes(request: Request, sort: Literal["cpu", "rss", "gpu"] = "cpu"
     return await _run(get_state(request.app).live.get, sort=sort, limit=limit, user=user)
 
 
+@api.get("/swap")
+async def swap_view(request: Request) -> dict:
+    """Swap total and used (``/proc/meminfo``) and the processes that hold swap, largest first (no Netdata)."""
+    return await _run(get_state(request.app).swap.get)
+
+
 @api.get("/history/search")
 async def history_search(request: Request, q: str | None = Query(None, max_length=Q_MAX),
                          user: str | None = None, project: str | None = None,

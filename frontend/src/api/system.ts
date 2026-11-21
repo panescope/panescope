@@ -17,7 +17,8 @@ export type Catalog = {
   ifaces: { id: string; name: string }[];
   containers: { name: string; state: string; charts: { cpu?: string; mem?: string; net?: string; io?: string } }[];
   users: { name: string; charts: { cpu: string; mem: string; io: string } }[];
-  system: { cpu: string; load: string; ram: string; io: string; net: string; mem_available: string };
+  /** swap: only when Netdata has a swap chart (a machine with swap); absent from older backends. */
+  system: { cpu: string; load: string; ram: string; io: string; net: string; mem_available: string; swap?: string };
 };
 
 export type ChartData = {
@@ -83,6 +84,32 @@ export type LiveProc = {
   cwd: string | null;
 };
 export type ProcSort = "cpu" | "rss" | "gpu";
+
+/** One process that holds swap (VmSwap > 0). proc_id: the recorder's id when it has seen this process. */
+export type SwapProc = {
+  pid: number;
+  user: string;
+  name: string;
+  cmdline: string;
+  swap: number;
+  rss: number;
+  start_time: number;
+  container: string | null;
+  proc_id: number | null;
+};
+/** GET /api/system/swap, from /proc (no Netdata). Totals are null when /proc/meminfo cannot be read;
+ * total 0 means no swap at all. unreadable: status files the server could not read (left out). */
+export type SwapInfo = {
+  ts: number;
+  total: number | null;
+  used: number | null;
+  free: number | null;
+  cached: number | null;
+  procs: SwapProc[];
+  unreadable: number;
+  limit: number;
+  scan_ms: number | null;
+};
 export type LiveProcs = { ts: number; interval: number; procs: LiveProc[] };
 
 export type HistProc = {
@@ -179,6 +206,7 @@ export const systemApi = {
   alarms: fetchAlarms,
   processes: (p: { sort?: ProcSort; limit?: number; user?: string }) =>
     getJson<LiveProcs>("/api/system/processes" + qs({ sort: p.sort, limit: p.limit, user: p.user })),
+  swap: () => getJson<SwapInfo>("/api/system/swap"),
   search: (p: HistQuery) => getJson<{ total: number; procs: HistProc[] }>("/api/system/history/search" + qs(p)),
   proc: (id: number, p: { after?: number; before?: number }) =>
     getJson<{ proc: HistProc; series: Series }>(`/api/system/history/proc/${Math.trunc(id)}` + qs(p)),

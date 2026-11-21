@@ -136,7 +136,7 @@ def get_data(client: TestClient, charts, **params):
 
 CONTRACT_IDS = [
     "system.cpu", "system.load", "system.ram", "system.io", "system.net", "system.cpu_some_pressure",
-    "system.io_some_pressure", "system.memory_some_pressure", "mem.available",
+    "system.io_some_pressure", "system.memory_some_pressure", "mem.available", "mem.swap",
     "disk.sda", "disk.sdb", "disk.sdq", DM0, "disk.dm-3-vg1", "disk.nvme0n1", "disk.nvme1n1",
     "disk_space./", "disk_space./boot", "disk_space./data", "disk_space./srv",
     "disk_space./srv/media", "disk_space./mnt/backup",
@@ -587,6 +587,18 @@ def test_catalog(client, fake):
            *(i["id"] for i in cat["ifaces"]), *(c for x in cat["containers"] for c in x["charts"].values()),
            *(c for u in cat["users"] for c in u["charts"].values())]
     assert all(nd.chart_allowed(c) for c in ids)
+
+
+def test_catalog_names_the_swap_chart_only_when_netdata_has_it(client, monkeypatch):
+    assert "swap" not in client.get("/api/system/catalog", headers=GOOD).json()["system"]   # fixture: no swap
+    monkeypatch.setitem(CHARTS["charts"], "mem.swap", {
+        "id": "mem.swap", "title": "System Swap (mem.swap)", "units": "MiB", "update_every": 1,
+        "context": "mem.swap", "dimensions": {"free": {"name": "free"}, "used": {"name": "used"}}})
+    other = make_client(FakeNetdata(), Clock())
+    cat = other.get("/api/system/catalog", headers=GOOD).json()
+    assert cat["system"]["swap"] == "mem.swap"
+    r = get_data(other, "mem.swap")
+    assert r.status_code == 200 and r.json()["charts"]["mem.swap"]["labels"] == ["free", "used"]
 
 
 def test_catalog_cached_60s(client, fake, clock):
