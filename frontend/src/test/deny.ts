@@ -38,7 +38,10 @@ export function compileDeny(pats: string[]): RegExp {
   return new RegExp(pats.map((p) => `(?:${p})`).join("|"), "i");
 }
 
-/** The exact values of an allow file, longest first. */
+const MAX_ALLOWED = 2; // the author's name and contact address, as backend/tests/deny.py
+const MIN_LEN = 6;
+
+/** The exact values of an allow file, longest first; throws on more than two or one shorter than six characters. */
 export function parseAllow(text: string): string[] {
   const vals = new Set(
     text
@@ -46,6 +49,9 @@ export function parseAllow(text: string): string[] {
       .map((s) => s.trim())
       .filter((s) => s && !s.startsWith("#")),
   );
+  if (vals.size > MAX_ALLOWED || [...vals].some((v) => v.length < MIN_LEN)) {
+    throw new Error(`the allow file holds at most ${MAX_ALLOWED} values of ${MIN_LEN} or more characters`);
+  }
   return [...vals].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
 }
 
@@ -55,15 +61,22 @@ const REACH = 1024; // how far past an allowed value a longer match is looked fo
  * Whether `re` matches `text` outside the allowed values, as backend/tests/deny.py `hit`: the untouched
  * text is matched, and a match is cleared only when it lies wholly inside an occurrence of an allowed
  * value and no longer match from the same start runs past it (within the line, up to REACH characters).
+ * The match must also be one the pattern finds in the allowed value's own text (a lookbehind or `\B` that
+ * needs the text around it is not cleared), and a pattern with a lookahead `(?=` is never cleared: the
+ * search for a longer match cannot show it the text past its end.
  */
 export function denyHit(re: RegExp, text: string, allowed: string[] = []): boolean {
   const flags = re.flags.replace(/[gy]/g, "");
   const from = new RegExp(re.source, flags + "g");
   const spans: [number, number][] = [];
-  for (const a of allowed) {
+  for (const a of re.source.includes("(?=") ? [] : allowed) {
     for (let i = text.indexOf(a); i !== -1; i = text.indexOf(a, i + 1)) spans.push([i, i + a.length]);
   }
   const upTo = new RegExp(`(?:${re.source})$`, flags + "y");
+  const endsAt = (head: string, start: number): boolean => {
+    upTo.lastIndex = start;
+    return upTo.test(head);
+  };
   let pos = 0;
   while (pos <= text.length) {
     from.lastIndex = pos;
@@ -71,14 +84,13 @@ export function denyHit(re: RegExp, text: string, allowed: string[] = []): boole
     if (m === null) return false;
     const s = m.index;
     const e = s + m[0].length;
-    const ends = spans.filter(([a, b]) => a <= s && e <= b).map(([, b]) => b);
+    const ends = spans.filter(([a, b]) => a <= s && e <= b && endsAt(text.slice(a, e), s - a)).map(([, b]) => b);
     if (ends.length === 0) return true;
     const b = Math.max(...ends);
     const nl = text.indexOf("\n", b);
     const stop = Math.min(nl === -1 ? text.length : nl, b + REACH);
     for (let end = b + 1; end <= stop; end++) {
-      upTo.lastIndex = s;
-      if (upTo.test(text.slice(0, end))) return true;
+      if (endsAt(text.slice(0, end), s)) return true;
     }
     pos = s + 1;
   }

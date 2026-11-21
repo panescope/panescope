@@ -9,8 +9,9 @@ starting with ``#`` are ignored. ``frontend/src/test/deny.ts`` reads the same fo
 A few exact values that a pattern matches may stand in the tree anyway (say the author's name and
 contact address in the package metadata). They are listed, one per line, in ``deny-allow.txt``
 beside the deny file, private like it; blank lines and ``#`` lines are ignored. Without that file
-nothing is allowed. A match is cleared only when it lies wholly inside an allowed value, so an
-allowed value never hides the rest of the line or a longer match it is part of.
+nothing is allowed; at most two values of six or more characters. A match is cleared only when it lies
+wholly inside an allowed value, so an allowed value never hides the rest of the line or a longer match it
+is part of.
 """
 from __future__ import annotations
 
@@ -57,9 +58,16 @@ def allow_file() -> Path:
     return deny_file().with_name(ALLOW_NAME)
 
 
+MAX_ALLOWED = 2  # the author's name and contact address
+MIN_LEN = 6
+
+
 def parse_allowed(text: str) -> list[str]:
-    """The exact values of an allow file, longest first."""
+    """The exact values of an allow file, longest first; ValueError on more than MAX_ALLOWED values or one shorter
+    than MIN_LEN characters (a short value would clear too much)."""
     vals = {s.strip() for s in text.splitlines() if s.strip() and not s.strip().startswith("#")}
+    if len(vals) > MAX_ALLOWED or any(len(v) < MIN_LEN for v in vals):
+        raise ValueError(f"the allow file holds at most {MAX_ALLOWED} values of {MIN_LEN} or more characters")
     return sorted(vals, key=lambda s: (-len(s), s))
 
 
@@ -77,7 +85,11 @@ def hit(pattern: re.Pattern[str], text: str, allowed: list[str]) -> bool:
     match is cleared only when it lies wholly inside an occurrence of an allowed value and no longer
     match from the same start runs past that occurrence (within the line, up to REACH characters); the
     search goes on from the next character. So ``Jane Example`` allowed still finds ``examplecorp`` in
-    ``Jane Examplecorp``."""
+    ``Jane Examplecorp``. The match must also be one the pattern finds in the allowed value's own text (a
+    lookbehind or ``\\B`` that needs the text around it is not cleared), and a pattern with a lookahead ``(?=``
+    is never cleared: the search for a longer match cannot show it the text past its end."""
+    if "(?=" in pattern.pattern:
+        allowed = []
     spans = []
     for a in allowed:
         i = text.find(a)
@@ -89,7 +101,8 @@ def hit(pattern: re.Pattern[str], text: str, allowed: list[str]) -> bool:
         m = pattern.search(text, pos)
         if m is None:
             return False
-        ends = [b for a, b in spans if a <= m.start() and m.end() <= b]
+        ends = [b for a, b in spans if a <= m.start() and m.end() <= b
+                and pattern.fullmatch(text[a:b], m.start() - a, m.end() - a)]
         if not ends:
             return True
         b = max(ends)

@@ -39,4 +39,22 @@ describe("deny list format (src/test/deny.ts)", () => {
   ])("a match is cleared only wholly inside an allowed value (%s, %s)", (re, text, found) => {
     expect(denyHit(re, text, ["Jane Example"])).toBe(found);
   });
+
+  it.each([
+    [/zorblax roe(?=corp)/i, "Zorblax Roecorp", true], // the lookahead's context lies past the value
+    [/zorblax roe(?:x(?=corp))??/i, "Zorblax Roexcorp", true], // a longer match needs it too
+    [/(?<=corp )zorblax/i, "corp Zorblax Roe", true], // the lookbehind's context lies before it
+    [/\Bzorblax/i, "xZorblax Roe", true],
+    [/\Broe/i, "xZorblax Roe", false], // \B holds inside the value itself
+    [/zorblax roe/i, "Zorblax Roe x", false],
+  ])("an allowed value clears no match that needs the text around it (%s, %s)", (re, text, found) => {
+    expect(denyHit(re, text, ["Zorblax Roe"])).toBe(found);
+  });
+
+  it.each(["Zorblax Roe\nalice@example.org\nThird Value\n", "Zorblax Roe\nalice\n"])(
+    "the allow list holds at most two values of six characters (%j)",
+    (text) => {
+      expect(() => parseAllow(text)).toThrow(/at most 2 values of 6 or more/);
+    },
+  );
 });

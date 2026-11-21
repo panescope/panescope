@@ -133,6 +133,24 @@ def test_a_match_is_cleared_only_wholly_inside_an_allowed_value(pat, text, found
     assert deny.hit(re.compile(pat, re.I), text, ["Jane Example"]) is found
 
 
+@pytest.mark.parametrize("pat,text,found", [
+    ("zorblax roe(?=corp)", "Zorblax Roecorp", True),         # the lookahead's context lies past the value
+    ("zorblax roe(?:x(?=corp))??", "Zorblax Roexcorp", True),  # a longer match needs it too
+    ("(?<=corp )zorblax", "corp Zorblax Roe", True),           # the lookbehind's context lies before it
+    (r"\Bzorblax", "xZorblax Roe", True),
+    (r"\Broe", "xZorblax Roe", False),                          # \B holds inside the value itself
+    ("zorblax roe", "Zorblax Roe x", False),
+])
+def test_an_allowed_value_clears_no_match_that_needs_the_text_around_it(pat, text, found):
+    assert deny.hit(re.compile(pat, re.I), text, ["Zorblax Roe"]) is found
+
+
+@pytest.mark.parametrize("text", ["Zorblax Roe\nalice@example.org\nThird Value\n", "Zorblax Roe\nalice\n"])
+def test_the_allow_list_holds_at_most_two_values_of_six_characters(text):
+    with pytest.raises(ValueError, match="at most 2 values of 6 or more"):
+        deny.parse_allowed(text)
+
+
 @pytest.mark.parametrize("s", ["/home/alice", "build-box", "NVIDIA Demo GPU 24GB", "Projects/webapp", "GPU_1",
                                "192.0.2.10", "alice-laptop", "demo", "shop-api-1", "/srv/media"])
 def test_the_invented_names_pass(pattern, s):
