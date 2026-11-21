@@ -185,10 +185,51 @@ def test_unguarded_server_refuses_with_one_line_and_no_traceback(shared_tmux, tm
     sock, _ = shared_tmux
     s = Server(tmp_path / "state", sock, unguarded=True)
     try:
-        assert s.proc.wait(20) != 0
+        assert s.proc.wait(20) == 3                       # uvicorn's exit code for a failed start
         err = s.proc.stderr.read()
         assert "refused: the state directory lock was not taken before the start" in err, err
         assert "Traceback" not in err, err
         assert sum("refused:" in ln for ln in err.splitlines()) == 1, err
     finally:
         s.stop()
+
+
+def test_quiet_refusal_quiets_the_start_only():
+    """A lock error after the start completed passes through as Starlette shows it: shutdown.failed with its
+    traceback, then raised. Before that, it is answered as a quiet startup.failed."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from starlette.routing import Router
+
+    def run(fail_at: str):
+        @asynccontextmanager
+        async def lifespan(_app):
+            if fail_at == "startup":
+                raise statelock.StateLockError("refused: at start")
+            yield
+            raise statelock.StateLockError("refused: at shutdown")
+
+        app = statelock.QuietRefusal(Router(lifespan=lifespan))
+        incoming = [{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+        sent: list[dict] = []
+
+        async def receive():
+            return incoming.pop(0)
+
+        async def send(m):
+            sent.append(m)
+
+        async def go():
+            try:
+                await app({"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}, receive, send)
+            except statelock.StateLockError as e:
+                return e
+        return asyncio.run(go()), sent
+
+    raised, sent = run("startup")
+    assert raised is None and sent == [{"type": "lifespan.startup.failed", "message": ""}]
+    raised, sent = run("shutdown")
+    assert isinstance(raised, statelock.StateLockError)
+    assert [m["type"] for m in sent] == ["lifespan.startup.complete", "lifespan.shutdown.failed"]
+    assert "refused: at shutdown" in sent[1]["message"] and "Traceback" in sent[1]["message"]

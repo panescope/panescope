@@ -120,8 +120,9 @@ def held_router():
 class QuietRefusal:
     """Wraps the router's ASGI app (not a user middleware: the gate stays the only one): a ``StateLockError`` that
     fails the start prints as its one line, not as the traceback the router's lifespan handler puts into
-    ``lifespan.startup.failed``. It only changes what is printed: the start fails either way. Any other failure
-    passes through unchanged."""
+    ``lifespan.startup.failed``. It only changes what is printed: the start fails either way. Only the start is
+    quieted: once ``lifespan.startup.complete`` went out, a lock error passes through as the router reports it.
+    Any other failure passes through unchanged."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -131,15 +132,20 @@ class QuietRefusal:
             await self.app(scope, receive, send)
             return
         held: list[dict] = []
+        started = False
 
         async def hold(message) -> None:
+            nonlocal started
             if message.get("type") == "lifespan.startup.failed":
                 held.append(message)          # sent below, once we know why it failed
             else:
+                started = started or message.get("type") == "lifespan.startup.complete"
                 await send(message)
         try:
             await self.app(scope, receive, hold)
         except StateLockError as e:
+            if started:                       # not a refusal to start: shown as the router shows it
+                raise
             log.error("%s", e)
             await send({"type": "lifespan.startup.failed", "message": ""})
             return
