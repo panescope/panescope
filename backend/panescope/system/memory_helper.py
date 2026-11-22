@@ -120,12 +120,18 @@ def boot_id(m):
 
 
 def size(kib):
-    """A size for a person in the panel's own units (powers of 1024, as its card shows them): MiB
-    below a gibibyte, else GiB, whole from 100 GiB up."""
-    if kib < 1 << 20:
-        return "%d MiB" % round(kib / 1024.0)
-    g = kib / float(1 << 20)
-    return "%d GiB" % round(g) if g >= 100 else "%.1f GiB" % g
+    """A size for a person, written as the card writes it (``formatBytes`` in the SPA): powers of
+    1024 up to TiB, one decimal below 100, whole from 100 up, halves rounded up."""
+    v, i = kib * 1024.0, 0
+    while v >= 1024 and i < len(UNITS) - 1:
+        v /= 1024
+        i += 1
+    if i == 0 or v >= 100:
+        return "%d %s" % (math.floor(v + 0.5), UNITS[i])
+    return "%.1f %s" % (math.floor(v * 10 + 0.5) / 10, UNITS[i])
+
+
+UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
 
 
 def minutes(s, up=True):

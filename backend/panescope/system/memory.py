@@ -36,7 +36,7 @@ PROBE_TIMEOUT = 5.0
 
 log = logging.getLogger("panescope.memory")
 
-ACTION_TIMEOUT = 300.0   # 190 GiB took 72 s on a 251 GiB machine (2026-11-22): room for a full cache
+ACTION_TIMEOUT = 280.0   # 190 GiB took 72 s on a 251 GiB machine (2026-11-22); under Firefox's 300 s
 KILL_GRACE = 5.0         # after SIGTERM (sudo passes it on to the helper), then SIGKILL
 OUT_MAX = 4096           # characters of the reason kept in the answer
 STDOUT_MAX = 1 << 16     # characters of the helper's output read (one short JSON line)

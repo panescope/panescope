@@ -3,6 +3,7 @@
 // ?critical=1 or panescopeMock.setCritical(true)), ~1,300 live processes, and a
 // recorded history, and the alarm mutes (kept in memory). Shapes follow api/system.ts exactly.
 import type { Alarm, AlarmEvent, AlarmMute, Alarms, Catalog, ChartData, DropCachesResult, HistProc, LiveProc, Series, SwapInfo, SwapProc } from "../api/system";
+import { formatBytes } from "../lib/format";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -488,7 +489,7 @@ export function mockDropCaches(): DropCachesResult {
   mockClearedAt = now;
   const after = Math.round(mockPageCache / 1024) * 1024;
   return { ...base, result: "done", cached_before: before, cached_after: after,
-    detail: `RAM cache cleared (${(before / 1e9).toFixed(1)} GB cached before, ${(after / 1e9).toFixed(1)} GB after)` };
+    detail: `RAM cache cleared (${formatBytes(before)} cached before, ${formatBytes(after)} after)` };
 }
 
 function mockSwap(): SwapInfo {

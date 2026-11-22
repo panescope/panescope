@@ -110,8 +110,10 @@ def test_drop_caches_writes_3_and_reports_cached_before_and_after(box, monkeypat
     assert os.stat(box.stamp).st_mode & 0o777 == 0o600 and os.stat(box.m.lock).st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("kib, text", [(0, "0 MiB"), (400_000, "391 MiB"), (1 << 20, "1.0 GiB"),
-                                       (3_000_000, "2.9 GiB"), (199_475_096, "190 GiB"), (5_251_108, "5.0 GiB")])
+@pytest.mark.parametrize("kib, text", [(0, "0 B"), (500, "500 KiB"), (5000, "4.9 MiB"), (400_000, "391 MiB"),
+                                       (1 << 20, "1.0 GiB"), (1_310_720, "1.3 GiB"), (3_000_000, "2.9 GiB"),
+                                       (199_475_096, "190 GiB"), (199_753_728, "191 GiB"), (5_251_108, "5.0 GiB"),
+                                       (1_181_116_006, "1.1 TiB")])
 def test_sizes_are_in_the_panels_units(kib, text):
     assert mh.size(kib) == text
 
