@@ -2,17 +2,24 @@
 // fallback both use this).
 import type { Config, Page, Shape, Stats, TableEngine, View } from "./tableModel";
 
-export type Loaded = { binary: boolean };
+/** `broken` (a sheet): it could not be read; `wide`: a sheet's width when only its first columns are held. */
+export type Loaded = { binary: boolean; broken?: boolean; wide?: number | null };
+/** An Excel workbook opened in the sheet worker (sheet/), or why it cannot be shown. */
+export type Book = { ok: true; sheets: { name: string; hidden: boolean }[] } | { ok: false; why: "unpacks-too-large" | "broken"; text: string };
 
 export type Req =
   | { t: "load"; text?: string; bytes?: ArrayBuffer; partial?: boolean }
+  | { t: "book"; bytes: ArrayBuffer } // the sheet worker only
+  | { t: "sheet"; index: number } // the sheet worker only: load that sheet into the table
   | { t: "configure"; config: Config }
   | { t: "page"; offset: number; limit: number; view: View }
   | { t: "find"; num: number; view: View }
   | { t: "stats"; col: number; view: View };
 
-export type Answer<R extends Req> = R extends { t: "load" }
+export type Answer<R extends Req> = R extends { t: "load" } | { t: "sheet" }
   ? Loaded
+  : R extends { t: "book" }
+    ? Book
   : R extends { t: "configure" }
     ? Shape
     : R extends { t: "page" }
@@ -62,5 +69,8 @@ export function handle(engine: TableEngine, req: Req): Loaded | Shape | Page | S
       return engine.find(req.num, req.view);
     case "stats":
       return engine.stats(req.col, req.view);
+    case "book":
+    case "sheet":
+      throw new Error("a workbook is read in the sheet worker");
   }
 }

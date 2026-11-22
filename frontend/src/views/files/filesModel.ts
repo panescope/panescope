@@ -182,10 +182,15 @@ export const RAW_IMAGE_MAX = 20 * 1024 * 1024;
 export const TEXT_MAX = 2 * 1024 * 1024;
 /** The largest CSV or TSV the table reads whole. */
 export const TABLE_MAX = 64 * 1024 * 1024;
+/** The largest Excel workbook the sheet viewer reads, and the most its zip may unpack to. */
+export const SHEET_MAX = 20 * 1024 * 1024;
+export const UNPACK_MAX = 200 * 1024 * 1024;
 
 export type CannotShow =
   | { why: "kind"; name: string } // no viewer for this kind (yet)
   | { why: "too-large"; limit: number; size: number | null }
+  | { why: "unpacks-too-large"; limit: number } // a zip (xlsx) whose directory adds up past the limit
+  | { why: "broken-file" } // a viewer could not read the file
   | { why: "binary" }
   | { why: "broken-image" }
   | { why: "media"; video: boolean }; // the browser reported an error on a video or a sound
@@ -202,6 +207,10 @@ export function cannotShowText(c: CannotShow): { title: string; text: string } {
     }
     case "too-large":
       return { title: "Too large to show", text: `Files over ${c.limit % 1048576 ? formatBytes(c.limit) : `${c.limit / 1048576} MiB`} open as downloads only${c.size != null ? ` (this one is ${formatBytes(c.size)})` : ""}.` };
+    case "unpacks-too-large":
+      return { title: "Too large to show", text: `This file unpacks to more than ${c.limit / 1048576} MiB, so it opens as a download only.` };
+    case "broken-file":
+      return { title: "Cannot show this file", text: "The panel could not read it: the file may be broken, or not what its name says. Download it to open it on your device." };
     case "binary":
       return { title: "Binary file", text: "This file is not text, and the panel has no viewer for its kind. It can be downloaded." };
     case "broken-image":

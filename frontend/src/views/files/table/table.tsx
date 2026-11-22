@@ -1,4 +1,4 @@
-// The table view of a CSV or TSV file (and, later, of an Excel sheet): parsed, sorted, filtered
+// The table view of a CSV or TSV file, or of an Excel sheet (sheet/): parsed, sorted, filtered
 // and searched in a worker (client.ts), each column in its own colour, in pages of 100, 500 or
 // 1 000 rows, with the header row and the row numbers fixed while the table scrolls. Per column:
 // a filter, statistics on demand, hiding; one search over all columns; a cell can be selected
@@ -10,12 +10,14 @@ import { filesApi, fileErrorText } from "../../../api/files";
 import { formatBytes } from "../../../lib/format";
 import { storageGet, storageSet } from "../../../lib/storage";
 import { CannotShowPanel, Info } from "../CannotShow";
-import { TABLE_MAX } from "../filesModel";
+import { TABLE_MAX, type CannotShow } from "../filesModel";
 import { tableClient, type TableClient } from "./client";
 import { columnColour, DELIMS, delimLabel, FILTER_OPS, needsValue, type Delim, type Filter, type FilterOp, type Page, type Shape, type Sort, type Stats, type View } from "./tableModel";
 
 // For the text view's colours (rainbow.ts gets them from here, so the model stays in this chunk).
 export { COLUMN_COLOURS, detectDelimiter, fieldSpans, respan } from "./tableModel";
+// For the sheet viewer (sheet/), whose own chunk stays small.
+export { workerClient } from "./client";
 
 export const PAGE_SIZES = [100, 500, 1000] as const;
 const PAGE_KEY = "panescope.files.tablepage";
@@ -54,16 +56,21 @@ type Props = {
   note?: string | null;
   /** The file is not text: the frame hides its view switch. */
   onFail?: () => void;
+  /** An Excel sheet instead of a CSV: the sheet worker holding the workbook (its owner closes it) and which sheet. */
+  sheet?: { client: TableClient; index: number };
 };
 
-type State = { s: "loading" } | { s: "error"; text: string } | { s: "binary" } | { s: "ready"; gen: number };
+type State = { s: "loading" } | { s: "error"; text: string } | { s: "cannot"; c: CannotShow } | { s: "ready"; gen: number };
 type Query = { filters: Filter[]; search: string };
 type Sel = { num: number; col: number; value: string };
 
-export default function TableViewer({ rel, text, dark, download, delim, header, fallback, onConfig, onDetected, note, onFail }: Props) {
+export default function TableViewer({ rel, text, dark, download, delim, header, fallback, onConfig, onDetected, note, onFail, sheet }: Props) {
   const client = useRef<TableClient | null>(null);
   const [st, setSt] = useState<State>({ s: "loading" });
   const [partOf, setPartOf] = useState<number | null>(null); // the whole size, when only its start is read
+  const [wide, setWide] = useState<number | null>(null); // a sheet's width, when only its first columns are held
+  const book = sheet?.client ?? null;
+  const sheetNo = sheet?.index ?? -1;
   const [shape, setShape] = useState<Shape | null>(null);
   const [page, setPage] = useState<Page | null>(null);
   const [offset, setOffset] = useState(0);
@@ -92,15 +99,19 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
   failed.current = onFail;
 
   useEffect(() => {
+    if (book) {
+      client.current = book;
+      return;
+    }
     const c = tableClient();
     client.current = c;
     return () => {
       c.close();
       client.current = null;
     };
-  }, []);
+  }, [book]);
 
-  // The source: the text the frame read, or the bytes through /download (the first 64 MiB).
+  // The source: the text the frame read, the bytes through /download (the first 64 MiB), or a sheet.
   useEffect(() => {
     const c = client.current!;
     let stop = false;
@@ -109,31 +120,35 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
     setShape(null);
     setPage(null);
     setPartOf(null);
-    const src =
-      text !== null
-        ? Promise.resolve({ text })
-        : filesApi.head(rel, TABLE_MAX, ctl.signal).then(({ bytes, total }) => {
-            const partial = total > bytes.byteLength;
-            if (!stop) setPartOf(partial ? total : null);
-            return { bytes, partial };
-          });
-    src
-      .then((s) => c.ask({ t: "load", ...s }))
-      .then(
-        (r) => {
-          if (stop) return;
-          if (r.binary) {
-            setSt({ s: "binary" });
-            failed.current?.();
-          } else setSt({ s: "ready", gen: ++loads.current });
-        },
-        (e) => !stop && setSt({ s: "error", text: fileErrorText(e) }),
-      );
+    setWide(null);
+    const loaded = book
+      ? c.ask({ t: "sheet", index: sheetNo })
+      : (text !== null
+          ? Promise.resolve({ text })
+          : filesApi.head(rel, TABLE_MAX, ctl.signal).then(({ bytes, total }) => {
+              const partial = total > bytes.byteLength;
+              if (!stop) setPartOf(partial ? total : null);
+              return { bytes, partial };
+            })
+        ).then((s) => c.ask({ t: "load", ...s }));
+    loaded.then(
+      (r) => {
+        if (stop) return;
+        if (r.binary || r.broken) {
+          setSt({ s: "cannot", c: { why: r.broken ? "broken-file" : "binary" } });
+          failed.current?.();
+        } else {
+          setWide(r.wide ?? null);
+          setSt({ s: "ready", gen: ++loads.current });
+        }
+      },
+      (e) => !stop && setSt({ s: "error", text: fileErrorText(e) }),
+    );
     return () => {
       stop = true;
       ctl.abort();
     };
-  }, [rel, text]);
+  }, [rel, text, book, sheetNo]);
 
   const gen = st.s === "ready" ? st.gen : 0;
   useEffect(() => {
@@ -235,7 +250,7 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
           <tr key={num} data-row={num} className={hit ? "outline outline-2 -outline-offset-2 outline-amber-500" : ""}>
             <td className={"sticky left-0 z-[5] border-b border-r border-slate-200 px-2 py-0.5 text-right dark:border-slate-700 " + (hit ? "bg-amber-100 text-slate-800 dark:bg-amber-900 dark:text-amber-100" : "bg-slate-50 text-slate-500 dark:bg-slate-800 dark:text-slate-400")}>{fmt(num)}</td>
             {cols.map((i) => {
-              const v = r[i];
+              const v = r[i] ?? (book ? "" : undefined); // a sheet's row ends at its last cell
               if (v === undefined) return <td key={i} data-c={i} className="border-b border-r border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-800/40" title="No value in this row" />;
               const shown = /[\r\n]/.test(v) ? v.replace(/\r\n|\r|\n/g, " ↵ ") : v;
               return (
@@ -247,10 +262,10 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
           </tr>
         );
       }),
-    [page, cols, dark, mark],
+    [page, cols, dark, mark, book],
   );
 
-  if (st.s === "binary") return <CannotShowPanel c={{ why: "binary" }} download={download} />;
+  if (st.s === "cannot") return <CannotShowPanel c={st.c} download={download} />;
   if (st.s === "error") return <Info title="Cannot read this table" text={st.text} tone="bad" />;
   if (st.s === "loading" || !shape || !page) return <p className="p-4 text-sm text-slate-500">Reading the table…</p>;
 
@@ -299,29 +314,33 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
     }
   };
   const nFilters = filters.filter((f) => !needsValue(f.op) || f.value.trim() !== "").length;
-  const partial = shape.cut
-    ? `only the first ${fmt(all)} rows are loaded`
-    : partOf !== null
-      ? `only the first ${TABLE_MAX / 1048576} MiB of ${formatBytes(partOf)} are loaded (${fmt(all)} ${all === 1 ? "row" : "rows"})`
-      : null;
+  const partial =
+    [
+      shape.cut ? `only the first ${fmt(all)} rows are loaded` : partOf !== null ? `only the first ${TABLE_MAX / 1048576} MiB of ${formatBytes(partOf)} are loaded (${fmt(all)} ${all === 1 ? "row" : "rows"})` : null,
+      wide !== null ? `only the first ${fmt(shape.width)} of ${fmt(wide)} columns are shown` : null,
+    ]
+      .filter(Boolean)
+      .join("; ") || null;
 
   const ctl = "h-8 rounded-md border border-slate-300 bg-white px-1.5 text-xs dark:border-slate-700 dark:bg-slate-900";
   const bar = "flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-slate-200 px-2 py-1.5 text-xs dark:border-slate-800";
   const toggle = (on: boolean) => "btn h-8 px-2 text-xs" + (on ? " bg-slate-200 dark:bg-slate-700" : "");
   return (
-    <div className="flex h-full min-h-0 flex-col" data-viewer="table" data-rows={all} data-shown={total} data-cols={shape.width} data-delim={shape.delim}>
+    <div className="flex h-full min-h-0 flex-col" data-viewer="table" data-rows={all} data-shown={total} data-cols={shape.width} data-delim={book ? undefined : shape.delim}>
       <div className={bar}>
-        <label className="inline-flex items-center gap-1">
-          <span className="text-slate-500 dark:text-slate-400">Delimiter</span>
-          <select className={ctl} value={delim ?? "auto"} onChange={(e) => onConfig({ delim: e.target.value === "auto" ? null : (e.target.value as Delim), header })} aria-label="Delimiter">
-            <option value="auto">Auto ({delimLabel(shape.detected)})</option>
-            {DELIMS.map((d) => (
-              <option key={d.label} value={d.d}>
-                {d.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!book && (
+          <label className="inline-flex items-center gap-1">
+            <span className="text-slate-500 dark:text-slate-400">Delimiter</span>
+            <select className={ctl} value={delim ?? "auto"} onChange={(e) => onConfig({ delim: e.target.value === "auto" ? null : (e.target.value as Delim), header })} aria-label="Delimiter">
+              <option value="auto">Auto ({delimLabel(shape.detected)})</option>
+              {DELIMS.map((d) => (
+                <option key={d.label} value={d.d}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="inline-flex items-center gap-1.5">
           <input type="checkbox" checked={header} onChange={(e) => onConfig({ delim, header: e.target.checked })} />
           First row is the header
@@ -451,7 +470,7 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
       )}
 
       {all === 0 && !shape.header ? (
-        <Info title="Empty table" text="This file has no rows." />
+        <Info title={book ? "Empty sheet" : "Empty table"} text={book ? "This sheet has no cells with a value." : "This file has no rows."} />
       ) : (
         <div ref={scroller} className="min-h-0 flex-1 overflow-auto outline-none" tabIndex={0} onKeyDown={onKey}>
           {sel && <style>{`[data-viewer=table] tr[data-row="${sel.num}"] > td[data-c="${sel.col}"]{outline:2px solid #0ea5e9;outline-offset:-2px}`}</style>}

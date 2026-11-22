@@ -11,4 +11,5 @@ export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType
   image: lazy(() => import("./ImageViewer")),
   video: media,
   audio: media,
+  sheet: lazy(() => import("./sheet/sheet")),
 };

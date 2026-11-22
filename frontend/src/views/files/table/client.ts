@@ -1,16 +1,25 @@
 // The page's side of the table worker: one request, one answer. Without Worker support (tests),
-// the same engine runs on the page's thread behind the same interface.
+// the same engine runs on the page's thread behind the same interface. The sheet viewer
+// (sheet/) uses the same client with its own worker.
 import { handle, type Answer, type Req } from "./protocol";
 import { TableEngine } from "./tableModel";
 
 export type TableClient = { ask<R extends Req>(req: R): Promise<Answer<R>>; close(): void };
+type Handler = (req: Req) => unknown;
 
-export function tableClient(): TableClient {
+/** A client for a worker made by `spawn`, or for `local()` on this thread where there are no workers. */
+export function workerClient(spawn: () => Worker, local: () => Handler | Promise<Handler>): TableClient {
   if (typeof Worker === "undefined") {
-    const engine = new TableEngine();
-    return { ask: async (req) => handle(engine, req) as never, close: () => undefined };
+    let h: Promise<Handler> | null = null;
+    return {
+      ask: async (req) => {
+        h ??= Promise.resolve(local());
+        return (await h)(req) as never;
+      },
+      close: () => undefined,
+    };
   }
-  const w = new Worker(new URL("./table.worker.ts", import.meta.url), { type: "module" });
+  const w = spawn();
   const waiting = new Map<number, { ok: (v: never) => void; bad: (e: Error) => void }>();
   let next = 1;
   w.onmessage = (e: MessageEvent) => {
@@ -29,7 +38,8 @@ export function tableClient(): TableClient {
       new Promise((ok, bad) => {
         const id = next++;
         waiting.set(id, { ok: ok as (v: never) => void, bad });
-        w.postMessage({ id, req }, req.t === "load" && req.bytes ? [req.bytes] : []);
+        const bytes = (req.t === "load" || req.t === "book") && req.bytes;
+        w.postMessage({ id, req }, bytes ? [bytes] : []);
       }),
     close: () => {
       w.terminate();
@@ -37,4 +47,14 @@ export function tableClient(): TableClient {
       waiting.clear();
     },
   };
+}
+
+export function tableClient(): TableClient {
+  return workerClient(
+    () => new Worker(new URL("./table.worker.ts", import.meta.url), { type: "module" }),
+    () => {
+      const engine = new TableEngine();
+      return (req) => handle(engine, req);
+    },
+  );
 }

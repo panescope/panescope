@@ -196,6 +196,12 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
  * value is a number (a cell that is no number never matches then), else as text in natural order.
  */
 export function cellTest(f: Filter): ((v: string) => boolean) | null {
+  const t = cellTestRaw(f);
+  return t && ((v) => t(v));
+}
+
+/** cellTest, with the cell's stored number (an Excel cell) read by the number tests in place of its text. */
+function cellTestRaw(f: Filter): ((v: string, raw?: string) => boolean) | null {
   const want = f.value.trim();
   if (f.op === "empty") return (v) => v.trim() === "";
   if (f.op === "filled") return (v) => v.trim() !== "";
@@ -206,14 +212,14 @@ export function cellTest(f: Filter): ((v: string) => boolean) | null {
   }
   const n = parseNumber(want);
   if (f.op === "equals") {
-    if (n !== null) return (v) => parseNumber(v) === n;
+    if (n !== null) return (v, raw) => parseNumber(raw ?? v) === n;
     const w = want.toLowerCase();
     return (v) => v.trim().toLowerCase() === w;
   }
   const gt = f.op === "gt";
   if (n !== null)
-    return (v) => {
-      const x = parseNumber(v);
+    return (v, raw) => {
+      const x = parseNumber(raw ?? v);
       return x !== null && (gt ? x > n : x < n);
     };
   return (v) => {
@@ -226,15 +232,24 @@ export function cellTest(f: Filter): ((v: string) => boolean) | null {
 
 /** A row's test for the filters and the search (any cell contains it, case ignored), or null for none. */
 export function rowTest(view: Pick<View, "filters" | "search">): ((r: string[]) => boolean) | null {
-  const tests: [number, (v: string) => boolean][] = [];
+  const t = rowTestRaw(view);
+  return t && ((r) => t(r));
+}
+
+/**
+ * rowTest, with `raw`: an Excel row's stored numbers where they differ from the text shown
+ * ("1,234.50" shown, "1234.5" stored), which the number tests read.
+ */
+function rowTestRaw(view: Pick<View, "filters" | "search">): ((r: string[], raw?: string[]) => boolean) | null {
+  const tests: [number, (v: string, raw?: string) => boolean][] = [];
   for (const f of view.filters) {
-    const t = cellTest(f);
+    const t = cellTestRaw(f);
     if (t) tests.push([f.col, t]);
   }
   const w = view.search.trim().toLowerCase();
   if (!tests.length && !w) return null;
-  return (r) => {
-    for (const [c, t] of tests) if (!t(r[c] ?? "")) return false;
+  return (r, raw) => {
+    for (const [c, t] of tests) if (!t(r[c] ?? "", raw?.[c])) return false;
     if (!w) return true;
     for (const v of r) if (v.toLowerCase().includes(w)) return true;
     return false;
@@ -245,6 +260,8 @@ export function rowTest(view: Pick<View, "filters" | "search">): ((r: string[]) 
 export class TableEngine {
   private text = "";
   private partial = false;
+  private fixed = false; // loadRows: the cells came split
+  private raw: (string[] | undefined)[] | null = null; // loadRows: stored numbers, by record
   private detected: Delim | null = null;
   private fallback: Delim = ",";
   private parsedFor: Delim | null = null;
@@ -267,9 +284,26 @@ export class TableEngine {
   load(text: string, partial = false): void {
     this.text = text;
     this.partial = partial;
+    this.fixed = false;
+    this.raw = null;
     this.detected = null;
     this.parsedFor = null;
     this.reset();
+  }
+
+  /**
+   * Cells already split (an Excel sheet): no delimiter, no parsing. `cut`: rows were left out.
+   * `raw`: per row, the stored numbers where they differ from the text shown, for sort, filters
+   * and statistics.
+   */
+  loadRows(rows: string[][], cut: boolean, raw: (string[] | undefined)[] | null = null): void {
+    this.load("");
+    this.raw = raw;
+    this.fixed = true;
+    this.detected = this.parsedFor = ",";
+    let width = 0;
+    for (const r of rows) if (r.length > width) width = r.length;
+    Object.assign(this, { all: rows, width, unclosed: false, cut });
   }
 
   private reset(): void {
@@ -278,11 +312,11 @@ export class TableEngine {
   }
 
   configure(c: Config): Shape {
-    if (this.detected === null || c.fallback !== this.fallback) {
+    if (!this.fixed && (this.detected === null || c.fallback !== this.fallback)) {
       this.fallback = c.fallback;
       this.detected = detectDelimiter(this.text, c.fallback);
     }
-    const delim = c.delim ?? this.detected;
+    const delim = this.fixed ? this.parsedFor! : c.delim ?? this.detected!;
     if (delim !== this.parsedFor) {
       const p = parseTable(this.text, delim, this.cap + 1);
       // The end of a partial file inside a quoted field: that record is cut off, not unclosed.
@@ -293,11 +327,16 @@ export class TableEngine {
     this.base = base;
     this.n = Math.min(this.cap, this.all.length - base);
     this.reset(); // a new shape: order and view are made again on the next page
-    return { delim, detected: this.detected, width: this.width, rows: this.n, header: base ? this.all[0]! : null, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap };
+    return { delim, detected: this.detected!, width: this.width, rows: this.n, header: base ? this.all[0]! : null, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap };
   }
 
   private row(i: number): string[] {
     return this.all[i + this.base]!;
+  }
+
+  /** A data row's stored numbers (an Excel sheet), if any differ from the text shown. */
+  private rawRow(i: number): string[] | undefined {
+    return this.raw?.[i + this.base];
   }
 
   private sorted(sort: Sort): Int32Array | null {
@@ -310,7 +349,7 @@ export class TableEngine {
     for (let i = 0; i < n; i++) {
       const v = this.row(i)[sort.col] ?? "";
       vals[i] = v;
-      const x = v.trim() === "" ? null : parseNumber(v);
+      const x = v.trim() === "" ? null : parseNumber(this.rawRow(i)?.[sort.col] ?? v);
       nums[i] = x === null ? NaN : x;
     }
     // Rank: 0 a number, 1 text, 2 empty (always last).
@@ -335,11 +374,11 @@ export class TableEngine {
   private passing(v: View): Uint8Array | null {
     const key = JSON.stringify([v.filters, v.search]);
     if (key === this.maskKey) return this.mask;
-    const test = rowTest(v);
+    const test = rowTestRaw(v);
     let mask: Uint8Array | null = null;
     if (test) {
       mask = new Uint8Array(this.n);
-      for (let i = 0; i < this.n; i++) mask[i] = test(this.row(i)) ? 1 : 0;
+      for (let i = 0; i < this.n; i++) mask[i] = test(this.row(i), this.rawRow(i)) ? 1 : 0;
     }
     this.mask = mask;
     this.maskKey = key;
@@ -398,13 +437,14 @@ export class TableEngine {
     let min = Infinity;
     let max = -Infinity;
     for (let p = 0; p < total; p++) {
-      const cell = this.row(idx ? idx[p]! : p)[col] ?? "";
+      const i = idx ? idx[p]! : p;
+      const cell = this.row(i)[col] ?? "";
       seen.add(cell);
       if (cell.trim() === "") {
         empty++;
         continue;
       }
-      const x = parseNumber(cell);
+      const x = parseNumber(this.rawRow(i)?.[col] ?? cell);
       if (x === null) continue;
       numbers++;
       sum += x;
