@@ -46,6 +46,13 @@ RAW_TYPES = {
     ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp", ".ico": "image/x-icon",
     ".svg": "image/svg+xml",
 }
+# Video and audio a browser plays, by extension only. No size cap: the player asks for ranges, and
+# ``/download`` already serves any file whole, so nothing new becomes readable.
+RAW_MEDIA_TYPES = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav",
+    ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg",
+}
 
 
 class FileOpError(Exception):
@@ -304,15 +311,18 @@ def download_info(rel: str) -> tuple[str, int]:
 
 
 def raw_info(rel: str) -> tuple[str, str]:
-    """(path, media type) for ``/raw`` (D56): images only, by extension, ≤ 20 MiB."""
+    """(path, media type) for ``/raw`` (D56, widened): images ≤ 20 MiB, and video and audio of
+    any size, by extension only (never sniffed)."""
     _valid(rel)
-    media = RAW_TYPES.get(os.path.splitext(last_component(rel))[1].lower()) if rel else None
+    ext = os.path.splitext(last_component(rel))[1].lower() if rel else ""
+    image = RAW_TYPES.get(ext)
+    media = image or RAW_MEDIA_TYPES.get(ext)
     p = os.fspath(resolve(rel))
     fd, st = _open_regular(p)
     os.close(fd)
     if media is None:
-        raise FileOpError(415, "not an image")
-    if st.st_size > RAW_MAX:
+        raise FileOpError(415, "not an image, video or audio file")
+    if image and st.st_size > RAW_MAX:
         raise FileOpError(413, f"image larger than {RAW_MAX} bytes; download it instead")
     return p, media
 

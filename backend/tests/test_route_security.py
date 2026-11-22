@@ -669,6 +669,23 @@ def test_p55_on_real_handlers(world, real_standalone, path, qs, status, own):
     assert_p55("standalone", path, out[0]["headers"], own)
 
 
+@pytest.mark.parametrize("qs, rng, status", [
+    (b"path=a.mp4", None, 200), (b"path=a.mp4", "bytes=2-5", 206), (b"path=a.mp4", "bytes=50-60", 416),
+    (b"path=a.mp4", "bytes=zz", 400), (b"path=a.mp4", "bytes=0-1,4-5", 206), (b"path=a.mkv", None, 415),
+    (b"path=a.png", "bytes=0-1", 206),
+])
+def test_p55_on_media_and_ranges(world, real_standalone, tmp_path, qs, rng, status):
+    """Every answer of /raw, ranges and refused ranges included, keeps the file routes' own CSP."""
+    (tmp_path / "root" / "a.mp4").write_bytes(b"0123456789")
+    (tmp_path / "root" / "a.mkv").write_bytes(b"0123456789")
+    out, exc = asgi(real_standalone, "GET", "/api/files/raw", {"Range": rng} if rng else {},
+                    _tls([world.pems["device"]]), qs)
+    assert exc is None and out[0]["status"] == status, (exc, out[:1])
+    assert_p55("standalone", "/api/files/raw", out[0]["headers"],
+               {b"content-security-policy": b"default-src 'none'; img-src 'self' data:; "
+                                            b"style-src 'unsafe-inline'; sandbox"})
+
+
 def test_p55_on_an_unhandled_error(world, real_standalone):
     """The framework's 500 page sits outside the gate; the gate answers first, with the headers,
     and the error still reaches the server's log."""

@@ -11,6 +11,12 @@ Several projects roots (P19): every route takes ``?root=<name>`` (omitted = the 
 root; unknown → 404). The router dependency selects it for the request, and every
 executor call runs with it selected (executor threads do not inherit the context).
 Audit lines carry ``root`` when it is not the first one.
+
+Serving (D56): ``/download`` sends any regular file as an attachment; ``/raw`` sends inline
+only the types named by extension in ``ops.RAW_TYPES`` (images, ≤ 20 MiB) and
+``ops.RAW_MEDIA_TYPES`` (video and audio a browser plays, no size cap), anything else 415.
+Both answer Range requests (206, 416 when unsatisfiable) and carry ``SERVE_HEADERS`` on
+every answer.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 
 from ..files import ops
@@ -53,7 +60,7 @@ def audit(request: Request, action: str, **details) -> None:
     _audit(request, action, **details)
 
 PATH_Q = Query("", max_length=8192)
-# D56: on every /download and /raw response (errors included).
+# D56: on every /download and /raw response (errors and refused ranges included).
 SERVE_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
     "X-Content-Type-Options": "nosniff",
@@ -106,6 +113,22 @@ async def read_text(path: str = PATH_Q):
     return await _call(ops.read_text, path)
 
 
+class _ServedFile(FileResponse):
+    """A FileResponse whose every answer carries ``SERVE_HEADERS`` (D56): Starlette answers a bad
+    or unsatisfiable Range (400, 416) with a bare response of its own."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        async def send_with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                h = MutableHeaders(raw=list(message.get("headers", [])))
+                for k, v in SERVE_HEADERS.items():
+                    h[k] = v
+                message = {**message, "headers": h.raw}
+            await send(message)
+
+        await super().__call__(scope, receive, send_with_headers)
+
+
 @api.get("/download")
 async def download(path: str = PATH_Q):
     res = await _call(ops.download_info, path, headers=SERVE_HEADERS)
@@ -113,17 +136,18 @@ async def download(path: str = PATH_Q):
         return res
     p, _size = res
     name = last_component(path) or "download"
-    return FileResponse(p, media_type="application/octet-stream", headers={
+    return _ServedFile(p, media_type="application/octet-stream", headers={
         **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
 
 
 @api.get("/raw")
 async def raw(path: str = PATH_Q):
+    """Images, video and audio inline, by extension; a player seeks with Range requests."""
     res = await _call(ops.raw_info, path, headers=SERVE_HEADERS)
     if isinstance(res, JSONResponse):
         return res
     p, media = res
-    return FileResponse(p, media_type=media, headers={**SERVE_HEADERS, "Content-Disposition": "inline"})
+    return _ServedFile(p, media_type=media, headers={**SERVE_HEADERS, "Content-Disposition": "inline"})
 
 
 # --- write ------------------------------------------------------------------------------

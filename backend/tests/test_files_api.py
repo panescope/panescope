@@ -424,6 +424,113 @@ def test_raw_refuses_non_images_and_large(c, root, monkeypatch):
     assert get(c, "raw", path="").status_code == 422
 
 
+MEDIA = [("a.mp4", "video/mp4"), ("b.M4V", "video/mp4"), ("c.webm", "video/webm"), ("d.mov", "video/quicktime"),
+         ("e.mp3", "audio/mpeg"), ("f.m4a", "audio/mp4"), ("g.aac", "audio/aac"), ("h.wav", "audio/wav"),
+         ("i.flac", "audio/flac"), ("j.ogg", "audio/ogg"), ("k.opus", "audio/ogg")]
+
+
+def assert_serve_headers(r):
+    assert r.headers["content-security-policy"] == ops_csp(), (r.status_code, r.headers)
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, max-age=60"
+
+
+@pytest.mark.parametrize("name,ctype", MEDIA)
+def test_raw_media_inline_no_cap(c, root, monkeypatch, name, ctype):
+    monkeypatch.setattr(ops, "RAW_MAX", 4)  # the image cap does not apply to video and audio
+    (root / name).write_bytes(b"0123456789")
+    r = get(c, "raw", path=name)
+    assert r.status_code == 200 and r.content == b"0123456789"
+    assert r.headers["content-type"].split(";")[0] == ctype and r.headers["accept-ranges"] == "bytes"
+    assert r.headers["content-disposition"] == "inline"
+    assert_serve_headers(r)
+
+
+def raw_range(c, path, rng):
+    return c.get("/api/files/raw", params={"path": path}, headers={**GOOD, "Range": rng})
+
+
+def test_raw_media_ranges(c, root):
+    data = bytes(range(256)) * 4096  # 1 MiB
+    (root / "v.webm").write_bytes(data)
+    for rng, start, end in [("bytes=0-0", 0, 1), ("bytes=1000-1999", 1000, 2000), ("bytes=1048000-", 1048000, MIB),
+                            ("bytes=-100", MIB - 100, MIB), ("bytes=5-99999999", 5, MIB)]:
+        r = raw_range(c, "v.webm", rng)
+        assert r.status_code == 206 and r.content == data[start:end], rng
+        assert r.headers["content-range"] == f"bytes {start}-{end - 1}/{MIB}"
+        assert r.headers["content-type"] == "video/webm" and r.headers["content-disposition"] == "inline"
+        assert_serve_headers(r)
+    r = raw_range(c, "v.webm", "bytes=0-1,10-11")
+    assert r.status_code == 206 and r.headers["content-type"].startswith("multipart/byteranges")
+    assert_serve_headers(r)
+    for bad, status in [("bytes=2000000-", 416), ("bytes=zz", 400), ("pages=0-1", 400)]:
+        r = raw_range(c, "v.webm", bad)
+        assert r.status_code == status, bad
+        assert_serve_headers(r)
+    r = raw_range(c, "missing.mp4", "bytes=0-1")
+    assert r.status_code == 404
+    assert_serve_headers(r)
+
+
+def test_download_refused_ranges_keep_headers(c, root):
+    (root / "f.bin").write_bytes(b"abc")
+    for rng, status in [("bytes=10-20", 416), ("bytes=zz", 400)]:
+        r = c.get("/api/files/download", params={"path": "f.bin"}, headers={**GOOD, "Range": rng})
+        assert r.status_code == status
+        assert_serve_headers(r)
+
+
+def test_raw_refuses_unlisted_types(c, root):
+    for n in ("x.mkv", "x.avi", "x.mp4.txt", "mp4", "x.mpeg", "x.ogv", "x.html"):
+        (root / n).write_bytes(b"x")
+        r = get(c, "raw", path=n)
+        assert r.status_code == 415, n
+        assert_serve_headers(r)
+    (root / "d.mp4").mkdir()
+    assert get(c, "raw", path="d.mp4").status_code == 422
+    os.mkfifo(root / "fifo.mp3")
+    r = get(c, "raw", path="fifo.mp3")
+    assert r.status_code == 415
+    assert_serve_headers(r)
+
+
+def test_raw_media_by_extension_never_sniffed(c, root):
+    """A video name on other content is served as that video type, inert under nosniff and the sandbox."""
+    (root / "page.mp4").write_bytes(b"<html><script>alert(1)</script>")
+    r = get(c, "raw", path="page.mp4")
+    assert r.status_code == 200 and r.headers["content-type"] == "video/mp4"
+    assert_serve_headers(r)
+
+
+@pytest.mark.parametrize("bad", BAD)
+@pytest.mark.parametrize("ext", [".mp4", ".mp3", ".webm"])
+def test_raw_media_escapes_refused(c, tree, outside, bad, ext):
+    (outside / f"secret{ext}").write_bytes(b"outside")
+    before = snapshot(outside)
+    r = get(c, "raw", path=f"{bad}/secret{ext}")
+    assert r.status_code == 422, (bad, r.status_code)
+    assert_serve_headers(r)
+    assert snapshot(outside) == before
+
+
+def test_raw_media_through_symlinks_follows_d49(c, root, outside):
+    """Links follow the same rule as every read route (D49): a link is read through, and the type
+    comes from the name asked for, never from the target's name."""
+    (outside / "clip.mp4").write_bytes(b"0123456789")
+    (outside / "notes.txt").write_bytes(b"text")
+    (root / "clip.mp4").symlink_to(outside / "clip.mp4")
+    (root / "notes.mp4").symlink_to(outside / "notes.txt")
+    (root / "clip.txt").symlink_to(outside / "clip.mp4")
+    r = raw_range(c, "clip.mp4", "bytes=2-4")
+    assert r.status_code == 206 and r.content == b"234"
+    assert get(c, "raw", path="notes.mp4").headers["content-type"] == "video/mp4"
+    assert get(c, "raw", path="clip.txt").status_code == 415
+    (root / "dangling.mp4").symlink_to(outside / "gone.mp4")
+    r = get(c, "raw", path="dangling.mp4")
+    assert r.status_code == 404
+    assert_serve_headers(r)
+
+
 # --- edit safety (D52/D53) ---------------------------------------------------------------------
 
 def test_conflict_same_size_and_mtime_restored(c, root):
