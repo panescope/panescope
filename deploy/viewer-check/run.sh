@@ -4,7 +4,8 @@
 #
 #   deploy/viewer-check/run.sh OUT_DIR [PORT] [CHECK]   (build first: cd frontend && npm run build)
 #
-# CHECK: "check" (the default: images, video, audio, "cannot show") or "table" (CSV and TSV).
+# CHECK: "check" (the default: images, video, audio, "cannot show"), "table" (CSV and TSV) or
+# "functions" (the table's filters, search, statistics and large files; about 400 MB of samples).
 #
 # Env: PYTHON, a Python with Playwright (default python3); Chromium from ~/.cache/ms-playwright
 # unless PANESCOPE_CHROME names one. Needs ffmpeg for the samples.

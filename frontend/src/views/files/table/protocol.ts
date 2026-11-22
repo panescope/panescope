@@ -1,26 +1,66 @@
 // The table worker's requests and how an engine answers them (the worker and the page's
 // fallback both use this).
-import type { Config, Page, Shape, Sort, TableEngine } from "./tableModel";
+import type { Config, Page, Shape, Stats, TableEngine, View } from "./tableModel";
+
+export type Loaded = { binary: boolean };
 
 export type Req =
-  | { t: "load"; text?: string; bytes?: ArrayBuffer }
+  | { t: "load"; text?: string; bytes?: ArrayBuffer; partial?: boolean }
   | { t: "configure"; config: Config }
-  | { t: "page"; offset: number; limit: number; sort: Sort }
-  | { t: "find"; num: number; sort: Sort };
+  | { t: "page"; offset: number; limit: number; view: View }
+  | { t: "find"; num: number; view: View }
+  | { t: "stats"; col: number; view: View };
 
-export type Answer<R extends Req> = R extends { t: "configure" } ? Shape : R extends { t: "page" } ? Page : R extends { t: "find" } ? number : null;
+export type Answer<R extends Req> = R extends { t: "load" }
+  ? Loaded
+  : R extends { t: "configure" }
+    ? Shape
+    : R extends { t: "page" }
+      ? Page
+      : R extends { t: "find" }
+        ? number
+        : R extends { t: "stats" }
+          ? Stats
+          : never;
 
-export function handle(engine: TableEngine, req: Req): Shape | Page | number | null {
+/**
+ * The bytes of a file as text, or null when it is binary as the text route judges it (D51: a NUL
+ * in the first 8 KiB, or not UTF-8). `partial`: the start of a longer file, cut after its last
+ * line break, so a character or a record cut in two is dropped.
+ */
+export function decodeTable(buf: ArrayBuffer, partial: boolean): string | null {
+  let b = new Uint8Array(buf);
+  if (b.subarray(0, 8192).includes(0)) return null;
+  if (partial) {
+    const k = Math.max(b.lastIndexOf(10), b.lastIndexOf(13));
+    if (k >= 0) b = b.subarray(0, k + 1);
+  }
+  try {
+    // A UTF-8 byte order mark is dropped; `stream` keeps a character cut at the end out of it.
+    return new TextDecoder("utf-8", { fatal: true }).decode(b, { stream: partial });
+  } catch {
+    return null;
+  }
+}
+
+export function handle(engine: TableEngine, req: Req): Loaded | Shape | Page | Stats | number {
   switch (req.t) {
-    case "load":
-      // TextDecoder drops a UTF-8 byte order mark; bytes that are not UTF-8 show as U+FFFD.
-      engine.load(req.text ?? new TextDecoder().decode(req.bytes ?? new ArrayBuffer(0)));
-      return null;
+    case "load": {
+      const text = req.text ?? decodeTable(req.bytes ?? new ArrayBuffer(0), !!req.partial);
+      if (text === null) {
+        engine.load("");
+        return { binary: true };
+      }
+      engine.load(text, !!req.partial);
+      return { binary: false };
+    }
     case "configure":
       return engine.configure(req.config);
     case "page":
-      return engine.page(req.offset, req.limit, req.sort);
+      return engine.page(req.offset, req.limit, req.view);
     case "find":
-      return engine.find(req.num, req.sort);
+      return engine.find(req.num, req.view);
+    case "stats":
+      return engine.stats(req.col, req.view);
   }
 }

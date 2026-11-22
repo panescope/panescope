@@ -1,4 +1,6 @@
-import { COLUMN_COLOURS, contrast, detectDelimiter, fieldSpans, parseNumber, parseTable, TableEngine } from "./tableModel";
+import { COLUMN_COLOURS, contrast, detectDelimiter, fieldSpans, NO_VIEW, parseNumber, parseTable, TableEngine, type Sort, type View } from "./tableModel";
+
+const v = (sort: Sort = null): View => ({ ...NO_VIEW, sort });
 
 const rows = (text: string, d: "," | ";" | "\t" | "|" = ",") => parseTable(text, d).rows;
 
@@ -25,7 +27,7 @@ describe("the CSV parser", () => {
     expect(rows("")).toEqual([]);
     expect(rows("﻿")).toEqual([]);
     expect(rows("\n\n")).toEqual([]);
-    expect(rows("a\n\nb\n")).toEqual([["a"], ["b"]]);
+    expect(rows("a\n\nb\n")).toEqual([["a"], [""], ["b"]]);
   });
   it("drops a byte order mark", () => {
     expect(rows("﻿name,age\nx,1\n")).toEqual([["name", "age"], ["x", "1"]]);
@@ -61,7 +63,7 @@ describe("the delimiter", () => {
     e.load("a;b;c,d\n1;2;3,4\n");
     expect(e.configure({ delim: null, header: false, fallback: "," })).toMatchObject({ delim: ";", detected: ";", width: 3, rows: 2 });
     expect(e.configure({ delim: ",", header: false, fallback: "," })).toMatchObject({ delim: ",", detected: ";", width: 2 });
-    expect(e.page(0, 10, null).rows).toEqual([["a;b;c", "d"], ["1;2;3", "4"]]);
+    expect(e.page(0, 10, v(null)).rows).toEqual([["a;b;c", "d"], ["1;2;3", "4"]]);
   });
 });
 
@@ -72,17 +74,17 @@ describe("the header switch", () => {
     const on = e.configure({ delim: null, header: true, fallback: "," });
     expect(on.header).toEqual(["name", "n"]);
     expect(on.rows).toBe(2);
-    expect(e.page(0, 10, null)).toEqual({ offset: 0, total: 2, rows: [["x", "1"], ["y", "2"]], nums: [1, 2] });
+    expect(e.page(0, 10, v(null))).toEqual({ offset: 0, total: 2, all: 2, rows: [["x", "1"], ["y", "2"]], nums: [1, 2] });
     const off = e.configure({ delim: null, header: false, fallback: "," });
     expect(off.header).toBeNull();
     expect(off.rows).toBe(3);
-    expect(e.page(0, 1, null).rows).toEqual([["name", "n"]]);
+    expect(e.page(0, 1, v(null)).rows).toEqual([["name", "n"]]);
   });
   it("is safe on an empty file", () => {
     const e = new TableEngine();
     e.load("");
     expect(e.configure({ delim: null, header: true, fallback: "," })).toMatchObject({ rows: 0, width: 0, header: null });
-    expect(e.page(0, 100, null)).toEqual({ offset: 0, total: 0, rows: [], nums: [] });
+    expect(e.page(0, 100, v(null))).toEqual({ offset: 0, total: 0, all: 0, rows: [], nums: [] });
   });
 });
 
@@ -91,28 +93,28 @@ describe("sorting and paging", () => {
   e.load("name,n\nb,10\na,2\nc,\nd,-1.5\ne,1e3\nf,x\n");
   e.configure({ delim: null, header: true, fallback: "," });
   it("sorts numbers as numbers, text after numbers, empty cells last", () => {
-    expect(e.page(0, 10, { col: 1, dir: "asc" }).rows.map((r) => r[1])).toEqual(["-1.5", "2", "10", "1e3", "x", ""]);
-    expect(e.page(0, 10, { col: 1, dir: "desc" }).rows.map((r) => r[1])).toEqual(["x", "1e3", "10", "2", "-1.5", ""]);
+    expect(e.page(0, 10, v({ col: 1, dir: "asc" })).rows.map((r) => r[1])).toEqual(["-1.5", "2", "10", "1e3", "x", ""]);
+    expect(e.page(0, 10, v({ col: 1, dir: "desc" })).rows.map((r) => r[1])).toEqual(["x", "1e3", "10", "2", "-1.5", ""]);
   });
   it("sorts text naturally and keeps the original row numbers", () => {
-    const p = e.page(0, 10, { col: 0, dir: "desc" });
+    const p = e.page(0, 10, v({ col: 0, dir: "desc" }));
     expect(p.rows.map((r) => r[0])).toEqual(["f", "e", "d", "c", "b", "a"]);
     expect(p.nums).toEqual([6, 5, 4, 3, 1, 2]);
   });
   it("pages, and finds the page position of a row number in the current order", () => {
-    expect(e.page(4, 4, null)).toMatchObject({ offset: 4, total: 6, nums: [5, 6] });
-    expect(e.page(99, 4, null)).toMatchObject({ offset: 99, rows: [] });
-    expect(e.find(2, null)).toBe(1);
-    expect(e.find(2, { col: 0, dir: "asc" })).toBe(0);
-    expect(e.find(7, null)).toBe(-1);
-    expect(e.find(0, null)).toBe(-1);
+    expect(e.page(4, 4, v(null))).toMatchObject({ offset: 4, total: 6, nums: [5, 6] });
+    expect(e.page(99, 4, v(null))).toMatchObject({ offset: 99, rows: [] });
+    expect(e.find(2, v(null))).toBe(1);
+    expect(e.find(2, v({ col: 0, dir: "asc" }))).toBe(0);
+    expect(e.find(7, v(null))).toBe(-1);
+    expect(e.find(0, v(null))).toBe(-1);
   });
   it("is stable: equal values keep the file's order", () => {
     const s = new TableEngine();
     s.load("k\n1\n1\n0\n1\n");
     s.configure({ delim: null, header: true, fallback: "," });
-    expect(s.page(0, 10, { col: 0, dir: "asc" }).nums).toEqual([3, 1, 2, 4]);
-    expect(s.page(0, 10, { col: 0, dir: "desc" }).nums).toEqual([1, 2, 4, 3]);
+    expect(s.page(0, 10, v({ col: 0, dir: "asc" })).nums).toEqual([3, 1, 2, 4]);
+    expect(s.page(0, 10, v({ col: 0, dir: "desc" })).nums).toEqual([1, 2, 4, 3]);
   });
   it("reads numbers strictly", () => {
     expect([" 42 ", "-0.5", ".5", "+3", "1E-2"].map(parseNumber)).toEqual([42, -0.5, 0.5, 3, 0.01]);
@@ -123,13 +125,13 @@ describe("sorting and paging", () => {
 describe("the text view's field spans", () => {
   it("gives each field its column, across line breaks inside quotes", () => {
     const text = 'a,"b\nc",d\n1,2\n';
-    const s = fieldSpans(text, ",");
+    const s = fieldSpans(text, ",").s;
     const out: [string, number][] = [];
     for (let i = 0; i < s.length; i += 3) out.push([text.slice(s[i]!, s[i + 1]!), s[i + 2]!]);
     expect(out).toEqual([["a", 0], ['"b\nc"', 1], ["d", 2], ["1", 0], ["2", 1]]);
   });
   it("skips empty fields and a byte order mark", () => {
-    const s = fieldSpans("﻿x,,y", ",");
+    const s = fieldSpans("﻿x,,y", ",").s;
     expect(Array.from(s)).toEqual([1, 2, 0, 4, 5, 2]);
   });
 });

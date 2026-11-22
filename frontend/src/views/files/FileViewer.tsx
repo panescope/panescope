@@ -229,7 +229,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
             ))}
           </div>
         )}
-        {isTable && !editing && (f || textTooLarge) && (
+        {isTable && !editing && (f || textTooLarge) && !viewFailed && (
           <div className="inline-flex shrink-0 rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group" aria-label="Table view">
             {(["table", "text"] as const).map((m) => {
               const off = m === "text" && textTooLarge;
@@ -330,7 +330,6 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
             <TableViewer
               rel={rel}
               text={f ? f.content : null}
-              size={size}
               dark={dark}
               download={download}
               delim={tcfg.delim}
@@ -339,6 +338,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
               onConfig={setTcfg}
               onDetected={setDetected}
               note={textOff}
+              onFail={onViewFail}
             />
           </Suspense>
         ) : "err" in load ? (

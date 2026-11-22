@@ -69,16 +69,23 @@ export const filesApi = {
   text: (path: string) => getJson<TextFile>("/api/files/text" + q({ path })),
   rawUrl: (path: string) => fileUrl("/api/files/raw" + q({ path })),
   downloadUrl: (path: string) => fileUrl("/api/files/download" + q({ path })),
-  /** A file's bytes through /download (the table reads a file too large for the text route). */
-  async bytes(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  /**
+   * At most the first `limit` bytes of a file (a Range request on /download; the table reads a
+   * file too large for the text route this way), and the file's
+   * whole size (from Content-Range; the bytes' length when the server sent the whole file).
+   */
+  async head(path: string, limit: number, signal?: AbortSignal): Promise<{ bytes: ArrayBuffer; total: number }> {
     let r: Response;
     try {
-      r = await transport().fetch("/api/files/download" + q({ path }), { signal });
+      r = await transport().fetch("/api/files/download" + q({ path }), { signal, headers: { Range: `bytes=0-${limit - 1}` } });
     } catch (e) {
       throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
     }
     if (!r.ok || looksLikeSignIn(r)) await readJson<unknown>(r); // throws the usual ApiError
-    return r.arrayBuffer();
+    const all = await r.arrayBuffer();
+    const range = /\/(\d+)\s*$/.exec(r.headers.get("content-range") ?? "");
+    const total = r.status === 206 && range ? Number(range[1]) : all.byteLength;
+    return { bytes: all.byteLength > limit ? all.slice(0, limit) : all, total };
   },
 
   /** Save with edit safety (D52): base = the loaded version, null = must not exist; force skips the check. */

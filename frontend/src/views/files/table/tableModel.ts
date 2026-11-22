@@ -1,6 +1,7 @@
 // The table's pure logic: the CSV scanner, the delimiter guess, number reading, the sort, the
-// pages, and the column colours. The worker (table.worker.ts) runs a TableEngine; the text
-// view's colours use fieldSpans. No DOM here.
+// filters, the search, the statistics, the pages, and the column colours. The worker
+// (table.worker.ts) runs a TableEngine; the text view's colours use fieldSpans and respan.
+// No DOM here.
 
 export type Delim = "," | ";" | "\t" | "|";
 export const DELIMS: { d: Delim; label: string }[] = [
@@ -11,21 +12,25 @@ export const DELIMS: { d: Delim; label: string }[] = [
 ];
 export const delimLabel = (d: Delim) => DELIMS.find((x) => x.d === d)!.label;
 
+/** The most rows a table holds; a longer file is shown in part, with a notice. */
+export const ROW_CAP = 1_000_000;
+
 const QUOTE = 34;
 const LF = 10;
 const CR = 13;
 
 /**
  * Walk `text` field by field: `field(start, end, col)` gets each field's raw span (quotes
- * included); `row()` ends a record and returns false to stop. A quote opens a quoted field only
- * at the field's start; inside, `""` is a quote and line breaks are part of the field. Returns
- * whether the text ended inside an open quote. A leading byte order mark is skipped, and the
- * last line break does not start an empty record.
+ * included); `row(next)` ends a record, gets where the next one starts, and returns false to
+ * stop. A quote opens a quoted field only at the field's start; inside, `""` is a quote and line
+ * breaks are part of the field. Returns whether the text ended inside an open quote. A leading
+ * byte order mark is skipped (unless `bom` is false: a slice from inside a text), and the last
+ * line break does not start an empty record.
  */
-export function scan(text: string, delim: Delim, field: (s: number, e: number, col: number) => void, row: () => boolean): boolean {
+export function scan(text: string, delim: Delim, field: (s: number, e: number, col: number) => void, row: (next: number) => boolean, bom = true): boolean {
   const n = text.length;
   const D = delim.charCodeAt(0);
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let i = bom && text.charCodeAt(0) === 0xfeff ? 1 : 0;
   if (i >= n) return false;
   let start = i;
   let col = 0;
@@ -49,15 +54,15 @@ export function scan(text: string, delim: Delim, field: (s: number, e: number, c
       start = ++i;
     } else if (c === LF || c === CR) {
       field(start, i, col);
-      if (!row()) return false;
-      if (c === CR && text.charCodeAt(i + 1) === LF) i++;
-      start = ++i;
+      const next = c === CR && text.charCodeAt(i + 1) === LF ? i + 2 : i + 1;
+      if (!row(next)) return false;
+      start = i = next;
       col = 0;
     } else i++;
   }
   if (q || start < n || col > 0) {
     field(start, n, col);
-    row();
+    row(n);
   }
   return q;
 }
@@ -79,14 +84,21 @@ function unquote(text: string, s: number, e: number): string {
   return out;
 }
 
-export type Parsed = { rows: string[][]; width: number; unclosed: boolean };
+export type Parsed = { rows: string[][]; width: number; unclosed: boolean; cut: boolean };
 
-/** All records of `text`; a blank line is no record. */
-export function parseTable(text: string, delim: Delim): Parsed {
-  const rows: string[][] = [];
+const BLANK: string[] = [""];
+
+/**
+ * The records of `text`, at most `max` of them (`cut`: more followed). A blank line is a record
+ * only in a one-column table (an empty value there); blank lines at the end are never records.
+ */
+export function parseTable(text: string, delim: Delim, max = Infinity): Parsed {
+  let rows: string[][] = [];
   let cur: string[] = [];
   let blank = false;
+  let blanks = 0;
   let width = 0;
+  let cut = false;
   const unclosed = scan(
     text,
     delim,
@@ -94,16 +106,25 @@ export function parseTable(text: string, delim: Delim): Parsed {
       blank = cur.length === 0 && s === e;
       cur.push(unquote(text, s, e));
     },
-    () => {
-      if (!(blank && cur.length === 1)) {
+    (next) => {
+      if (blank && cur.length === 1) {
+        rows.push(BLANK);
+        blanks++;
+      } else {
         rows.push(cur);
         if (cur.length > width) width = cur.length;
       }
       cur = [];
-      return true;
+      if (rows.length < max) return true;
+      cut = /[^\r\n]/.test(text.slice(next, next + 4096));
+      return false;
     },
   );
-  return { rows, width, unclosed };
+  if (blanks && width > 1) rows = rows.filter((r) => r !== BLANK);
+  else while (rows.length && rows[rows.length - 1] === BLANK) rows.pop();
+  if (!width && rows.length) width = 1;
+  if (blanks && width === 1) rows = rows.map((r) => (r === BLANK ? [""] : r));
+  return { rows, width, unclosed, cut };
 }
 
 /**
@@ -147,31 +168,113 @@ export function parseNumber(s: string): number | null {
 }
 
 export type Sort = { col: number; dir: "asc" | "desc" } | null;
+export type FilterOp = "contains" | "equals" | "gt" | "lt" | "empty" | "filled";
+export const FILTER_OPS: { op: FilterOp; label: string }[] = [
+  { op: "contains", label: "contains" },
+  { op: "equals", label: "equals" },
+  { op: "gt", label: "greater than" },
+  { op: "lt", label: "less than" },
+  { op: "empty", label: "is empty" },
+  { op: "filled", label: "is not empty" },
+];
+export const needsValue = (op: FilterOp) => op !== "empty" && op !== "filled";
+export type Filter = { col: number; op: FilterOp; value: string };
+/** What the table shows: its order, the column filters (all must match) and the search. */
+export type View = { sort: Sort; filters: Filter[]; search: string };
+export const NO_VIEW: View = { sort: null, filters: [], search: "" };
 export type Config = { delim: Delim | null; header: boolean; fallback: Delim };
-export type Shape = { delim: Delim; detected: Delim; width: number; rows: number; header: string[] | null; unclosed: boolean };
-export type Page = { offset: number; total: number; rows: string[][]; nums: number[] };
+export type Shape = { delim: Delim; detected: Delim; width: number; rows: number; header: string[] | null; unclosed: boolean; cut: boolean };
+/** `total`: rows in the view; `all`: rows in the table. */
+export type Page = { offset: number; total: number; all: number; rows: string[][]; nums: number[] };
+export type Stats = { col: number; rows: number; filled: number; empty: number; distinct: number; numbers: number; min: number | null; max: number | null; mean: number | null };
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-/** The table's state in the worker: the text, its records, and the current order. */
+/**
+ * A filter as a test of one cell, or null when it is not complete (no value where one is
+ * needed). Contains and equals ignore case; equals, greater and less compare as numbers when the
+ * value is a number (a cell that is no number never matches then), else as text in natural order.
+ */
+export function cellTest(f: Filter): ((v: string) => boolean) | null {
+  const want = f.value.trim();
+  if (f.op === "empty") return (v) => v.trim() === "";
+  if (f.op === "filled") return (v) => v.trim() !== "";
+  if (!want) return null;
+  if (f.op === "contains") {
+    const w = f.value.toLowerCase();
+    return (v) => v.toLowerCase().includes(w);
+  }
+  const n = parseNumber(want);
+  if (f.op === "equals") {
+    if (n !== null) return (v) => parseNumber(v) === n;
+    const w = want.toLowerCase();
+    return (v) => v.trim().toLowerCase() === w;
+  }
+  const gt = f.op === "gt";
+  if (n !== null)
+    return (v) => {
+      const x = parseNumber(v);
+      return x !== null && (gt ? x > n : x < n);
+    };
+  return (v) => {
+    const t = v.trim();
+    if (!t) return false;
+    const c = collator.compare(t, want);
+    return gt ? c > 0 : c < 0;
+  };
+}
+
+/** A row's test for the filters and the search (any cell contains it, case ignored), or null for none. */
+export function rowTest(view: Pick<View, "filters" | "search">): ((r: string[]) => boolean) | null {
+  const tests: [number, (v: string) => boolean][] = [];
+  for (const f of view.filters) {
+    const t = cellTest(f);
+    if (t) tests.push([f.col, t]);
+  }
+  const w = view.search.trim().toLowerCase();
+  if (!tests.length && !w) return null;
+  return (r) => {
+    for (const [c, t] of tests) if (!t(r[c] ?? "")) return false;
+    if (!w) return true;
+    for (const v of r) if (v.toLowerCase().includes(w)) return true;
+    return false;
+  };
+}
+
+/** The table's state in the worker: the text, its records, the current order and the current view. */
 export class TableEngine {
   private text = "";
+  private partial = false;
   private detected: Delim | null = null;
   private fallback: Delim = ",";
   private parsedFor: Delim | null = null;
   private all: string[][] = [];
   private width = 0;
   private unclosed = false;
+  private cut = false;
   private base = 0; // 1 when the first record is the header
+  private n = 0; // data rows
   private orderKey = "";
   private order: Int32Array | null = null;
+  private maskKey = "";
+  private mask: Uint8Array | null = null;
+  private viewKey = "";
+  private view: Int32Array | null = null;
 
-  load(text: string): void {
+  constructor(private readonly cap = ROW_CAP) {}
+
+  /** `partial`: the text is the start of a longer file (its last record may be cut off). */
+  load(text: string, partial = false): void {
     this.text = text;
+    this.partial = partial;
     this.detected = null;
     this.parsedFor = null;
-    this.order = null;
-    this.orderKey = "";
+    this.reset();
+  }
+
+  private reset(): void {
+    this.order = this.mask = this.view = null;
+    this.orderKey = this.maskKey = this.viewKey = "";
   }
 
   configure(c: Config): Shape {
@@ -181,25 +284,31 @@ export class TableEngine {
     }
     const delim = c.delim ?? this.detected;
     if (delim !== this.parsedFor) {
-      const p = parseTable(this.text, delim);
-      Object.assign(this, { all: p.rows, width: p.width, unclosed: p.unclosed, parsedFor: delim });
+      const p = parseTable(this.text, delim, this.cap + 1);
+      // The end of a partial file inside a quoted field: that record is cut off, not unclosed.
+      if (this.partial && p.unclosed) p.rows.pop();
+      Object.assign(this, { all: p.rows, width: p.width, unclosed: p.unclosed && !this.partial, cut: p.cut, parsedFor: delim });
     }
     const base = c.header && this.all.length > 0 ? 1 : 0;
     this.base = base;
-    this.orderKey = ""; // a new shape: the sort is made again on the next page
-    this.order = null;
-    return { delim, detected: this.detected, width: this.width, rows: this.all.length - base, header: base ? this.all[0]! : null, unclosed: this.unclosed };
+    this.n = Math.min(this.cap, this.all.length - base);
+    this.reset(); // a new shape: order and view are made again on the next page
+    return { delim, detected: this.detected, width: this.width, rows: this.n, header: base ? this.all[0]! : null, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap };
+  }
+
+  private row(i: number): string[] {
+    return this.all[i + this.base]!;
   }
 
   private sorted(sort: Sort): Int32Array | null {
     if (!sort) return null;
     const key = `${sort.col}|${sort.dir}`;
     if (key === this.orderKey && this.order) return this.order;
-    const n = this.all.length - this.base;
+    const n = this.n;
     const vals: string[] = new Array(n);
     const nums = new Float64Array(n);
     for (let i = 0; i < n; i++) {
-      const v = this.all[i + this.base]![sort.col] ?? "";
+      const v = this.row(i)[sort.col] ?? "";
       vals[i] = v;
       const x = v.trim() === "" ? null : parseNumber(v);
       nums[i] = x === null ? NaN : x;
@@ -223,41 +332,177 @@ export class TableEngine {
     return this.order;
   }
 
-  page(offset: number, limit: number, sort: Sort): Page {
-    const total = this.all.length - this.base;
-    const order = this.sorted(sort);
+  private passing(v: View): Uint8Array | null {
+    const key = JSON.stringify([v.filters, v.search]);
+    if (key === this.maskKey) return this.mask;
+    const test = rowTest(v);
+    let mask: Uint8Array | null = null;
+    if (test) {
+      mask = new Uint8Array(this.n);
+      for (let i = 0; i < this.n; i++) mask[i] = test(this.row(i)) ? 1 : 0;
+    }
+    this.mask = mask;
+    this.maskKey = key;
+    return mask;
+  }
+
+  /** The data rows in the view, in order; null: all of them in the file's order. */
+  private rows(v: View): Int32Array | null {
+    const order = this.sorted(v.sort);
+    const mask = this.passing(v);
+    if (!mask) return order;
+    const key = `${this.orderKey}#${this.maskKey}`;
+    if (key === this.viewKey && this.view) return this.view;
+    const out = new Int32Array(this.n);
+    let k = 0;
+    for (let p = 0; p < this.n; p++) {
+      const i = order ? order[p]! : p;
+      if (mask[i]) out[k++] = i;
+    }
+    this.view = out.slice(0, k);
+    this.viewKey = key;
+    return this.view;
+  }
+
+  page(offset: number, limit: number, v: View = NO_VIEW): Page {
+    const idx = this.rows(v);
+    const total = idx ? idx.length : this.n;
     const rows: string[][] = [];
     const nums: number[] = [];
     for (let p = offset; p < Math.min(total, offset + limit); p++) {
-      const i = order ? order[p]! : p;
-      rows.push(this.all[i + this.base]!);
+      const i = idx ? idx[p]! : p;
+      rows.push(this.row(i));
       nums.push(i + 1);
     }
-    return { offset, total, rows, nums };
+    return { offset, total, all: this.n, rows, nums };
   }
 
-  /** The position of row number `num` (1-based, as shown) in the current order, or -1. */
-  find(num: number, sort: Sort): number {
-    const total = this.all.length - this.base;
-    if (!Number.isInteger(num) || num < 1 || num > total) return -1;
-    const order = this.sorted(sort);
-    return order ? order.indexOf(num - 1) : num - 1;
+  /** The position of row number `num` (1-based, as shown) in the view: -1 no such row, -2 not in the view. */
+  find(num: number, v: View = NO_VIEW): number {
+    if (!Number.isInteger(num) || num < 1 || num > this.n) return -1;
+    const idx = this.rows(v);
+    if (!idx) return num - 1;
+    const pos = idx.indexOf(num - 1);
+    return pos < 0 ? -2 : pos;
+  }
+
+  /** One column's statistics over the rows in the view. */
+  stats(col: number, v: View = NO_VIEW): Stats {
+    const idx = this.rows(v);
+    const total = idx ? idx.length : this.n;
+    const seen = new Set<string>();
+    let empty = 0;
+    let numbers = 0;
+    let sum = 0;
+    let min = Infinity;
+    let max = -Infinity;
+    for (let p = 0; p < total; p++) {
+      const cell = this.row(idx ? idx[p]! : p)[col] ?? "";
+      seen.add(cell);
+      if (cell.trim() === "") {
+        empty++;
+        continue;
+      }
+      const x = parseNumber(cell);
+      if (x === null) continue;
+      numbers++;
+      sum += x;
+      if (x < min) min = x;
+      if (x > max) max = x;
+    }
+    const any = numbers > 0;
+    return { col, rows: total, filled: total - empty, empty, distinct: seen.size, numbers, min: any ? min : null, max: any ? max : null, mean: any ? sum / numbers : null };
   }
 }
 
 /**
- * The text view's colour spans: [start, end, column] triples, one per non-empty field, quotes
- * included, over the whole text (the editor's 2 MiB at most).
+ * The text view's colour spans: `s` holds [start, end, column] triples, one per non-empty field,
+ * quotes included; `recs` the start of every record (the first is 0), so an edit can be
+ * scanned again from the record it touches (respan).
  */
-export function fieldSpans(text: string, delim: Delim): Int32Array {
-  const out: number[] = [];
+export type Spans = { s: Int32Array; recs: Int32Array };
+
+export function fieldSpans(text: string, delim: Delim): Spans {
+  const s: number[] = [];
+  const recs: number[] = [0];
+  const n = text.length;
   scan(
     text,
     delim,
-    (s, e, col) => e > s && out.push(s, e, col),
-    () => true,
+    (a, e, col) => e > a && s.push(a, e, col),
+    (next) => (next < n && recs.push(next), true),
   );
-  return Int32Array.from(out);
+  return { s: Int32Array.from(s), recs: Int32Array.from(recs) };
+}
+
+/** The first index in the ascending `a` (stride `k`) whose value is >= x. */
+function lowerBound(a: Int32Array, x: number, k = 1): number {
+  let lo = 0;
+  let hi = a.length / k;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (a[m * k]! < x) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+}
+
+/**
+ * The spans after an edit, without scanning the whole text again: from the last record start
+ * before the edit (`from`, where old and new text begin to differ) until a record start at or
+ * after `to` (where the new text, `delta` longer than the old, is the same again) that was also
+ * one before; the rest is the old spans moved by `delta`. `read(a, b)` gives the new text's
+ * slice and `len` its length. The result equals fieldSpans of the new text.
+ */
+export function respan(old: Spans, len: number, read: (a: number, b: number) => string, delim: Delim, from: number, to: number, delta: number): Spans {
+  const ri = Math.max(0, lowerBound(old.recs, from) - 1);
+  const r = old.recs[ri] ?? 0;
+  for (let win = Math.max(65536, (to - r) * 2 + 4096); ; win *= 4) {
+    const end = Math.min(len, r + win);
+    const text = read(r, end);
+    const whole = end === len;
+    const ns: number[] = [];
+    const nr: number[] = [];
+    let sync = -1;
+    scan(
+      text,
+      delim,
+      (a, e, col) => e > a && ns.push(a + r, e + r, col),
+      (next) => {
+        if (!whole && next >= text.length) return false; // a line break may continue past the slice
+        const p = next + r;
+        if (p >= len) return true;
+        if (p >= to) {
+          const k = lowerBound(old.recs, p - delta);
+          if (old.recs[k] === p - delta) {
+            sync = k;
+            return false;
+          }
+        }
+        nr.push(p);
+        return true;
+      },
+      r === 0,
+    );
+    if (sync < 0 && !whole) continue;
+    const keep = lowerBound(old.s, r, 3) * 3;
+    const tailS = sync < 0 ? new Int32Array(0) : old.s.subarray(lowerBound(old.s, old.recs[sync]!, 3) * 3);
+    const tailR = sync < 0 ? new Int32Array(0) : old.recs.subarray(sync);
+    const s = new Int32Array(keep + ns.length + tailS.length);
+    s.set(old.s.subarray(0, keep));
+    s.set(ns, keep);
+    for (let i = 0; i < tailS.length; i += 3) {
+      const o = keep + ns.length + i;
+      s[o] = tailS[i]! + delta;
+      s[o + 1] = tailS[i + 1]! + delta;
+      s[o + 2] = tailS[i + 2]!;
+    }
+    const recs = new Int32Array(ri + 1 + nr.length + tailR.length);
+    recs.set(old.recs.subarray(0, ri + 1));
+    recs.set(nr, ri + 1);
+    for (let i = 0; i < tailR.length; i++) recs[ri + 1 + nr.length + i] = tailR[i]! + delta;
+    return { s, recs };
+  }
 }
 
 /**
