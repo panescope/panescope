@@ -351,7 +351,8 @@ export class TableEngine {
     const order = this.sorted(v.sort);
     const mask = this.passing(v);
     if (!mask) return order;
-    const key = `${this.orderKey}#${this.maskKey}`;
+    // The sort itself, not the cached order's key: with no sort the order cache keeps its old key.
+    const key = `${order ? this.orderKey : ""}#${this.maskKey}`;
     if (key === this.viewKey && this.view) return this.view;
     const out = new Int32Array(this.n);
     let k = 0;

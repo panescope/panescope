@@ -61,6 +61,12 @@ describe("filters and the search over rows", () => {
     expect(e.page(0, 10, view({ search: "BAY" })).nums).toEqual([4]);
     expect(e.page(0, 10, view({ search: "nothing" }))).toMatchObject({ total: 0, rows: [] });
   });
+  it("with a filter on, sorting up, down and off again ends in the file's order", () => {
+    const filters: Filter[] = [{ col: 1, op: "equals", value: "avalon" }];
+    expect(e.page(0, 10, view({ filters, sort: { col: 0, dir: "asc" } })).nums).toEqual([1, 3, 5]);
+    expect(e.page(0, 10, view({ filters, sort: { col: 0, dir: "desc" } })).nums).toEqual([5, 3, 1]);
+    expect(e.page(0, 10, view({ filters, sort: null })).nums).toEqual([1, 3, 5]);
+  });
   it("goes to a row within the view: -2 when the filter hides it, -1 when there is none", () => {
     const v = view({ filters: [{ col: 2, op: "gt", value: "5" }] });
     expect(e.find(4, v)).toBe(1);
