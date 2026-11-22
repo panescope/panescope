@@ -154,6 +154,44 @@ Devices without a certificate can then sign in with a Google account on your all
 
 Sessions last 12 hours and live in memory, so a restart signs everyone out.
 
+## Memory actions (optional, needs root)
+
+The System view can clear the kernel's RAM cache ("Clear RAM cache" under the swap numbers). Panescope does not
+run as root, so this goes through a small root helper: one Python file, shipped in the wheel, that does exactly
+one thing, writing `3` to `/proc/sys/vm/drop_caches`, and refuses any other argument. A sudoers line lets the
+user who runs Panescope call it with that one argument, without a password. Only clean pages are dropped, so no
+data is lost, but disk reads are slower for a while afterwards for everyone on the machine, running jobs
+included. That is why the helper refuses a run within 10 minutes of the last one ("too soon", with the time
+left).
+
+The action is off by default, and while it is off the panel never calls `sudo`. To turn it on:
+
+```bash
+panescope memory-helper        # prints the root commands; read them, then run them (or pipe them to sh)
+```
+
+They install the helper as `/usr/local/libexec/panescope-memory` (owned by root, mode `0755`), write
+`/etc/sudoers.d/panescope-memory` and check it with `visudo -c` before it takes effect. Panescope never runs
+them itself and never asks for a password. Then set the switch and restart:
+
+```toml
+[system]
+memory_actions = true          # or PANESCOPE_MEMORY_ACTIONS=1
+```
+
+The panel asks `sudo -n -l` whether the helper is allowed, without running it: once after each start and when you press
+"Check again" on the card, never on a timer. Until the helper is ready, the card shows the button disabled, with
+the steps. `panescope doctor` reports the same, and also an installed helper that differs from the wheel's copy
+or that someone other than root could change. Every press is written to the audit log with the identity and the
+result.
+
+To remove it: `panescope memory-helper --remove` prints the two `rm` commands; then set `memory_actions = false`
+(or remove the line) and restart.
+
+Clearing the cache is a one-off. If the machine keeps swapping while there is cache to spare, the setting to look
+at is the kernel's `vm.swappiness` (a lower value makes the kernel prefer dropping cache to swapping out
+programs), set with `sysctl` and kept in `/etc/sysctl.d/`. Panescope does not change it.
+
 ## Configuration
 
 Everything machine-specific lives in `panescope.toml`; `init` writes a commented one. A bad or unknown key refuses
@@ -170,6 +208,7 @@ to start and names the key. The sections:
 | `[storage]` | `enabled`, `include`, `exclude` (mounts are detected), `weekly`, `hour`, `cap_bytes` |
 | `[netdata]` | `url` (default `http://127.0.0.1:19999`); `interfaces`: more network interfaces to chart (below) |
 | `[recorder]` | `enabled`, `cap_bytes` (the process history) |
+| `[system]` | `memory_actions`: the "Clear RAM cache" action, default `false` (above) |
 | `[vscode]` | `enabled` |
 | `[files]` | `text_max`, `upload_max` |
 | `[paths]` | `state_dir` (default `~/.local/state/panescope`) |
