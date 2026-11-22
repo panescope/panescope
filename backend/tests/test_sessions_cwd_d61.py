@@ -49,6 +49,16 @@ def test_outside_everything_refused(root, cwd):
     assert e.value.status_code == 422
 
 
+@pytest.mark.parametrize("form", ["~/{x}", "{home}/{x}", "~/{x}/sub", "{home}/{x}/sub", "{root}/{x}"])
+def test_a_name_too_long_is_refused_not_an_error(root, form):
+    # One path part over 255 characters: the file system answers "name too long"; the create call must
+    # refuse it as a bad directory (422), never fail with 500.
+    cwd = form.format(x="x" * 300, home=os.path.realpath(HOME), root=root)
+    with pytest.raises(HTTPException) as e:
+        _resolve_cwd(cwd)
+    assert e.value.status_code == 422
+
+
 def test_root_prefix_is_not_enough(root):
     sibling = root.parent / (root.name + "x")
     sibling.mkdir()

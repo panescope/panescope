@@ -259,7 +259,11 @@ def _resolve_cwd(cwd: str | None) -> str:
     p = Path(os.path.realpath(os.path.expanduser(cwd)))
     home = Path(os.path.realpath(HOME))
     if p == home or home in p.parents:
-        if not p.is_dir():
+        try:
+            is_dir = p.is_dir()
+        except OSError:  # a part longer than the file system allows ("name too long")
+            is_dir = False
+        if not is_dir:
             raise HTTPException(422, "cwd does not exist")
         return str(p)
     # D61: a cwd lexically inside the projects root that passes D48 is accepted even when
