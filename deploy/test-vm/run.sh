@@ -335,6 +335,16 @@ step "panescope doctor (proxy)"
 as_demo 'panescope doctor'; rc=$?
 [ "$rc" = 0 ] && ok "panescope doctor (proxy): exit 0" || bad "panescope doctor (proxy): exit $rc"
 
+step "the memory helper: installed the documented way, the cache cleared, busy, too soon, the refusals, the removal"
+# memory_guest.sh runs as root in the guest (root is ours only here); its full output is kept in OUT_DIR.
+vssh debian 'sudo install -D -m 755 /dev/stdin /opt/harness/memory_guest.sh' < "$here/memory_guest.sh"
+as_root 'bash /opt/harness/memory_guest.sh' 2>&1 | tee "$out/memory.log"
+n=0
+while IFS= read -r l; do
+  case "$l" in "ok "*) ok "memory: ${l#ok }"; n=$((n+1)) ;; "bad "*) bad "memory: ${l#bad }"; n=$((n+1)) ;; esac
+done < "$out/memory.log"
+[ "$n" -gt 0 ] || bad "memory: memory_guest.sh printed no result"
+
 step "systemctl --user restart panescope keeps a tmux server the panel started (P54)"
 # demo's server came from ssh (the session above), which would hide the fault: end it on demo's own socket,
 # let the panel start a new one through POST /api/sessions, then restart the unit.

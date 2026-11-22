@@ -13,7 +13,9 @@ Checks, in order: the config file (every key valid), the auth mode (P37), then b
   edits that fix it;
 
 then the P21 probes worded as the UI's missing-dependency cards (P24, catalog
-``panescope.deps``; after a working tmux, whether each server's version can be checked), then the user unit and linger (``panescope.cli.service``).
+``panescope.deps``; after a working tmux, whether each server's version can be checked), the memory actions
+(off, on but the helper is missing, ready; an installed helper that differs or that someone other than root could
+change), then the user unit and linger (``panescope.cli.service``).
 
 Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
 certificate or CRL, an address mismatch), else 0, warnings included.
@@ -395,6 +397,34 @@ def _tmux_servers_check() -> dict:
                   "each server's tmux version can be checked before the panel talks to it")
 
 
+def _memory_check() -> dict:
+    """The memory actions (``system/memory.py``): off, on but the helper is missing, or ready; plus an
+    installed helper that differs from this version's copy or that someone other than root could change
+    (the file, its folder or any folder above it, up to /)."""
+    from ..system import memory
+    title = "Memory actions"
+    try:
+        res = asyncio.run(asyncio.wait_for(memory.probe(), PROBE_TIMEOUT))
+    except Exception as e:  # never breaks doctor
+        res = {"state": "missing", "detail": f"check failed ({type(e).__name__})"}
+    problems = memory.helper_problems()
+    install = [{"text": "Print the root commands that install the helper and its sudoers line",
+                "cmd": memory.COMMAND},
+               {"text": "Turn the action on in panescope.toml, then restart the panel",
+                "cmd": "[system]\nmemory_actions = true"}]
+    enables = "“Clear RAM cache” on the System page (needs root: a small helper)"
+    if problems:
+        return _check("memory_actions", title, "warn", f"{res['state']}: " + "; ".join(problems), enables=enables,
+                      steps=[{"text": "Install this version's helper again (root commands)", "cmd": memory.COMMAND}])
+    if res["state"] == "ready":
+        return _check("memory_actions", title, "ok", f"ready: {memory.HELPER}, allowed by sudo; the helper and every "
+                      "folder up to / are root's alone", enables=enables)
+    if res["state"] == "off":
+        return _check("memory_actions", title, "info", res["detail"], enables=enables, steps=install)
+    return _check("memory_actions", title, "warn", f"on, but the helper is missing: {res['detail']}",
+                  enables=enables, steps=install[:1])
+
+
 def _service_checks() -> list[dict]:
     from .service import doctor_checks  # same code as `panescope service status`
     return doctor_checks()
@@ -409,6 +439,7 @@ def collect() -> dict:
                 checks.append(_dep_check(n, features[n]))
                 if n == "tmux" and features[n].get("ok"):
                     checks.append(_tmux_servers_check())
+        checks.append(_memory_check())
     checks += _service_checks()
     path, _ = config.config_path()
     return {"version": __version__, "config": str(path),

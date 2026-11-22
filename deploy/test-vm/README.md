@@ -73,7 +73,14 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
 6. Switch to proxy: `mode = "proxy"` and `origin = "http://127.0.0.1:8765"` in the toml, restart.
 7. `curl /api/health` inside the guest: 200 with `X-Panescope-Secret`, 401 without (P35).
 8. `check.py`: the view pass (`deploy/degraded-test/check.py`) over every view, desktop and phone.
-9. `panescope doctor`; then the restart check (P54): demo's tmux server is ended with `kill-server` on demo's
+9. `panescope doctor`; then the memory helper (`memory_guest.sh`, as root in the guest, its output kept in
+   `<out-dir>/memory.log`): the state the panel reports with the switch off, on without the helper, and ready;
+   the helper installed by running the output of `panescope memory-helper` as root; the owner and mode of the
+   installed files, `sudo -l -U demo` (`drop-caches` only); sudo refusing demo every other call, and the helper
+   refusing every other call as root; `doctor` for each state and for a helper the group can write; the cache
+   cleared (`Cached` down), too soon inside the interval, busy while root holds the lock, a planted time stamp
+   refused, done again once the interval has passed on the boot clock (the run waits until the VM is 620 s
+   old); then the removal from `panescope memory-helper --remove`. Then the restart check (P54): demo's tmux server is ended with `kill-server` on demo's
    own socket, `POST /api/sessions` makes the panel start a new one, its `/proc/<pid>/cgroup` must lie outside
    the unit's cgroup (the backend's own `systemd-run --user --scope`), and after `systemctl --user restart
    panescope` the session must still exist. Then a VM reboot (a new boot id; the unit comes back through

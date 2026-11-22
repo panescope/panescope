@@ -78,6 +78,7 @@ def test_hook_accepts_the_spa_and_the_wheel_carries_it_without_caches(tmp_path):
     names = zipfile.ZipFile(tmp_path / "out" / WHEEL_NAME).namelist()
     assert "panescope/web/dist/index.html" in names
     assert "panescope/web/dist/assets/index-abc.js" in names
+    assert "panescope/system/memory_helper.py" in names  # the root helper, installed from the package
     assert not [n for n in names if "__pycache__" in n or n.endswith(".pyc")]
     assert not [n for n in names if n.startswith(("tests/", "backend/", "data/")) or "hatch_build" in n]
     # the copy is no git checkout: the build info says so instead of borrowing another repo's HEAD

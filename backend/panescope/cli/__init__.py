@@ -1,5 +1,6 @@
 """The ``panescope`` command (P32, P33): ``version``, ``init``, ``serve``, ``doctor``,
-``service``, ``cert``, ``decide`` (the decision page).
+``service``, ``cert``, ``decide`` (the decision page), ``memory-helper`` (the root commands of the
+memory helper).
 
 argparse only (no new dependency). Each subcommand lives in its own module and is
 imported when it runs, so ``panescope version`` never reads the config.
@@ -52,6 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("key", metavar="DEVICE|SERIAL")
     cs.add_parser("crl", help="regenerate the CRL")
     cs.add_parser("ca-cert", help="print the CA certificate (public)")
+    p = sub.add_parser("memory-helper", help="print the root commands that install the memory helper "
+                                             "(clear the RAM cache)")
+    p.add_argument("--remove", action="store_true", help="print the commands that remove it instead")
     from . import decide  # its options only; the config is read when it runs
     decide.add_arguments(sub.add_parser("decide", help="post questions to the decision page and read the answers"))
     return ap
@@ -74,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "decide":
         from . import decide
         return decide.run(args)
+    if args.cmd == "memory-helper":
+        from . import memory
+        return memory.run(remove=args.remove)
     if args.cmd == "service":
         from . import service
         return {"install": service.install, "uninstall": service.uninstall,

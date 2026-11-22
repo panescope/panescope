@@ -431,7 +431,9 @@ def test_doctor_json_good_config(served, monkeypatch, capsys):
     by = {c["id"]: c for c in rep["checks"]}
     assert rep["ok"] is True
     assert [c["id"] for c in rep["checks"]] == ["config", "auth", "secret", "bind", "tmux", "tmux_servers",
-                                                "netdata", "gpu", "docker", "vscode", "git", "unit", "linger"]
+                                                "netdata", "gpu", "docker", "vscode", "git", "memory_actions",
+                                                "unit", "linger"]
+    assert by["memory_actions"]["status"] == "info" and by["memory_actions"]["detail"].startswith("off")
     assert by["auth"]["status"] == "info" and by["auth"]["detail"].startswith("proxy")
     assert by["config"]["status"] == by["secret"]["status"] == by["bind"]["status"] == "ok"
     assert "0600" in by["secret"]["detail"]
@@ -562,7 +564,7 @@ def test_doctor_standalone_good(standalone, capsys):
     assert rc == 0 and by["_ok"] is True
     assert by["_ids"] == ["config", "auth", "tls", "tls_key", "server_cert", "crl", "devices", "origin", "google",
                           "bind", "address", "tmux", "tmux_servers", "netdata", "gpu", "docker", "vscode", "git",
-                          "unit", "linger"]
+                          "memory_actions", "unit", "linger"]
     assert by["auth"]["detail"].startswith("standalone")
     for k in ("tls", "tls_key", "server_cert", "crl", "origin", "bind", "address"):
         assert by[k]["status"] == "ok", by[k]

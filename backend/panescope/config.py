@@ -223,6 +223,8 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "recorder.enabled": ("PANESCOPE_RECORDER", _bool, True),
     "recorder.db": ("PANESCOPE_RECORDER_DB", _path, None),
     "recorder.cap_bytes": ("PANESCOPE_RECORDER_CAP_BYTES", _int(1), None),
+    # "Clear RAM cache" through the root helper (system/memory.py); off: the backend never calls sudo
+    "system.memory_actions": ("PANESCOPE_MEMORY_ACTIONS", _bool, False),
     "vscode.enabled": ("PANESCOPE_CODE", _bool, True),
     "vscode.socket": ("PANESCOPE_CODE_SOCKET", _path, None),
     "vscode.install_dir": ("PANESCOPE_CODE_INSTALL_DIR", _path, "~/.local/opt/panescope-code"),

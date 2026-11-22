@@ -156,7 +156,8 @@ def test_endpoint_shape(monkeypatch):
     assert c.get("/api/instance").status_code == 401
     d = c.get("/api/instance", headers=GOOD).json()
     assert set(d) == {"name", "hostname", "user", "home", "version", "roots", "features", "checked", "warnings",
-                      "timezone"}
+                      "timezone", "memory_actions"}
+    assert d["memory_actions"]["state"] == "off"  # the switch's default
     assert d["timezone"] == inst_mod.server_timezone()
     assert d["warnings"] == []  # proxy mode (P58)
     assert d["home"] == os.path.expanduser("~")

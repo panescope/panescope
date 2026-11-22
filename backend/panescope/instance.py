@@ -7,6 +7,9 @@ call (a few small files); always ``[]`` in proxy mode.
 
 ``timezone``: the server's IANA time zone (``server_timezone``), read on every call, so the SPA can
 show the server's time beside the browser's.
+
+``memory_actions``: ``{state: off | missing | ready, detail, helper, command}`` (``system/memory.py``),
+probed on the first call and on a recheck only.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ from typing import Awaitable, Callable
 import httpx
 
 from . import __version__, config, expiry
+from .system import memory
 from .tmux import cli
 
 log = logging.getLogger("panescope.instance")
@@ -163,13 +167,32 @@ PROBES: dict[str, Probe] = {
 
 
 class Instance:
-    def __init__(self, probes: dict[str, Probe] | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, probes: dict[str, Probe] | None = None, clock: Callable[[], float] = time.monotonic,
+                 memory_probe: Probe | None = None) -> None:
         self.probes = probes or PROBES
         self._clock = clock
         self._features: dict | None = None
         self._at = 0.0
         self._checked = 0
         self._lock = asyncio.Lock()
+        self.memory_probe = memory_probe or memory.probe
+        self._memory: dict | None = None
+        self._memory_at = 0.0
+        self._memory_lock = asyncio.Lock()
+
+    async def memory_actions(self, recheck: bool = False) -> dict:
+        """The memory actions' state (``system/memory.py``): probed on the first call and on a recheck
+        (at most every ``RECHECK_MIN`` s), never when the cache ages, since a refused ``sudo -l`` is logged."""
+        async with self._memory_lock:
+            if self._memory is None or (recheck and self._clock() - self._memory_at >= RECHECK_MIN):
+                try:
+                    self._memory = await self.memory_probe()
+                except Exception as e:  # never breaks the endpoint; the actions stay unavailable
+                    log.warning("memory actions probe failed: %s", e)
+                    self._memory = {"state": "missing", "detail": f"check failed ({type(e).__name__})",
+                                    "helper": memory.HELPER, "command": memory.COMMAND}
+                self._memory_at = self._clock()
+            return self._memory
 
     async def _probe_all(self) -> dict:
         async def one(name: str, p: Probe) -> tuple[str, dict]:
@@ -203,6 +226,7 @@ class Instance:
             "checked": self._checked,
             "warnings": warnings,
             "timezone": server_timezone(),
+            "memory_actions": await self.memory_actions(recheck),
         }
 
 
