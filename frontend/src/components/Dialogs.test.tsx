@@ -228,13 +228,17 @@ describe("NewSessionDialog: the folders under what is typed", () => {
     expect(post).toHaveBeenCalledWith("exp-1", "/home/alice/Projects/webapp", "shell", null);
   });
 
-  it("a press on Cancel or Create closes the list but keeps its room until the press ends", async () => {
+  const cancelButton = () => Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Cancel")!;
+  const kept = () => document.querySelector('[data-testid="dir-list-kept"]');
+  const fire = (el: HTMLElement, t: string) => act(() => void el.dispatchEvent(new Event(t, { bubbles: true })));
+  const tick = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+
+  it("a mouse press on Cancel or Create closes the list but keeps its room until its click", async () => {
     // Without the kept room the buttons move up a row between the press and the release, and the
-    // first click misses.
+    // first click misses. Mouse order: pointerdown, mousedown (the field's blur), pointerup, click.
     expect(offers()).toHaveLength(2);
-    const cancel = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Cancel")!;
-    const kept = () => document.querySelector('[data-testid="dir-list-kept"]');
-    act(() => void cancel.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    const cancel = cancelButton();
+    fire(cancel, "pointerdown");
     act(() => cancel.focus()); // the field's blur, as on mousedown
     expect(offers()).toEqual([]);
     expect(cwd.getAttribute("aria-expanded")).toBe("false");
@@ -242,8 +246,52 @@ describe("NewSessionDialog: the folders under what is typed", () => {
     expect(kept()!.className).toMatch(/\binvisible\b/);
     expect(kept()!.getAttribute("aria-hidden")).toBe("true");
     expect(kept()!.children).toHaveLength(2);
-    act(() => void cancel.dispatchEvent(new Event("pointerup", { bubbles: true })));
-    await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+    fire(cancel, "pointerup");
+    await tick(10);
+    expect(kept()).not.toBeNull(); // the click has not come yet
+    fire(cancel, "click");
+    expect(closed).toHaveBeenCalledTimes(1);
+    await tick(10);
+    expect(kept()).toBeNull();
+  });
+
+  it("a tap keeps the room although the field's blur comes after the release", async () => {
+    // Touch order, as Chromium sends it: pointerdown, pointerup, touchend, then the compatibility
+    // mousedown (the field's blur), mouseup and click.
+    expect(offers()).toHaveLength(2);
+    const cancel = cancelButton();
+    fire(cancel, "pointerdown");
+    fire(cancel, "pointerup");
+    await tick(10); // the browser's tasks between the touch and the mouse events
+    act(() => cancel.focus());
+    expect(offers()).toEqual([]);
+    expect(kept()).not.toBeNull();
+    expect(kept()!.children).toHaveLength(2);
+    await tick(10);
+    expect(kept()).not.toBeNull();
+    fire(cancel, "click");
+    expect(closed).toHaveBeenCalledTimes(1);
+    await tick(10);
+    expect(kept()).toBeNull();
+  });
+
+  it("a release with no click after it gives the room back after a second", async () => {
+    const cancel = cancelButton();
+    fire(cancel, "pointerdown");
+    act(() => cancel.focus());
+    fire(cancel, "pointerup");
+    await tick(500);
+    expect(kept()).not.toBeNull();
+    await tick(700);
+    expect(kept()).toBeNull();
+  });
+
+  it("a cancelled press (a scroll) gives the room back at once", async () => {
+    const cancel = cancelButton();
+    fire(cancel, "pointerdown");
+    act(() => cancel.focus());
+    expect(kept()).not.toBeNull();
+    fire(cancel, "pointercancel");
     expect(kept()).toBeNull();
   });
 

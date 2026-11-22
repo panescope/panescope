@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 
 const DEBOUNCE_MS = 150;
+const RELEASE_MS = 1000;
 const LIST_CLASS =
   "mt-1 max-h-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 font-mono text-sm shadow-sm dark:border-slate-700 dark:bg-slate-900";
 
@@ -27,25 +28,47 @@ export function DirField({
   const [active, setActive] = useState(-1);
   const [open, setOpen] = useState(false);
   // A press elsewhere (Cancel, Create) closes the list on its way down; the list's room is kept, hidden,
-  // until the press is over, so the button under the pointer does not move away before its click.
+  // until the press's click, so the button under the pointer does not move away before it.
   const [held, setHeld] = useState(false);
   const pressing = useRef(false);
   const seq = useRef(0);
   const typed = value.trim();
 
   useEffect(() => {
-    const down = () => void (pressing.current = true);
-    const up = () => {
+    // A press lasts until the click that follows its release, not until the release: on touch the
+    // browser sends pointerup first and only then the mousedown that takes the focus from the field.
+    // A release with no click after it (the finger moved away) ends the press after RELEASE_MS.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const end = () => {
+      clearTimeout(timer);
+      timer = undefined;
       pressing.current = false;
-      setTimeout(() => setHeld(false), 0); // after the click that follows this release
+      setHeld(false);
+    };
+    const down = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      pressing.current = true;
+    };
+    const up = () => {
+      clearTimeout(timer);
+      timer = setTimeout(end, RELEASE_MS);
+    };
+    const click = () => {
+      if (!pressing.current) return;
+      clearTimeout(timer);
+      timer = setTimeout(end, 0); // after the click has reached its target
     };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("pointerup", up, true);
-    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("pointercancel", end, true);
+    window.addEventListener("click", click, true);
     return () => {
+      clearTimeout(timer);
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up, true);
-      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("pointercancel", end, true);
+      window.removeEventListener("click", click, true);
     };
   }, []);
 
