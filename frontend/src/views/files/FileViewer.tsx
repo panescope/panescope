@@ -1,12 +1,14 @@
 // The viewer / editor pane (D51–D53, D56, D60, D62). Text opens read-only
 // (Edit button → &edit=1), markdown renders with a Rendered / Source toggle,
 // other kinds open in their own lazy viewer (viewers.ts: images with fit / actual
-// size, video and audio on /raw), and a file nothing shows (no viewer, too large,
+// size, video and audio on /raw), CSV and TSV open as a table with a Table / Text
+// switch (table/), and a file nothing shows (no viewer, too large,
 // binary, broken) says why in plain words and offers the download. Saves carry
 // base = the loaded version; a 409 opens the ConflictDialog and the user's text
 // survives it.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Check, Download, Eye, FileCode2, Maximize, Minimize, Pencil, Save, WrapText, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, Download, Eye, FileCode2, Maximize, Minimize, Pencil, Save, Table2, WrapText, X } from "lucide-react";
+import type { Extension } from "@codemirror/state";
 import { ApiError } from "../../api/client";
 import { filesApi, fileErrorText, type Entry, type FileVersion, type TextFile } from "../../api/files";
 import { formatAge, formatBytes } from "../../lib/format";
@@ -19,9 +21,13 @@ import type { EditorHandle } from "./Editor";
 import { CannotShowPanel, Info } from "./CannotShow";
 import { baseName, fileKind, isTextKind, languageOf, lineEnding, parentOf, RAW_IMAGE_MAX, TEXT_MAX } from "./filesModel";
 import { Markdown } from "./Markdown";
+import type { Delim } from "./table/tableModel";
 import { VIEWERS } from "./viewers";
 
 const Editor = lazy(() => import("./Editor"));
+// CSV / TSV: the table (its own chunk "table") and the text view's column colours.
+const TableViewer = lazy(() => import("./table/table"));
+type TableCfg = { delim: Delim | null; header: boolean };
 const WRAP_KEY = "panescope.files.wrap";
 const FIT_KEY = "panescope.files.imagefit";
 
@@ -57,6 +63,18 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
   const ed = useRef<EditorHandle>(null);
   const textKind = isTextKind(kind);
   const Viewer = VIEWERS[kind];
+  // CSV / TSV: Table or Text, the delimiter and header choices (shared by both), the found delimiter.
+  const [tableMode, setTableMode] = useState<"table" | "text">("table");
+  const [tcfg, setTcfg] = useState<TableCfg>({ delim: null, header: true });
+  const [detected, setDetected] = useState<Delim | null>(null);
+  const [rainbow, setRainbow] = useState<Extension | undefined>(undefined);
+  const fallback: Delim = /\.tsv$/i.test(name) ? "\t" : ",";
+  useEffect(() => {
+    setTableMode("table");
+    setTcfg({ delim: null, header: true });
+    setDetected(null);
+    setRainbow(undefined);
+  }, [rel]);
 
   const markDirty = useCallback(
     (d: boolean) => {
@@ -154,7 +172,23 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
 
   const size = f?.size ?? entry?.size ?? null;
   const mtime = f?.mtime ?? entry?.mtime ?? null;
-  const showEditor = !!f && (kind !== "markdown" || editing || mdMode === "source");
+  const isTable = kind === "table";
+  const textTooLarge = !!load && "err" in load && load.status === 413;
+  const tableView = isTable && !editing && tableMode === "table" && !!load && (!!f || textTooLarge);
+  const showEditor = !!f && (kind === "markdown" ? editing || mdMode === "source" : !tableView);
+  const textOff = textTooLarge ? `Text view: files up to ${formatBytes(TEXT_MAX)} only${size != null ? ` (this one is ${formatBytes(size)})` : ""}.` : null;
+  const rainbowDelim = tcfg.delim ?? detected;
+  useEffect(() => {
+    if (!isTable || !showEditor) return;
+    let stop = false;
+    Promise.all([import("./table/table"), import("./table/rainbow")]).then(
+      ([t, r]) => !stop && setRainbow(r.rainbowText(t, rainbowDelim, fallback, dark)),
+      () => undefined, // plain text if the chunk fails to load
+    );
+    return () => {
+      stop = true;
+    };
+  }, [isTable, showEditor, rainbowDelim, fallback, dark]);
   const imageTooLarge = kind === "image" && size != null && size > RAW_IMAGE_MAX;
   const showFit = kind === "image" && !imageTooLarge && !viewFailed;
 
@@ -193,6 +227,28 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
                 <span className="hidden sm:inline">{m === "rendered" ? "Rendered" : "Source"}</span>
               </button>
             ))}
+          </div>
+        )}
+        {isTable && !editing && (f || textTooLarge) && (
+          <div className="inline-flex shrink-0 rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group" aria-label="Table view">
+            {(["table", "text"] as const).map((m) => {
+              const off = m === "text" && textTooLarge;
+              const on = tableMode === m;
+              return (
+                <button
+                  key={m}
+                  className={"inline-flex h-7 items-center gap-1 rounded px-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 " + (on ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" : "text-slate-600 dark:text-slate-300")}
+                  onClick={() => setTableMode(m)}
+                  aria-pressed={on}
+                  aria-label={m === "table" ? "Table" : "Text"}
+                  disabled={off}
+                  title={off ? textOff ?? undefined : m === "table" ? "Table" : "Text"}
+                >
+                  {m === "table" ? <Table2 size={13} /> : <FileCode2 size={13} />}
+                  <span className="hidden sm:inline">{m === "table" ? "Table" : "Text"}</span>
+                </button>
+              );
+            })}
           </div>
         )}
         {showFit && (
@@ -269,6 +325,22 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
           )
         ) : !load ? (
           <p className="p-4 text-sm text-slate-500">Loading…</p>
+        ) : tableView ? (
+          <Suspense key="table" fallback={<p className="p-4 text-sm text-slate-500">Loading table…</p>}>
+            <TableViewer
+              rel={rel}
+              text={f ? f.content : null}
+              size={size}
+              dark={dark}
+              download={download}
+              delim={tcfg.delim}
+              header={tcfg.header}
+              fallback={fallback}
+              onConfig={setTcfg}
+              onDetected={setDetected}
+              note={textOff}
+            />
+          </Suspense>
         ) : "err" in load ? (
           load.status === 413 ? (
             <CannotShowPanel c={{ why: "too-large", limit: TEXT_MAX, size }} download={download} />
@@ -278,7 +350,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
             <Info title="Cannot open" text={load.err} tone="bad" />
           )
         ) : showEditor ? (
-          <Suspense fallback={<p className="p-4 text-sm text-slate-500">Loading editor…</p>}>
+          <Suspense key="editor" fallback={<p className="p-4 text-sm text-slate-500">Loading editor…</p>}>
             <Editor
               key={`${rel}|${n}`}
               ref={ed}
@@ -290,6 +362,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
               dark={dark}
               onDirty={markDirty}
               onSave={() => void save()}
+              extra={isTable ? rainbow : undefined}
             />
           </Suspense>
         ) : (

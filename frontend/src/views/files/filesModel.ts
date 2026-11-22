@@ -137,7 +137,7 @@ export type FileKind =
   | "video" // <video> on /raw, ranges
   | "audio" // <audio> on /raw, ranges
   | "markdown"
-  | "table" // CSV / TSV: text for now, the table viewer later
+  | "table" // CSV / TSV: the table (read as text when it fits the editor), or the text view
   | "text" // anything else: the server decides text or binary
   | "pdf"
   | "docx"
@@ -180,6 +180,8 @@ export function isTextKind(k: FileKind): boolean {
 export const RAW_IMAGE_MAX = 20 * 1024 * 1024;
 /** The editor's default limit (D51; a server may set another, then its 413 still says "too large"). */
 export const TEXT_MAX = 2 * 1024 * 1024;
+/** The largest CSV or TSV the table reads whole. */
+export const TABLE_MAX = 64 * 1024 * 1024;
 
 export type CannotShow =
   | { why: "kind"; name: string } // no viewer for this kind (yet)

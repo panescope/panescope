@@ -3,7 +3,7 @@
 // same-origin fetches (the browser sends Origin) with a JSON body (D24); the
 // upload is an XHR with application/octet-stream for progress (D54). A 409 is a
 // typed result, not an exception string.
-import { ApiError, getJson, postJson, readJson } from "./client";
+import { ApiError, getJson, looksLikeSignIn, postJson, readJson } from "./client";
 import { urlRoot } from "../lib/roots";
 import { transport } from "./transport";
 
@@ -69,6 +69,17 @@ export const filesApi = {
   text: (path: string) => getJson<TextFile>("/api/files/text" + q({ path })),
   rawUrl: (path: string) => fileUrl("/api/files/raw" + q({ path })),
   downloadUrl: (path: string) => fileUrl("/api/files/download" + q({ path })),
+  /** A file's bytes through /download (the table reads a file too large for the text route). */
+  async bytes(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+    let r: Response;
+    try {
+      r = await transport().fetch("/api/files/download" + q({ path }), { signal });
+    } catch (e) {
+      throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
+    }
+    if (!r.ok || looksLikeSignIn(r)) await readJson<unknown>(r); // throws the usual ApiError
+    return r.arrayBuffer();
+  },
 
   /** Save with edit safety (D52): base = the loaded version, null = must not exist; force skips the check. */
   async save(path: string, content: string, base: string | null, force = false): Promise<SaveResult> {

@@ -30,16 +30,18 @@ type Props = {
   dark: boolean;
   onDirty?: (dirty: boolean) => void;
   onSave?: () => void;
+  /** More extensions from the frame (a CSV's column colours), swapped in place. */
+  extra?: Extension;
 };
 
-const Editor = forwardRef<EditorHandle, Props>(function Editor({ doc, lang, eol, readOnly, wrap, dark, onDirty, onSave }, ref) {
+const Editor = forwardRef<EditorHandle, Props>(function Editor({ doc, lang, eol, readOnly, wrap, dark, onDirty, onSave, extra }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const baseline = useRef<Text | null>(null);
   const dirty = useRef(false);
   const cb = useRef({ onDirty, onSave });
   cb.current = { onDirty, onSave };
-  const parts = useRef({ ro: new Compartment(), wrap: new Compartment(), theme: new Compartment(), lang: new Compartment() });
+  const parts = useRef({ ro: new Compartment(), wrap: new Compartment(), theme: new Compartment(), lang: new Compartment(), extra: new Compartment() });
 
   const setDirty = (d: boolean) => {
     if (d === dirty.current) return;
@@ -72,6 +74,7 @@ const Editor = forwardRef<EditorHandle, Props>(function Editor({ doc, lang, eol,
       p.wrap.of(wrap ? EditorView.lineWrapping : []),
       p.theme.of(editorTheme(dark)),
       p.lang.of([]),
+      p.extra.of(extra ?? []),
       EditorView.contentAttributes.of({ autocapitalize: "off", autocorrect: "off", spellcheck: "false" }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged && baseline.current) setDirty(!u.state.doc.eq(baseline.current));
@@ -98,6 +101,9 @@ const Editor = forwardRef<EditorHandle, Props>(function Editor({ doc, lang, eol,
   useEffect(() => {
     view.current?.dispatch({ effects: parts.current.theme.reconfigure(editorTheme(dark)) });
   }, [dark]);
+  useEffect(() => {
+    view.current?.dispatch({ effects: parts.current.extra.reconfigure(extra ?? []) });
+  }, [extra]);
   useEffect(() => {
     if (!lang) return;
     let stop = false;
