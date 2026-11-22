@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import shutil
 import subprocess
@@ -308,14 +309,30 @@ def test_the_command_prints_the_install_steps(monkeypatch, capsys):
     src = str(memory.source())
     assert cmds[:3] == ["set -e", "test -x /usr/bin/python3",
                         f"sudo install -D -o root -g root -m 0755 {src} /usr/local/libexec/panescope-memory"]
-    assert cmds[3] == ("printf '%s\\n' 'alice ALL=(root) NOPASSWD: /usr/local/libexec/panescope-memory drop-caches'"
+    digest = hashlib.sha256(memory.source().read_bytes()).hexdigest()
+    assert cmds[3] == f"printf '%s  %s\\n' {digest} /usr/local/libexec/panescope-memory | sha256sum -c -"
+    assert cmds[4] == ("printf '%s\\n' 'alice ALL=(root) NOPASSWD: /usr/local/libexec/panescope-memory drop-caches'"
                        " | sudo tee /etc/sudoers.d/panescope-memory.new >/dev/null")
-    assert cmds[3].endswith("| sudo tee /etc/sudoers.d/panescope-memory.new >/dev/null")
-    assert cmds[4:] == ["sudo chmod 0440 /etc/sudoers.d/panescope-memory.new",
+    assert cmds[5:] == ["sudo chmod 0440 /etc/sudoers.d/panescope-memory.new",
                         "sudo visudo -c -f /etc/sudoers.d/panescope-memory.new",
                         "sudo mv /etc/sudoers.d/panescope-memory.new /etc/sudoers.d/panescope-memory"]
     assert "memory_actions = true" in out and "panescope memory-helper --remove" in out
     assert subprocess.run(["sh", "-n"], input=out, text=True).returncode == 0  # parsed, never run
+
+
+def test_the_printed_check_passes_for_the_helper_and_stops_a_changed_copy(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli_memory, "current_user", lambda: "alice")
+    assert main(["memory-helper"]) == 0
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if "sha256sum -c" in ln)
+    copy = tmp_path / "helper"
+    copy.write_bytes(memory.source().read_bytes())
+    run = lambda: subprocess.run(["sh", "-e", "-c", line.replace(memory.HELPER, str(copy)) + "; echo after"],
+                                 capture_output=True, text=True)
+    ok = run()
+    assert ok.returncode == 0 and ok.stdout.endswith("after\n")
+    copy.write_bytes(copy.read_bytes() + b"\n# changed\n")
+    bad = run()
+    assert bad.returncode != 0 and "after" not in bad.stdout
 
 
 def test_the_command_prints_the_removal(capsys):

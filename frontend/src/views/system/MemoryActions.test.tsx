@@ -120,6 +120,7 @@ describe("Memory actions card", () => {
     render(ma("ready"), null);
     act(() => button("Clear RAM cache").click());
     expect(host.querySelector("[data-memory-confirm]")!.textContent).not.toContain("is cached right now");
+    expect(host.querySelector("[data-memory-confirm]")!.textContent).toContain("How much is cached is not known yet.");
     await act(async () => host.querySelector<HTMLButtonElement>("[data-memory-confirm] button")!.click());
     expect(host.querySelector("[data-memory-result]")!.textContent).toBe("Too soon: again in 9 minutes.");
     act(() => button("Clear RAM cache").click());

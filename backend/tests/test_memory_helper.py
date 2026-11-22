@@ -105,9 +105,15 @@ def test_drop_caches_writes_3_and_reports_cached_before_and_after(box, monkeypat
     assert code == mh.DONE
     assert box.cleared()
     assert out == {"action": "drop-caches", "result": "done", "cached_kib_before": 3_000_000,
-                   "cached_kib_after": 400_000, "detail": "RAM cache cleared (3.1 GB cached before, 410 MB after)"}
+                   "cached_kib_after": 400_000, "detail": "RAM cache cleared (2.9 GiB cached before, 391 MiB after)"}
     assert box.stamp_value() == {"boot_id": BOOT, "started": 5000.0, "finished": 5000.0}
     assert os.stat(box.stamp).st_mode & 0o777 == 0o600 and os.stat(box.m.lock).st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("kib, text", [(0, "0 MiB"), (400_000, "391 MiB"), (1 << 20, "1.0 GiB"),
+                                       (3_000_000, "2.9 GiB"), (199_475_096, "190 GiB"), (5_251_108, "5.0 GiB")])
+def test_sizes_are_in_the_panels_units(kib, text):
+    assert mh.size(kib) == text
 
 
 def test_cached_comes_from_meminfo(box):

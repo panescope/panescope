@@ -132,7 +132,7 @@ function Ready({ pageCache }: { pageCache: number | null | undefined }) {
         <div className={"rounded-md border px-3 py-2 text-sm " + TONE.warn} role="alertdialog" aria-label="Clear the RAM cache?" data-memory-confirm>
           <p className="font-medium">Clear the RAM cache now?</p>
           <p className="mt-1 text-xs">
-            {cached ? <><span className="font-semibold">{cached}</span> is cached right now. </> : null}
+            {cached ? <><span className="font-semibold">{cached}</span> is cached right now. </> : "How much is cached is not known yet. "}
             Afterwards, disk reads are slower for a while for everyone on this machine, running jobs included. It can be done at most once every 10 minutes.
           </p>
           <div className="mt-2 flex flex-wrap gap-2">

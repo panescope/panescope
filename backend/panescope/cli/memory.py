@@ -44,6 +44,8 @@ def install_text(user: str, src: str, digest: str) -> str:
         "set -e",
         "test -x /usr/bin/python3",
         f"sudo install -D -o root -g root -m 0755 {shlex.quote(src)} {memory.HELPER}",
+        "# The installed copy must be this version's helper; nothing below runs if it is not.",
+        f"printf '%s  %s\\n' {digest} {memory.HELPER} | sha256sum -c -",
         f"printf '%s\\n' {shlex.quote(sudoers_line(user))} | sudo tee {new} >/dev/null",
         f"sudo chmod 0440 {new}",
         f"sudo visudo -c -f {new}",

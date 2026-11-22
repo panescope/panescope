@@ -408,6 +408,9 @@ def _fake_probes(monkeypatch, **res):
             "vscode": {"ok": False, "enabled": False, "detail": "disabled"}, "git": {"ok": True, "version": "2.43"}}
     base.update(res)
     monkeypatch.setattr(instance, "PROBES", {k: (lambda v=v: mk(v)) for k, v in base.items()})
+    # Never this machine's own installed memory helper (it may be an older version's copy).
+    from panescope.system import memory
+    monkeypatch.setattr(memory, "helper_problems", lambda: [])
 
 
 STATUSES = {"ok", "warn", "fail", "info"}

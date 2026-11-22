@@ -120,9 +120,12 @@ def boot_id(m):
 
 
 def size(kib):
-    """A size for a person: MB below a gigabyte, else GB."""
-    b = kib * 1024
-    return "%.1f GB" % (b / 1e9) if b >= 1e9 else "%d MB" % round(b / 1e6)
+    """A size for a person in the panel's own units (powers of 1024, as its card shows them): MiB
+    below a gibibyte, else GiB, whole from 100 GiB up."""
+    if kib < 1 << 20:
+        return "%d MiB" % round(kib / 1024.0)
+    g = kib / float(1 << 20)
+    return "%d GiB" % round(g) if g >= 100 else "%.1f GiB" % g
 
 
 def minutes(s, up=True):

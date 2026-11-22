@@ -25,7 +25,7 @@ from tests.conftest import ORIGIN, SECRET
 
 ROUTE = "/api/system/memory/drop-caches"
 MUT = {"X-Panescope-Secret": SECRET, "Origin": ORIGIN, "X-Auth-Email": "op@example.test"}
-DONE = {"action": "drop-caches", "result": "done", "detail": "RAM cache cleared (3.1 GB cached before, 0.2 GB after)",
+DONE = {"action": "drop-caches", "result": "done", "detail": "RAM cache cleared (2.9 GiB cached before, 195 MiB after)",
         "cached_kib_before": 3_000_000, "cached_kib_after": 200_000}
 
 
