@@ -6,7 +6,11 @@ project guessing) are injectable so tests use a fake tree.
 
 The full scan reads only ``/proc/<pid>/stat`` (one ``os.read``) and takes the uid
 from ``fstat`` of that file descriptor (the owner of ``/proc/<pid>/*`` is the
-process's euid, as for the directory itself). psutil's ``process_iter`` costs ~9×
+process's euid, as for the directory itself). A process that is not dumpable
+(daemons that drop privileges, setuid programs) has those files owned by root, so
+for a root-owned process that is not a kernel thread the euid is read from the
+``Uid:`` line of ``/proc/<pid>/status`` instead (about a hundred extra reads on a
+large machine). psutil's ``process_iter`` costs ~9×
 more on this box (plan §Environment facts), so it is not used. Enrichment
 (cmdline, cgroup, cwd, io) only happens for the rows that are kept.
 """
@@ -106,8 +110,40 @@ def scan_raw(proc_root: str = "/proc") -> dict[int, RawProc]:
             _close(fd)
         p = parse_stat_full(int(name), data, uid)
         if p is not None:
+            if uid == 0 and not p.kernel_thread:
+                p.uid = _status_euid_of(f"{proc_root}/{name}/status")
             out[p.pid] = p
     return out
+
+
+def status_euid(data: bytes) -> int | None:
+    """The effective uid from a ``/proc/<pid>/status`` text (``Uid: real effective saved fs``), or None."""
+    i = data.find(b"\nUid:")
+    if i < 0:
+        if not data.startswith(b"Uid:"):
+            return None
+        i = -1
+    parts = data[i + 1:].split(b"\n", 1)[0].split()
+    try:
+        return int(parts[2])
+    except (IndexError, ValueError):
+        return None
+
+
+def _status_euid_of(path: str) -> int:
+    """The euid of a process whose ``/proc`` files are owned by root; 0 when its status cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return 0
+    try:
+        data = os.read(fd, 4096)        # the Uid line is within the first ten lines
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+    u = status_euid(data)
+    return 0 if u is None else u
 
 
 def read_uptime(proc_root: str = "/proc") -> float:

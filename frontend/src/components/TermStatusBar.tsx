@@ -53,6 +53,32 @@ export function barClock(now: Date, serverZone: string | null | undefined, width
   return `${hereText} · server ${there.time} ${zoneLabel(there.zone)}`;
 }
 
+/** The clock's tooltip, naming only what ``barClock`` shows. */
+export function barTitle(now: Date, serverZone: string | null | undefined, browserZone?: string): string {
+  if (!serverZone) return "Your browser's time";
+  const there = clock(now, false, serverZone);
+  if (!there.time) return `Your browser's time (this browser does not know the server's time zone, ${serverZone})`;
+  if (there.zone === clock(now, false, browserZone).zone) return `Your browser's time, the same as the server's (${serverZone})`;
+  return `Your browser's time, then the server's (${serverZone})`;
+}
+
+/** One clock text in pieces that each stay whole: the browser's time, then "· server …" or "· browser
+ * and server", so a bar too narrow for both puts the second on its own line instead of cutting it. */
+function ClockText({ text }: { text: string }) {
+  const [here, ...rest] = text.split(" · ");
+  return (
+    <>
+      <span className="whitespace-nowrap">{here}</span>
+      {rest.length > 0 && (
+        <>
+          {" "}
+          <span className="whitespace-nowrap">· {rest.join(" · ")}</span>
+        </>
+      )}
+    </>
+  );
+}
+
 type Props = {
   session: Session | null;
   paneId: string;
@@ -90,13 +116,14 @@ export function TermStatusBar({ session, paneId, host, onOpenPane }: Props) {
           </button>
         );
       })}
-      <span className="ml-auto pl-3 text-emerald-100">
-        {session && <>up {uptime(session.created, now.getTime() / 1000)} | </>}
-        {host && <>{host} | </>}
-        <span title={zone ? `Your browser's time, then the server's (${zone})` : "Your browser's time"}>
-          <span className="sm:hidden">{barClock(now, zone, "narrow")}</span>
-          <span className="hidden sm:inline lg:hidden">{barClock(now, zone, "medium")}</span>
-          <span className="hidden lg:inline">{barClock(now, zone, "wide")}</span>
+      {/* whitespace-normal: the group may break between its pieces on a very narrow screen */}
+      <span className="ml-auto min-w-0 whitespace-normal pl-3 text-right text-emerald-100">
+        {session && <><span className="whitespace-nowrap">up {uptime(session.created, now.getTime() / 1000)} |</span>{" "}</>}
+        {host && <><span className="whitespace-nowrap">{host} |</span>{" "}</>}
+        <span title={barTitle(now, zone)}>
+          <span className="sm:hidden"><ClockText text={barClock(now, zone, "narrow")} /></span>
+          <span className="hidden sm:inline lg:hidden"><ClockText text={barClock(now, zone, "medium")} /></span>
+          <span className="hidden lg:inline"><ClockText text={barClock(now, zone, "wide")} /></span>
         </span>
       </span>
     </div>

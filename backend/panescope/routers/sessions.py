@@ -263,13 +263,22 @@ def _resolve_cwd(cwd: str | None) -> str:
             raise HTTPException(422, "cwd does not exist")
         return str(p)
     # D61: a cwd lexically inside the projects root that passes D48 is accepted even when
-    # a symlink inside the root takes it elsewhere (D49). Kept lexical, never normalised.
-    lex = _projects_cwd(cwd)
+    # a symlink inside the root takes it elsewhere (D49). Kept lexical, never normalised;
+    # "~" and "~/…" are judged as their absolute form, nothing else.
+    lex = _projects_cwd(_home_form(cwd))
     if lex is None:
         raise HTTPException(422, "cwd must be under the home directory")
     if not os.path.isdir(lex):
         raise HTTPException(422, "cwd does not exist")
     return lex
+
+
+def _home_form(p: str) -> str:
+    """``~`` and ``~/…`` with the home folder put in front, lexically (as the dialog's ``expandHome``
+    does); any other text unchanged."""
+    if p == "~" or p.startswith("~/"):
+        return str(HOME).rstrip("/") + p[1:]
+    return p
 
 
 def _projects_cwd(cwd: str) -> str | None:
@@ -319,7 +328,7 @@ def suggest_dirs(text: str) -> list[str]:
     # "~/" is judged as the dialog sends it at create (expandHome, the instance's home), so a folder
     # lexically inside a projects root under the home folder (D61) is found in the "~" form too; the
     # offers keep the typed form.
-    real = str(HOME).rstrip("/") + base[1:] if base.startswith("~/") else base
+    real = _home_form(base)
     folder = _accepted(real.rstrip("/") or "/")
     if folder is None:
         return []

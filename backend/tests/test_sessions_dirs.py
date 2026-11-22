@@ -105,6 +105,19 @@ def test_tilde_root_refusals_stay_empty(home_root, text):
     assert suggest_dirs(text) == []
 
 
+def test_create_accepts_the_tilde_form_of_a_symlink_inside_a_root(home_root):
+    # The dialog sends "~/..." as typed when it does not know the home folder: the create call judges it
+    # as the absolute form, lexically inside the root (D61), and nothing more.
+    h = str(home_root)
+    assert _accepted("~/Projects/ext") == f"{h}/Projects/ext"
+    assert _accepted("~/Projects/ext/secret") == f"{h}/Projects/ext/secret"
+    assert _accepted("~/Projects/p1") == f"{h}/Projects/p1"
+    assert _accepted("~") == h
+    for refused in ("~/Projects/ext/..", "~/Projects//ext", "~/Projects/../out", "~/out", "~/Projectsx",
+                    "~/Projects/missing", "~/Projects/ext/secret/../..", "~nosuchuser/Projects/ext"):
+        assert _accepted(refused) is None, refused
+
+
 def test_match_after_many_other_names_is_found(world, monkeypatch):
     big = world / "home" / "big"
     for i in range(30):

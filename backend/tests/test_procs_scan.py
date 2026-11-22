@@ -40,6 +40,28 @@ def test_scan_raw_fake_tree(tmp_path):
     assert scan.read_btime(str(tmp_path)) == BTIME and scan.read_boot_id(str(tmp_path)) == BOOT_ID
 
 
+def test_scan_raw_root_owned_process_takes_its_user_from_status(tmp_path, monkeypatch):
+    # A process that is not dumpable has /proc/<pid>/* owned by root; its Uid line names the real user.
+    # Kernel threads and processes whose status says root stay root.
+    fp = FakeProc(tmp_path)
+    fp.add(10, comm="rsyslogd")
+    fp.add(11, comm="sshd")
+    fp.add(12, comm="rcu", ppid=0, flags=scan.PF_KTHREAD, argv=[])
+    fp.add(13, comm="gone")
+    (tmp_path / "10" / "status").write_text("Name:\trsyslogd\nUid:\t0\t106\t106\t106\n")
+    (tmp_path / "11" / "status").write_text("Name:\tsshd\nUid:\t0\t0\t0\t0\n")
+    (tmp_path / "12" / "status").write_text("Name:\trcu\nUid:\t7\t7\t7\t7\n")   # never read
+    real = os.fstat
+
+    def as_root(fd):
+        st = list(real(fd))
+        st[4] = 0
+        return os.stat_result(st)
+    monkeypatch.setattr(os, "fstat", as_root)
+    procs = scan.scan_raw(str(tmp_path))
+    assert {p: procs[p].uid for p in procs} == {10: 106, 11: 0, 12: 0, 13: 0}   # 13: no status file
+
+
 def test_scanner_start_time_is_btime_plus_ticks(tmp_path):
     fp = FakeProc(tmp_path)
     fp.add(10, start_ticks=12345)

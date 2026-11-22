@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 
 const DEBOUNCE_MS = 150;
+const LIST_CLASS =
+  "mt-1 max-h-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 font-mono text-sm shadow-sm dark:border-slate-700 dark:bg-slate-900";
 
 /**
  * The working-directory field of the new-session dialog. While it is empty it offers ``empty`` (the
@@ -24,8 +26,28 @@ export function DirField({
   const [dirs, setDirs] = useState<{ for: string; list: string[] }>({ for: "", list: [] });
   const [active, setActive] = useState(-1);
   const [open, setOpen] = useState(false);
+  // A press elsewhere (Cancel, Create) closes the list on its way down; the list's room is kept, hidden,
+  // until the press is over, so the button under the pointer does not move away before its click.
+  const [held, setHeld] = useState(false);
+  const pressing = useRef(false);
   const seq = useRef(0);
   const typed = value.trim();
+
+  useEffect(() => {
+    const down = () => void (pressing.current = true);
+    const up = () => {
+      pressing.current = false;
+      setTimeout(() => setHeld(false), 0); // after the click that follows this release
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
+  }, []);
 
   useEffect(() => {
     if (!typed || !open) return;
@@ -42,6 +64,7 @@ export function DirField({
   // An answer for an older text is never shown for the new one.
   const offers = !typed ? empty : dirs.for === typed ? dirs.list : [];
   const shown = open && offers.length > 0;
+  const kept = !open && held && offers.length > 0;
   const pick = (p: string) => {
     onChange(typed ? p + "/" : p);
     setActive(-1);
@@ -77,7 +100,10 @@ export function DirField({
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
+        onBlur={() => {
+          setHeld(pressing.current);
+          setOpen(false);
+        }}
         onKeyDown={onKey}
         role="combobox"
         aria-expanded={shown}
@@ -88,11 +114,12 @@ export function DirField({
         autoCorrect="off"
         spellCheck={false}
       />
+      {kept && <ul aria-hidden="true" data-testid="dir-list-kept" className={LIST_CLASS + " invisible"}>{offers.map((p) => <li key={p} className="truncate px-2 py-1.5">{p}</li>)}</ul>}
       {shown && (
         <ul
           id={`${id}-list`}
           role="listbox"
-          className="mt-1 max-h-48 overflow-y-auto rounded-md border border-slate-200 bg-white py-1 font-mono text-sm shadow-sm dark:border-slate-700 dark:bg-slate-900"
+          className={LIST_CLASS}
         >
           {offers.map((p, i) => (
             <li

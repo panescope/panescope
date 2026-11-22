@@ -88,6 +88,16 @@ def test_parse_vmswap():
     assert swap.parse_vmswap(b"") is None
 
 
+def test_status_euid():
+    from panescope.procs.scan import status_euid
+    assert status_euid(status_text("x", 1, uid=2000).encode()) == 2000
+    assert status_euid(b"Name:\tx\nUid:\t0\t998\t998\t998\nGid:\t0\t0\t0\t0\n") == 998
+    assert status_euid(b"Uid:\t5\t6\t7\t8\n") == 6                        # the first line counts too
+    assert status_euid(b"Name:\tx\n") is None
+    assert status_euid(b"Name:\tx\nUid:\tjunk\n") is None
+    assert status_euid(b"") is None
+
+
 # --- the scan -------------------------------------------------------------------------------------
 
 def test_holders_largest_first_and_only_above_zero(tmp_path):
@@ -132,9 +142,20 @@ def test_holders_skip_and_count_an_unreadable_status(tmp_path):
     assert unreadable == 1
 
 
-def test_holders_uid_is_the_status_owner(tmp_path):
+def test_holders_uid_is_the_effective_uid_of_the_status_file(tmp_path):
+    # A process that is not dumpable has its /proc files owned by root; the Uid line still names its user.
     fp = SwapProc(tmp_path)
     fp.add_swap(10, 100)
+    (tmp_path / "10" / "status").write_text(status_text("rsyslogd", 100).replace(
+        "Uid:\t2000\t2000\t2000\t2000", "Uid:\t0\t4321\t4321\t4321"))
+    rows, _ = swap.holders(str(tmp_path))
+    assert rows[0].uid == 4321
+
+
+def test_holders_uid_without_a_uid_line_is_the_status_owner(tmp_path):
+    fp = SwapProc(tmp_path)
+    fp.add_swap(10, 100)
+    (tmp_path / "10" / "status").write_text("Name:\tx\nVmSwap:\t     100 kB\n")
     rows, _ = swap.holders(str(tmp_path))
     assert rows[0].uid == os.geteuid()
 

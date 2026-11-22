@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { Instance } from "../api/instance";
 import { setInstance } from "../state/instance";
-import { barClock, clock, TermStatusBar, uptime } from "./TermStatusBar";
+import { barClock, barTitle, clock, TermStatusBar, uptime } from "./TermStatusBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,6 +60,20 @@ describe("barClock: the browser's time and the server's", () => {
   });
 });
 
+describe("barTitle: the tooltip names only what the bar shows", () => {
+  const t = new Date(Date.UTC(2025, 10, 7, 22, 42));
+  it("two times, one time for both, the browser's only", () => {
+    expect(barTitle(t, "Etc/UTC", "Asia/Baku")).toBe("Your browser's time, then the server's (Etc/UTC)");
+    expect(barTitle(t, "Asia/Baku", "Asia/Dubai")).toBe("Your browser's time, the same as the server's (Asia/Baku)");
+    expect(barTitle(t, null, "Asia/Baku")).toBe("Your browser's time");
+  });
+  it("a server zone this browser cannot use: says so, and names no server time", () => {
+    const s = barTitle(t, "Nowhere/Nothing", "Asia/Baku");
+    expect(s).toBe("Your browser's time (this browser does not know the server's time zone, Nowhere/Nothing)");
+    expect(barClock(t, "Nowhere/Nothing", "narrow", "Asia/Baku")).not.toMatch(/server/);
+  });
+});
+
 describe("TermStatusBar's clock", () => {
   const ok = { ok: true, detail: null };
   const inst = (timezone?: string): Instance => ({
@@ -95,5 +109,41 @@ describe("TermStatusBar's clock", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("on a very narrow screen the server's time wraps to its own line instead of being cut off", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(Date.UTC(2025, 10, 7, 22, 42)));
+      setInstance(inst("Pacific/Kiritimati"));
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const root = createRoot(host);
+      act(() => root.render(createElement(TermStatusBar, { session: null, paneId: "%1", host: "demo", onOpenPane: () => {} })));
+      const clockSpan = host.querySelector("span[title]")!;
+      const right = clockSpan.parentElement!;
+      // the right-hand group may break between its pieces; each piece stays whole
+      expect(right.className).toMatch(/\bwhitespace-normal\b/);
+      const narrow = clockSpan.querySelector(".sm\\:hidden")!;
+      const pieces = Array.from(narrow.children).map((c) => [c.className, c.textContent]);
+      expect(pieces).toHaveLength(2);
+      expect(pieces.every(([cls]) => /\bwhitespace-nowrap\b/.test(cls!))).toBe(true);
+      expect(pieces[1]![1]).toMatch(/^· server /);
+      act(() => root.unmount());
+      host.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the tooltip follows barTitle", () => {
+    setInstance(inst("Nowhere/Nothing"));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => root.render(createElement(TermStatusBar, { session: null, paneId: "%1", host: null, onOpenPane: () => {} })));
+    expect(host.querySelector("span[title]")!.getAttribute("title")).toMatch(/does not know the server's time zone/);
+    act(() => root.unmount());
+    host.remove();
   });
 });

@@ -90,7 +90,7 @@ def parse_vmswap(data: bytes) -> int | None:
 def _read_status(path: str) -> tuple[bytes, int]:
     fd = os.open(path, os.O_RDONLY)
     try:
-        uid = os.fstat(fd).st_uid       # the process's euid, as for its /proc directory
+        owner = os.fstat(fd).st_uid     # the euid, except root for a process that is not dumpable
         chunks, size = [], 0
         while size < STATUS_MAX:
             b = os.read(fd, 8192)
@@ -98,7 +98,9 @@ def _read_status(path: str) -> tuple[bytes, int]:
                 break
             chunks.append(b)
             size += len(b)
-        return b"".join(chunks), uid
+        data = b"".join(chunks)
+        uid = scan.status_euid(data)    # the Uid line names the euid in both cases
+        return data, owner if uid is None else uid
     finally:
         os.close(fd)
 

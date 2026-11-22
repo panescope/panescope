@@ -228,6 +228,31 @@ describe("NewSessionDialog: the folders under what is typed", () => {
     expect(post).toHaveBeenCalledWith("exp-1", "/home/alice/Projects/webapp", "shell", null);
   });
 
+  it("a press on Cancel or Create closes the list but keeps its room until the press ends", async () => {
+    // Without the kept room the buttons move up a row between the press and the release, and the
+    // first click misses.
+    expect(offers()).toHaveLength(2);
+    const cancel = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Cancel")!;
+    const kept = () => document.querySelector('[data-testid="dir-list-kept"]');
+    act(() => void cancel.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    act(() => cancel.focus()); // the field's blur, as on mousedown
+    expect(offers()).toEqual([]);
+    expect(cwd.getAttribute("aria-expanded")).toBe("false");
+    expect(kept()).not.toBeNull();
+    expect(kept()!.className).toMatch(/\binvisible\b/);
+    expect(kept()!.getAttribute("aria-hidden")).toBe("true");
+    expect(kept()!.children).toHaveLength(2);
+    act(() => void cancel.dispatchEvent(new Event("pointerup", { bubbles: true })));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
+    expect(kept()).toBeNull();
+  });
+
+  it("leaving the field without a press (Tab, Escape) keeps no room", async () => {
+    act(() => document.querySelectorAll<HTMLInputElement>("input")[0]!.focus());
+    expect(offers()).toEqual([]);
+    expect(document.querySelector('[data-testid="dir-list-kept"]')).toBeNull();
+  });
+
   it("a failed call offers nothing", async () => {
     dirs.mockRejectedValue(new Error("offline"));
     act(() => type(cwd, "~/Projects/webapp/"));
