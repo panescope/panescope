@@ -1,6 +1,6 @@
 // Folder listing (D62): dirs first, name / size / modified, symlinks marked with
 // their target (and "outside" when they leave the root), per-row menu.
-import { Download, File, FileText, Folder, FolderSymlink, Image, Link2, MoreVertical, Pencil, TerminalSquare, Trash2 } from "lucide-react";
+import { Download, File, FileText, Film, Folder, FolderSymlink, Image, Link2, MoreVertical, Music, Pencil, TerminalSquare, Trash2 } from "lucide-react";
 import { filesApi, type Entry } from "../../api/files";
 import { Menu, MenuItem, MenuSep } from "../../components/Menu";
 import { formatAge, formatBytes } from "../../lib/format";
@@ -18,7 +18,9 @@ function EntryIcon({ e }: { e: Entry }) {
   if (e.type === "dir") return <Folder {...p} className="shrink-0 text-sky-600 dark:text-sky-400" fill="currentColor" fillOpacity={0.15} />;
   if (e.type === "other") return <File {...p} className="shrink-0 text-slate-400" />;
   const k = fileKind(e.name);
-  if (k === "image") return <Image {...p} className="shrink-0 text-violet-600 dark:text-violet-400" />;
+  if (k === "image" || k === "tiff" || k === "heic") return <Image {...p} className="shrink-0 text-violet-600 dark:text-violet-400" />;
+  if (k === "video" || k === "transcode") return <Film {...p} className="shrink-0 text-rose-600 dark:text-rose-400" />;
+  if (k === "audio") return <Music {...p} className="shrink-0 text-amber-600 dark:text-amber-400" />;
   if (k === "markdown") return <FileText {...p} className="shrink-0 text-emerald-600 dark:text-emerald-400" />;
   return <File {...p} className="shrink-0 text-slate-500 dark:text-slate-400" />;
 }

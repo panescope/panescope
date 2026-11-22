@@ -2,6 +2,7 @@
 // client-side mirrors of the server's path and name rules (the server re-checks
 // everything), the session name proposal, file kinds and URLs.
 import type { Entry } from "../../api/files";
+import { formatBytes } from "../../lib/format";
 import { rootParam, urlRoot } from "../../lib/roots";
 import { stickyQuery, withQuery } from "../../router";
 
@@ -131,17 +132,84 @@ const ext = (name: string) => {
   return i <= 0 ? "" : name.slice(i + 1).toLowerCase();
 };
 
-const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]);
-const MARKDOWN_EXT = new Set(["md", "markdown", "mdown", "mkd"]);
+export type FileKind =
+  | "image" // drawn by the browser through /raw (D56)
+  | "video" // <video> on /raw, ranges
+  | "audio" // <audio> on /raw, ranges
+  | "markdown"
+  | "table" // CSV / TSV: text for now, the table viewer later
+  | "text" // anything else: the server decides text or binary
+  | "pdf"
+  | "docx"
+  | "sheet" // .xlsx
+  | "doc" // old Word, needs a converter
+  | "xls" // old Excel, needs a converter
+  | "tiff"
+  | "heic"
+  | "transcode"; // a video no browser plays (mkv, avi)
 
-export type FileKind = "image" | "markdown" | "text";
+const KIND_EXT: Record<string, FileKind> = {};
+for (const [k, list] of [
+  ["image", ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"]],
+  ["video", ["mp4", "m4v", "webm", "mov"]],
+  ["audio", ["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus"]],
+  ["markdown", ["md", "markdown", "mdown", "mkd"]],
+  ["table", ["csv", "tsv"]],
+  ["pdf", ["pdf"]],
+  ["docx", ["docx"]],
+  ["sheet", ["xlsx"]],
+  ["doc", ["doc"]],
+  ["xls", ["xls"]],
+  ["tiff", ["tif", "tiff"]],
+  ["heic", ["heic", "heif"]],
+  ["transcode", ["mkv", "avi"]],
+] as [FileKind, string[]][])
+  for (const e of list) KIND_EXT[e] = k;
 
-/** How the viewer opens a file: images through /raw (D56), the rest as text (the server decides binary). */
+/** How the viewer opens a file, from its extension (case-insensitive); unknown → text. */
 export function fileKind(name: string): FileKind {
-  const e = ext(name);
-  if (IMAGE_EXT.has(e)) return "image";
-  if (MARKDOWN_EXT.has(e)) return "markdown";
-  return "text";
+  return KIND_EXT[ext(name)] ?? "text";
+}
+
+/** Kinds read through /api/files/text and shown in the editor or as markdown. */
+export function isTextKind(k: FileKind): boolean {
+  return k === "text" || k === "markdown" || k === "table";
+}
+
+/** The largest image /raw serves (D56). */
+export const RAW_IMAGE_MAX = 20 * 1024 * 1024;
+/** The editor's default limit (D51; a server may set another, then its 413 still says "too large"). */
+export const TEXT_MAX = 2 * 1024 * 1024;
+
+export type CannotShow =
+  | { why: "kind"; name: string } // no viewer for this kind (yet)
+  | { why: "too-large"; limit: number; size: number | null }
+  | { why: "binary" }
+  | { why: "broken-image" }
+  | { why: "media"; video: boolean }; // the browser reported an error on a video or a sound
+
+/** The plain-words title and text of the "cannot show" state (the page always offers the download). */
+export function cannotShowText(c: CannotShow): { title: string; text: string } {
+  switch (c.why) {
+    case "kind": {
+      const e = ext(c.name);
+      const what = e ? `.${e} files` : "this kind of file";
+      return fileKind(c.name) === "transcode"
+        ? { title: "Cannot play this video", text: `Browsers do not play ${what}. Download it to watch it on your device.` }
+        : { title: "No preview for this file", text: `The panel cannot show ${what} yet. Download it to open it on your device.` };
+    }
+    case "too-large":
+      return { title: "Too large to show", text: `Files over ${c.limit % 1048576 ? formatBytes(c.limit) : `${c.limit / 1048576} MiB`} open as downloads only${c.size != null ? ` (this one is ${formatBytes(c.size)})` : ""}.` };
+    case "binary":
+      return { title: "Binary file", text: "This file is not text, and the panel has no viewer for its kind. It can be downloaded." };
+    case "broken-image":
+      return { title: "Cannot show this image", text: "The browser could not draw it: the file may be broken, or in a format the browser does not read." };
+    case "media":
+      return {
+        title: c.video ? "Cannot play this video" : "Cannot play this sound",
+        text: "The browser could not play it: the file may be broken, or use a format or codec this browser does not read. Download it to open it on your device.",
+      };
+  }
 }
 
 export type Lang = "python" | "javascript" | "typescript" | "jsx" | "tsx" | "json" | "markdown" | "css" | "html" | "yaml" | "shell" | "toml";

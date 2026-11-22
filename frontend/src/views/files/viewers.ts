@@ -1,0 +1,14 @@
+// The viewers by file kind, each its own lazy chunk: a viewer's code is fetched only
+// when a file of its kind is opened. A kind with no entry here and no text view
+// ends in the "cannot show" state with the download.
+import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import type { ViewerProps } from "./CannotShow";
+import type { FileKind } from "./filesModel";
+
+const media = lazy(() => import("./MediaViewer"));
+
+export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType<ViewerProps>>>> = {
+  image: lazy(() => import("./ImageViewer")),
+  video: media,
+  audio: media,
+};

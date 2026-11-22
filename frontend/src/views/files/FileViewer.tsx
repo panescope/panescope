@@ -1,10 +1,12 @@
 // The viewer / editor pane (D51–D53, D56, D60, D62). Text opens read-only
 // (Edit button → &edit=1), markdown renders with a Rendered / Source toggle,
-// raster images preview inline through /api/files/raw, binary or too large →
-// info + Download. Saves carry base = the loaded version; a 409 opens the
-// ConflictDialog and the user's text survives it.
+// other kinds open in their own lazy viewer (viewers.ts: images with fit / actual
+// size, video and audio on /raw), and a file nothing shows (no viewer, too large,
+// binary, broken) says why in plain words and offers the download. Saves carry
+// base = the loaded version; a 409 opens the ConflictDialog and the user's text
+// survives it.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Check, Download, Eye, FileCode2, Pencil, Save, WrapText, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, Download, Eye, FileCode2, Maximize, Minimize, Pencil, Save, WrapText, X } from "lucide-react";
 import { ApiError } from "../../api/client";
 import { filesApi, fileErrorText, type Entry, type FileVersion, type TextFile } from "../../api/files";
 import { formatAge, formatBytes } from "../../lib/format";
@@ -14,11 +16,14 @@ import { useShell } from "../../shell";
 import { useInstance } from "../../state/instance";
 import { ConflictDialog } from "./ConflictDialog";
 import type { EditorHandle } from "./Editor";
-import { baseName, fileKind, languageOf, lineEnding, parentOf } from "./filesModel";
+import { CannotShowPanel, Info } from "./CannotShow";
+import { baseName, fileKind, isTextKind, languageOf, lineEnding, parentOf, RAW_IMAGE_MAX, TEXT_MAX } from "./filesModel";
 import { Markdown } from "./Markdown";
+import { VIEWERS } from "./viewers";
 
 const Editor = lazy(() => import("./Editor"));
 const WRAP_KEY = "panescope.files.wrap";
+const FIT_KEY = "panescope.files.imagefit";
 
 type Load = { f: TextFile } | { err: string; status: number } | null;
 
@@ -46,8 +51,12 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
   const [conflict, setConflict] = useState<{ current: FileVersion | null } | null>(null);
   const [mdMode, setMdMode] = useState<"rendered" | "source">("rendered");
   const [wrap, setWrap] = useState(() => storageGet(WRAP_KEY) !== "0");
-  const [imgFailed, setImgFailed] = useState(false);
+  const [fit, setFit] = useState(() => storageGet(FIT_KEY) !== "0");
+  const [viewFailed, setViewFailed] = useState(false);
+  const onViewFail = useCallback(() => setViewFailed(true), []);
   const ed = useRef<EditorHandle>(null);
+  const textKind = isTextKind(kind);
+  const Viewer = VIEWERS[kind];
 
   const markDirty = useCallback(
     (d: boolean) => {
@@ -58,7 +67,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
   );
 
   useEffect(() => {
-    if (kind === "image") return;
+    if (!textKind) return;
     let stop = false;
     setLoad(null);
     filesApi.text(rel).then(
@@ -73,7 +82,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
     return () => {
       stop = true;
     };
-  }, [rel, kind, n, onDirectory]);
+  }, [rel, textKind, n, onDirectory]);
 
   // Leaving the viewer (another file, unmount) clears the dirty flag upstream.
   useEffect(() => () => onDirty(false), [onDirty]);
@@ -135,15 +144,19 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
     setQuery({ edit: on ? 1 : null });
   };
 
-  const download = (
+  // The header's button (label from sm up) and the "cannot show" state's (always labelled).
+  const downloadLink = (labelled: boolean) => (
     <a className="btn h-8 px-2 text-xs" href={filesApi.downloadUrl(rel)} download={name} title="Download">
-      <Download size={14} /> <span className="hidden sm:inline">Download</span>
+      <Download size={14} /> <span className={labelled ? "" : "hidden sm:inline"}>Download</span>
     </a>
   );
+  const download = downloadLink(true);
 
   const size = f?.size ?? entry?.size ?? null;
   const mtime = f?.mtime ?? entry?.mtime ?? null;
   const showEditor = !!f && (kind !== "markdown" || editing || mdMode === "source");
+  const imageTooLarge = kind === "image" && size != null && size > RAW_IMAGE_MAX;
+  const showFit = kind === "image" && !imageTooLarge && !viewFailed;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white dark:bg-slate-900">
@@ -182,6 +195,20 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
             ))}
           </div>
         )}
+        {showFit && (
+          <button
+            className="btn h-8 shrink-0 px-2 text-xs"
+            onClick={() => {
+              setFit(!fit);
+              storageSet(FIT_KEY, fit ? "0" : "1");
+            }}
+            aria-pressed={!fit}
+            title={fit ? "Fitted to the pane: show the actual size" : "Actual size: fit to the pane"}
+            aria-label={fit ? "Show the actual size" : "Fit to the pane"}
+          >
+            {fit ? <Maximize size={14} /> : <Minimize size={14} />} <span className="hidden sm:inline">{fit ? "Actual size" : "Fit"}</span>
+          </button>
+        )}
         {showEditor && (
           <button
             className={"icon-btn h-8 w-8 shrink-0 " + (wrap ? "text-sky-600 dark:text-sky-400" : "")}
@@ -211,7 +238,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
             </button>
           </>
         )}
-        {(!editing || !f) && <span className="shrink-0">{download}</span>}
+        {(!editing || !f) && <span className="shrink-0">{downloadLink(false)}</span>}
       </div>
 
       {saveErr && (
@@ -230,21 +257,23 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
       )}
 
       <div className="min-h-0 flex-1 overflow-auto">
-        {kind === "image" ? (
-          imgFailed ? (
-            <Info title="No preview" text="This image cannot be previewed (unsupported type or larger than 20 MiB)." action={download} />
+        {!textKind ? (
+          imageTooLarge ? (
+            <CannotShowPanel c={{ why: "too-large", limit: RAW_IMAGE_MAX, size }} download={download} />
+          ) : Viewer ? (
+            <Suspense fallback={<p className="p-4 text-sm text-slate-500">Loading viewer…</p>}>
+              <Viewer rel={rel} name={name} size={size} download={download} fit={fit} onFail={onViewFail} />
+            </Suspense>
           ) : (
-            <div className="flex min-h-full items-center justify-center bg-[length:16px_16px] p-3 [background-image:linear-gradient(45deg,rgba(148,163,184,.15)_25%,transparent_25%,transparent_75%,rgba(148,163,184,.15)_75%),linear-gradient(45deg,rgba(148,163,184,.15)_25%,transparent_25%,transparent_75%,rgba(148,163,184,.15)_75%)] [background-position:0_0,8px_8px]">
-              <img src={filesApi.rawUrl(rel)} alt={name} className="max-h-full max-w-full object-contain" onError={() => setImgFailed(true)} />
-            </div>
+            <CannotShowPanel c={{ why: "kind", name }} download={download} />
           )
         ) : !load ? (
           <p className="p-4 text-sm text-slate-500">Loading…</p>
         ) : "err" in load ? (
           load.status === 413 ? (
-            <Info title="Too large to view" text={`Files over 2 MiB open as downloads only${size != null ? ` (this one is ${formatBytes(size)})` : ""}.`} action={download} />
+            <CannotShowPanel c={{ why: "too-large", limit: TEXT_MAX, size }} download={download} />
           ) : load.status === 415 ? (
-            <Info title="Binary file" text="Not UTF-8 text — it can be downloaded." action={download} />
+            <CannotShowPanel c={{ why: "binary" }} download={download} />
           ) : (
             <Info title="Cannot open" text={load.err} tone="bad" />
           )
@@ -279,16 +308,6 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
           onClose={() => setConflict(null)}
         />
       )}
-    </div>
-  );
-}
-
-function Info({ title, text, action, tone }: { title: string; text: string; action?: React.ReactNode; tone?: "bad" }) {
-  return (
-    <div className="flex flex-col items-center gap-2 px-4 py-14 text-center">
-      <p className={"text-sm font-semibold " + (tone === "bad" ? "text-red-600 dark:text-red-400" : "")}>{title}</p>
-      <p className="max-w-sm text-sm text-slate-500 dark:text-slate-400">{text}</p>
-      {action}
     </div>
   );
 }

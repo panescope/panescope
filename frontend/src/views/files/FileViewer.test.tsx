@@ -1,0 +1,121 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { Entry } from "../../api/files";
+import { setTransport, transport, type Transport } from "../../api/transport";
+import { Shell, type ShellCtx } from "../../shell";
+import { FileViewer } from "./FileViewer";
+import { cannotShowText, fileKind, isTextKind, RAW_IMAGE_MAX } from "./filesModel";
+import { VIEWERS } from "./viewers";
+
+// The viewer's frame: a lazy viewer by kind, the "cannot show" state with the download, the image switch.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const shell = { dark: false, narrow: false, health: { recheck: () => undefined }, slots: { actions: null, toolbar: null } } as unknown as ShellCtx;
+const entry = (name: string, size: number): Entry => ({ name, type: "file", size, mtime: 0, mode: "rw-r--r--", hidden: false });
+
+describe("the viewer's kinds and texts", () => {
+  it("has a lazy viewer for images, video and audio only, and text kinds go to the editor", () => {
+    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "image", "video"]);
+    expect(VIEWERS.video).toBe(VIEWERS.audio);
+    for (const n of ["a.txt", "README.md", "d.csv", "d.tsv", "Makefile"]) expect(isTextKind(fileKind(n))).toBe(true);
+    for (const n of ["a.png", "a.webm", "a.opus", "a.pdf", "a.mkv", "a.xlsx", "a.heic"]) expect(isTextKind(fileKind(n))).toBe(false);
+  });
+  it("says why in plain words", () => {
+    expect(cannotShowText({ why: "kind", name: "film.mkv" })).toEqual({ title: "Cannot play this video", text: "Browsers do not play .mkv files. Download it to watch it on your device." });
+    expect(cannotShowText({ why: "kind", name: "paper.PDF" }).text).toBe("The panel cannot show .pdf files yet. Download it to open it on your device.");
+    expect(cannotShowText({ why: "too-large", limit: RAW_IMAGE_MAX, size: 30 * 1024 * 1024 }).text).toBe("Files over 20 MiB open as downloads only (this one is 30.0 MiB).");
+    expect(cannotShowText({ why: "too-large", limit: 2 * 1024 * 1024, size: null }).text).toBe("Files over 2 MiB open as downloads only.");
+    expect(cannotShowText({ why: "media", video: true }).title).toBe("Cannot play this video");
+    expect(cannotShowText({ why: "media", video: false }).title).toBe("Cannot play this sound");
+    expect(cannotShowText({ why: "broken-image" }).title).toBe("Cannot show this image");
+    expect(cannotShowText({ why: "binary" }).title).toBe("Binary file");
+  });
+});
+
+describe("FileViewer", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let calls: string[];
+  let prev: Transport;
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    calls = [];
+    prev = transport();
+    setTransport({ ...prev, fetch: (p: string) => (calls.push(p), new Promise<Response>(() => undefined)) } as Transport);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    setTransport(prev);
+    localStorage.clear();
+  });
+  const show = async (rel: string, e: Entry | null = null) => {
+    await act(async () => {
+      root.render(
+        <Shell.Provider value={shell}>
+          <FileViewer rel={rel} edit={false} entry={e} onBack={() => undefined} onDirty={() => undefined} onSaved={() => undefined} onDirectory={() => undefined} toast={() => undefined} />
+        </Shell.Provider>,
+      );
+      await Promise.all([import("./MediaViewer"), import("./ImageViewer")]); // the lazy chunks settle inside act
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
+  const state = () => host.querySelector("[data-viewer-state]");
+  const download = () => host.querySelector<HTMLAnchorElement>("a[download]");
+
+  it("plays a video on /raw and ends an error in the cannot-show state with the download", async () => {
+    await show("clips/run.webm");
+    await vi.waitFor(() => expect(host.querySelector("video")).not.toBeNull());
+    const v = host.querySelector("video")!;
+    expect(v.getAttribute("src")).toBe("/api/files/raw?path=clips%2Frun.webm");
+    expect(v.hasAttribute("controls")).toBe(true);
+    expect(v.getAttribute("preload")).toBe("metadata");
+    expect(calls).toEqual([]); // no text read for media
+    await act(async () => void v.dispatchEvent(new Event("error")));
+    expect(host.querySelector("video")).toBeNull();
+    expect(state()?.textContent).toContain("Cannot play this video");
+    expect(download()?.getAttribute("href")).toBe("/api/files/download?path=clips%2Frun.webm");
+  });
+
+  it("plays a sound in an audio player", async () => {
+    await show("voice.opus");
+    await vi.waitFor(() => expect(host.querySelector("audio")).not.toBeNull());
+    await act(async () => void host.querySelector("audio")!.dispatchEvent(new Event("error")));
+    expect(state()?.textContent).toContain("Cannot play this sound");
+  });
+
+  it("shows mkv, avi and kinds without a viewer as cannot-show, without reading the file", async () => {
+    for (const [rel, title] of [["film.mkv", "Cannot play this video"], ["old.avi", "Cannot play this video"], ["paper.pdf", "No preview for this file"]]) {
+      await show(rel!);
+      expect(state()?.textContent).toContain(title);
+      expect(download()).not.toBeNull();
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("sends an image over the /raw limit to cannot-show before loading it", async () => {
+    await show("big.png", entry("big.png", RAW_IMAGE_MAX + 1));
+    expect(state()?.textContent).toContain("Too large to show");
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector('[aria-label="Show the actual size"]')).toBeNull();
+  });
+
+  it("switches an image between fit and actual size, and remembers it", async () => {
+    await show("a.png", entry("a.png", 100));
+    await vi.waitFor(() => expect(host.querySelector("img")).not.toBeNull());
+    expect(host.querySelector("[data-viewer=image]")!.getAttribute("data-fit")).toBe("fit");
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Show the actual size"]')!.click());
+    expect(host.querySelector("[data-viewer=image]")!.getAttribute("data-fit")).toBe("actual");
+    expect(localStorage.getItem("panescope.files.imagefit")).toBe("0");
+    await act(async () => void host.querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(state()?.textContent).toContain("Cannot show this image");
+    expect(host.querySelector('[aria-label="Fit to the pane"]')).toBeNull();
+  });
+
+  it("still reads text kinds as text", async () => {
+    await show("data.csv");
+    expect(calls).toEqual(["/api/files/text?path=data.csv"]);
+  });
+});

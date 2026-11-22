@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The file viewer's headless check: invented samples, a dev backend on a private tmux socket that
+# serves the built SPA (frontend/dist), check.py at desktop and phone width, then everything stopped.
+#
+#   deploy/viewer-check/run.sh OUT_DIR [PORT]      (build first: cd frontend && npm run build)
+#
+# Env: PYTHON, a Python with Playwright (default python3); Chromium from ~/.cache/ms-playwright
+# unless PANESCOPE_CHROME names one. Needs ffmpeg for the samples.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT="$(mkdir -p "$1" && cd "$1" && pwd)"
+PORT="${2:-8791}"
+PY="${PYTHON:-python3}"
+[[ -f "$ROOT/frontend/dist/index.html" ]] || { echo "no frontend/dist: run npm run build first" >&2; exit 2; }
+WORK="$(mktemp -d)"
+SOCK="panescope-viewercheck-$PORT"
+cleanup() {
+  [[ -n "${PID:-}" ]] && kill "$PID" 2>/dev/null && wait "$PID" 2>/dev/null || true
+  PANESCOPE_TMUX_SOCKET="$SOCK" "$ROOT/bin/dev-backend" --stop >/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+"$PY" "$ROOT/deploy/viewer-check/check.py" samples "$WORK/roots"
+mkdir -p "$WORK/state"
+cat > "$WORK/panescope.toml" <<EOF
+[projects]
+roots = [{ name = "Projects", path = "$WORK/roots/projects" }, { name = "other", path = "$WORK/roots/other" }]
+[paths]
+state_dir = "$WORK/state"
+[web]
+static_dir = "$ROOT/frontend/dist"
+[storage]
+enabled = false
+[recorder]
+enabled = false
+[vscode]
+enabled = false
+EOF
+PANESCOPE_CONFIG="$WORK/panescope.toml" PANESCOPE_TMUX_SOCKET="$SOCK" XDG_STATE_HOME="$WORK/state" \
+  PANESCOPE_ALLOWED_ORIGIN="http://127.0.0.1:$PORT" "$ROOT/bin/dev-backend" "$PORT" >"$OUT/backend.log" 2>&1 &
+PID=$!
+for _ in $(seq 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.5; done
+"$PY" "$ROOT/deploy/viewer-check/check.py" run "http://127.0.0.1:$PORT" "$ROOT/data/dev.env" "$OUT" "$WORK/roots"
