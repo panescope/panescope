@@ -69,6 +69,8 @@ st=$(stat -c '%U:%G %a %n' "$H" "$S" /usr/local/libexec /usr/local /usr /etc/sud
 src=$(sed -n "s|^sudo install -D -o root -g root -m 0755 \(.*\) $H\$|\1|p" /root/memory-helper.sh)
 [ -n "$src" ] && cmp -s "$H" "$src" && ok "the installed helper is the package's copy byte for byte ($src)" \
   || bad "the installed helper differs from the package's copy [$src]"
+[ "$(head -1 "$H")" = "#!/usr/bin/python3 -IS" ] && ok "the helper's first line: #!/usr/bin/python3 -IS (isolated, no site)" \
+  || bad "the helper's first line: [$(head -1 "$H")]"
 echo "    sudoers file: $(cat "$S")"
 visudo -c | sed 's/^/    /'
 l=$(sudo -l -U demo); echo "$l" | sed 's/^/    /'
@@ -83,7 +85,7 @@ as_demo sudo -n -l | sed 's/^/    demo$ sudo -n -l: /'
 echo "== the refusals by sudo (as demo)"
 refused="" ran=""
 for args in "$H" "$H swap-in" "$H drop-caches now" "$H drop-caches --x" "$H drop-caches drop-caches" "$H -h" \
-            "/bin/sh" "$H swap-in;id" "/usr/bin/python3 -I $H drop-caches"; do
+            "/bin/sh" "$H swap-in;id" "/usr/bin/python3 -IS $H drop-caches"; do
   # shellcheck disable=SC2086
   o=$(as_demo sudo -n $args </dev/null 2>&1); r=$?
   if [ "$r" = 0 ] || grep -q '"result"' <<<"$o"; then ran="$ran [ran: $args]"; else refused="$refused [$args]"; fi

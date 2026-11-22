@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/python3 -IS
 """Panescope's memory helper: "Clear RAM cache" on the System page, the one action that needs root.
 
 Installed by the user, as root, at /usr/local/libexec/panescope-memory (owned by root, mode 0755);
@@ -9,10 +9,12 @@ one sudoers file lets the panel's user run exactly this call without a password
 
 Any other argument, no argument or more than one is refused (exit 2) before anything is read.
 
-It runs on the system's Python 3 in isolated mode, uses the standard library only and imports
-nothing from Panescope. It reads nothing from its caller but its one argument: its environment is
-replaced by one of its own (PATH included), its folder is /, its umask 022, and it starts no other
-program. It runs no ``sync``: only clean pages are dropped anyway, and a ``sync`` against a hung
+It runs on the system's Python 3 in isolated mode without the ``site`` module (``-IS``: no
+environment variables, no user folder, and no ``.pth`` file of any site-packages folder runs as
+root), uses the standard library only and imports nothing from Panescope. It reads nothing from its
+caller but its one argument: its environment is replaced by one of its own (PATH included), its
+folder is /, its umask 022, the file-size limit the caller passed on through sudo is lifted, and it
+starts no other program. It runs no ``sync``: only clean pages are dropped anyway, and a ``sync`` against a hung
 network mount cannot be killed and would hold the lock for good. The write itself drops only
 pages that are clean and not locked; it does not wait for I/O.
 
@@ -39,6 +41,7 @@ import fcntl
 import json
 import math
 import os
+import resource
 import stat
 import sys
 import time
@@ -188,19 +191,40 @@ def _number(x):
 
 
 def save_stamp(path, value):
-    """Written whole or not at all (a new file, then a rename), readable by root alone."""
+    """Written whole or not at all (a new file, then a rename), readable by root alone. A short write
+    (a file-size limit, a full disk) leaves the old stamp in place and stops the run."""
     tmp = path + ".tmp"
+    data = json.dumps(value, sort_keys=True).encode("utf-8")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             os.fchmod(fd, 0o600)
-            os.write(fd, json.dumps(value, sort_keys=True).encode("utf-8"))
+            n = os.write(fd, data)
+            if n != len(data):
+                raise OSError(errno.EFBIG, "only %d of %d bytes written" % (n, len(data)))
             os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(tmp, path)
     except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
         raise Stop(ERROR, "cannot write the time stamp %s (%s)" % (path, e.strerror or e))
+
+
+def lift_file_size_limit():
+    """sudo passes the caller's resource limits on, and a small RLIMIT_FSIZE would cut the stamp short.
+    Root lifts it; an ordinary user (the tests) can raise the soft limit to the hard one only."""
+    try:
+        _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+        except (OSError, ValueError):
+            resource.setrlimit(resource.RLIMIT_FSIZE, (hard, hard))
+    except (OSError, ValueError):
+        pass  # the short-write check in save_stamp still holds
 
 
 def check_interval(m, boot, now):
@@ -306,4 +330,5 @@ if __name__ == "__main__":
     os.environ.update(ENV)
     os.umask(0o022)
     os.chdir("/")
+    lift_file_size_limit()
     sys.exit(main())

@@ -257,6 +257,69 @@ def test_a_stamp_that_cannot_be_written_clears_nothing(box):
     assert code == mh.ERROR and not box.cleared()
 
 
+def test_a_short_write_of_the_stamp_keeps_the_old_one_and_clears_nothing(box, monkeypatch):
+    box.run("drop-caches")
+    old = box.stamp.read_bytes()
+    box.reset_drop()
+    box.clock.t += 601
+    real = os.write
+    monkeypatch.setattr(mh.os, "write", lambda fd, data: real(fd, data[:40]))  # what RLIMIT_FSIZE=40 does
+    code, out = box.run("drop-caches")
+    monkeypatch.undo()
+    assert code == mh.ERROR and "only 40 of" in out["detail"] and not box.cleared()
+    assert box.stamp.read_bytes() == old and not Path(box.m.stamp + ".tmp").exists()
+    code, _ = box.run("drop-caches")  # the next run is not locked out by a half stamp
+    assert code == mh.DONE and box.cleared()
+
+
+_LIMITED = """
+import json, resource, sys
+sys.path.insert(0, sys.argv[1])
+import memory_helper as mh
+if sys.argv[3] == "lift":
+    mh.lift_file_size_limit()
+try:
+    mh.save_stamp(sys.argv[2], {"boot_id": "%s", "started": 1.5, "finished": 2.5})
+    print("saved")
+except mh.Stop as e:
+    print(e.detail)
+""" % BOOT
+
+
+@pytest.mark.parametrize("hard", [40, None])
+def test_a_file_size_limit_from_the_caller_never_cuts_the_stamp_short(tmp_path, hard):
+    """sudo passes RLIMIT_FSIZE on (``prlimit --fsize=40 sudo -n … drop-caches``). Root lifts it; here, as an
+    ordinary user, a soft limit is lifted to the hard one, and a hard limit leaves the old stamp in place."""
+    import resource
+
+    stamp = tmp_path / "stamp"
+    stamp.write_text('{"old": 1}')
+    lim = 40 if hard is None else hard
+    hard_v = resource.RLIM_INFINITY if hard is None else hard
+
+    def limit():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (lim, hard_v))
+
+    for mode in ("lift", "keep"):
+        # -B: under the limit a .pyc beside the source would be written short and break later imports
+        r = subprocess.run([SYSTEM_PY, "-ISB", "-c", _LIMITED, str(HELPER.parent), str(stamp), mode],
+                           capture_output=True, text=True, timeout=30, preexec_fn=limit)
+        assert r.returncode == 0, r.stderr
+        if mode == "lift" and hard is None:
+            assert r.stdout.strip() == "saved"
+            assert mh.load_stamp(str(stamp))["boot_id"] == BOOT
+            stamp.write_text('{"old": 1}')
+        else:
+            assert "only 40 of" in r.stdout and stamp.read_text() == '{"old": 1}'
+            assert not (tmp_path / "stamp.tmp").exists()
+
+
+def test_the_helper_lifts_the_file_size_limit_before_it_runs():
+    src = HELPER.read_text()
+    main_block = src[src.index('if __name__ == "__main__":'):]
+    assert main_block.index("lift_file_size_limit()") < main_block.index("sys.exit(main())")
+
+
 # --- the lock ------------------------------------------------------------------------------------
 
 def test_a_run_while_another_holds_the_lock_is_busy(box):
@@ -305,8 +368,27 @@ def test_the_lock_and_the_stamp_live_side_by_side_in_run():
 
 # --- the file itself ------------------------------------------------------------------------------
 
-def test_the_helper_runs_on_the_system_python_in_isolated_mode():
-    assert HELPER.read_text().splitlines()[0] == "#!/usr/bin/python3 -I"
+def test_the_helper_runs_on_the_system_python_in_isolated_mode_without_site():
+    assert HELPER.read_text().splitlines()[0] == "#!/usr/bin/python3 -IS"
+
+
+def test_the_shebang_flags_load_no_site_module():
+    """``-I`` alone still imports ``site``, which runs every ``.pth`` file in site-packages: as root, from a
+    group-writable dist-packages (older Debian, group staff), that is root for the group."""
+    flags = HELPER.read_text().splitlines()[0].split()[1:]
+    r = subprocess.run([SYSTEM_PY, *flags, "-c", "import sys; print('site' in sys.modules, sys.flags.no_site, "
+                        "sys.flags.isolated)"], capture_output=True, text=True, timeout=30)
+    assert r.stdout.split() == ["False", "1", "1"], r.stderr
+
+
+def test_the_real_file_runs_through_its_own_shebang(tmp_path):
+    if not os.access("/usr/bin/python3", os.X_OK):
+        pytest.skip("no /usr/bin/python3")
+    copy = tmp_path / "panescope-memory"
+    copy.write_bytes(HELPER.read_bytes())
+    copy.chmod(0o755)
+    r = subprocess.run([str(copy), "swap-in"], capture_output=True, text=True, timeout=30, env={})
+    assert r.returncode == 2 and json.loads(r.stdout)["result"] == "usage", r.stderr
 
 
 def test_the_helper_imports_the_standard_library_only_and_starts_no_program():
@@ -318,7 +400,7 @@ def test_the_helper_imports_the_standard_library_only_and_starts_no_program():
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0, "a relative import"
             names.add((node.module or "").split(".")[0])
-    assert names == {"errno", "fcntl", "json", "math", "os", "stat", "sys", "time"}
+    assert names == {"errno", "fcntl", "json", "math", "os", "resource", "stat", "sys", "time"}
     src = HELPER.read_text().replace(ast.get_docstring(tree, clean=False), "")
     for call in ("subprocess", "os.system", "os.exec", "os.spawn", "os.popen", "os.fork", "'sync'", '"sync"'):
         assert call not in src, call
@@ -330,7 +412,7 @@ def test_the_real_file_refuses_other_arguments_on_the_system_python(tmp_path):
     (planted / "json.py").write_text(f"open({str(tmp_path / 'imported')!r}, 'w').close()\n")
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(planted), "PYTHONSTARTUP": str(planted / "json.py")}
     for argv in (["swap-in"], [], ["drop-caches", "x"]):
-        r = subprocess.run([SYSTEM_PY, "-I", str(HELPER), *argv], capture_output=True, text=True, env=env,
+        r = subprocess.run([SYSTEM_PY, "-IS", str(HELPER), *argv], capture_output=True, text=True, env=env,
                            cwd=planted, timeout=30)
         assert r.returncode == 2, r.stderr
         assert json.loads(r.stdout) == {"action": None, "result": "usage", "detail": mh.USAGE_TEXT}
@@ -339,16 +421,16 @@ def test_the_real_file_refuses_other_arguments_on_the_system_python(tmp_path):
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="needs an ordinary user")
 def test_the_real_file_as_an_ordinary_user_touches_nothing():
-    r = subprocess.run([SYSTEM_PY, "-I", str(HELPER), "drop-caches"], capture_output=True, text=True, timeout=30,
+    r = subprocess.run([SYSTEM_PY, "-IS", str(HELPER), "drop-caches"], capture_output=True, text=True, timeout=30,
                        stdin=subprocess.DEVNULL)
     assert r.returncode == 1 and json.loads(r.stdout)["detail"] == "must run as root (through sudo)"
 
 
 def test_a_closed_stdout_still_ends_with_the_status(box):
-    r = subprocess.run([SYSTEM_PY, "-I", "-c",
+    r = subprocess.run([SYSTEM_PY, "-IS", "-c",
                         f"import sys; sys.path.insert(0, {str(HELPER.parent)!r}); import memory_helper as mh; "
                         "sys.exit(mh.main(['swap-in']))"], stdout=subprocess.DEVNULL, timeout=30,
                        stdin=subprocess.DEVNULL, close_fds=True, pass_fds=())
     assert r.returncode == 2
-    r = subprocess.run(f"{SYSTEM_PY} -I {HELPER} nothing >&-", shell=True, timeout=30)
+    r = subprocess.run(f"{SYSTEM_PY} -IS {HELPER} nothing >&-", shell=True, timeout=30)
     assert r.returncode == 2
