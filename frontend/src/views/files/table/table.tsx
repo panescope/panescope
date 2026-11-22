@@ -62,7 +62,8 @@ type Props = {
 
 type State = { s: "loading" } | { s: "error"; text: string } | { s: "cannot"; c: CannotShow } | { s: "ready"; gen: number };
 type Query = { filters: Filter[]; search: string };
-type Sel = { num: number; col: number; value: string };
+/** `long`: the page carries the cell shortened; copy asks the worker for all of it. */
+type Sel = { num: number; col: number; value: string; long: boolean };
 
 export default function TableViewer({ rel, text, dark, download, delim, header, fallback, onConfig, onDetected, note, onFail, sheet }: Props) {
   const client = useRef<TableClient | null>(null);
@@ -266,7 +267,7 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
   );
 
   if (st.s === "cannot") return <CannotShowPanel c={st.c} download={download} />;
-  if (st.s === "error") return <Info title="Cannot read this table" text={st.text} tone="bad" />;
+  if (st.s === "error") return <Info title="Cannot read this table" text={st.text} tone="bad" action={download} />;
   if (st.s === "loading" || !shape || !page) return <p className="p-4 text-sm text-slate-500">Reading the table…</p>;
 
   const total = page.total;
@@ -301,10 +302,24 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
     const num = Number(td?.parentElement?.dataset.row);
     if (!td || !num) return;
     const col = Number(td.dataset.c);
-    const value = page.rows[page.nums.indexOf(num)]?.[col] ?? "";
-    setSel((s) => (s && s.num === num && s.col === col ? null : { num, col, value }));
+    const k = page.nums.indexOf(num);
+    const value = page.rows[k]?.[col] ?? "";
+    let long = false;
+    for (let j = 0; j < page.cut.length && !long; j += 2) long = page.cut[j] === k && page.cut[j + 1] === col;
+    setSel((s) => (s && s.num === num && s.col === col ? null : { num, col, value, long }));
   };
-  const copy = async () => sel && setCopied((await copyText(sel.value)) ? "ok" : "failed");
+  const copy = async () => {
+    if (!sel) return;
+    let text = sel.value;
+    if (sel.long) {
+      try {
+        text = await client.current!.ask({ t: "cell", num: sel.num, col: sel.col });
+      } catch {
+        return setCopied("failed");
+      }
+    }
+    setCopied((await copyText(text)) ? "ok" : "failed");
+  };
   const onKey = (e: KeyboardEvent) => {
     if (!sel) return;
     if (e.key === "Escape") setSel(null);

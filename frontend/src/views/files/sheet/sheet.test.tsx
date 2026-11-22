@@ -92,6 +92,17 @@ describe("the sheet viewer", () => {
     await vi.waitFor(async () => expect(await state()).toContain("Files over 20 MiB"));
   });
 
+  it("an empty file ends in cannot show, by its listed size or by the server's 416", async () => {
+    answer = () => new Response("", { status: 416 });
+    await show("zero.xlsx", entry("zero.xlsx", 0));
+    expect(await state()).toContain("Cannot show this file");
+    expect(calls).toEqual([]);
+    await show("unlisted.xlsx", null);
+    await vi.waitFor(async () => expect(await state()).toContain("Cannot show this file"));
+    expect(host.textContent).not.toContain("416");
+    expect(host.querySelector("[data-viewer-state] a[download]")).not.toBeNull();
+  });
+
   it("a broken file and one that unpacks past 200 MiB end in cannot show, with the download", async () => {
     answer = () => bytesAnswer(strToU8("PK not really a zip"));
     await show("bad.xlsx", entry("bad.xlsx", 19));

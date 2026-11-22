@@ -4,7 +4,7 @@
 // formula), each turned into the text Excel shows through its number format (numfmt). Nothing
 // else of the file is used: no macros, no links, no styles beyond the number format, no HTML.
 // No DOM here.
-import { inflateSync } from "fflate";
+import { Inflate } from "fflate";
 import { format, getFormatFromId, isDateFormat } from "numfmt";
 import { Parser } from "saxen";
 
@@ -67,24 +67,40 @@ export function checkUnpacked(entries: ZipEntry[], max: number): void {
   if (sum > max) throw new SheetError("unpacks-too-large", `unpacks to ${sum} bytes`);
 }
 
-/** One entry's bytes, never more than its directory says (a smaller or larger result is broken). */
+/**
+ * One entry's bytes, never more than its directory says (a smaller or larger result is broken).
+ * Inflated in steps of 4 KiB of input (at most about 4 MiB out each), so a stream that runs past
+ * its declared size is stopped there instead of being unpacked whole.
+ */
 export function unzipEntry(b: Uint8Array, e: ZipEntry): Uint8Array {
   if (e.offset + 30 > b.length || u32(b, e.offset) !== 0x04034b50) throw broken(`a broken zip entry ${e.name}`);
   const start = e.offset + 30 + u16(b, e.offset + 26) + u16(b, e.offset + 28);
   const data = b.subarray(start, start + e.csize);
   if (data.length !== e.csize) throw broken(`a cut-off zip entry ${e.name}`);
-  let out: Uint8Array;
-  if (e.method === 0) out = data;
-  else if (e.method === 8) {
-    try {
-      // A fixed buffer one byte longer than declared: inflate never grows it, so a longer
-      // stream shows as a full buffer instead of taking memory.
-      out = inflateSync(data, { out: new Uint8Array(e.usize + 1) });
-    } catch {
-      throw broken(`a broken zip entry ${e.name}`);
-    }
-  } else throw broken(`zip method ${e.method} is not read`);
-  if (out.length !== e.usize) throw broken(`zip entry ${e.name} is not the size its directory says`);
+  const wrongSize = () => broken(`zip entry ${e.name} is not the size its directory says`);
+  if (e.method === 0) {
+    if (data.length !== e.usize) throw wrongSize();
+    return data;
+  }
+  if (e.method !== 8) throw broken(`zip method ${e.method} is not read`);
+  const out = new Uint8Array(e.usize);
+  let n = 0;
+  let done = false;
+  let over = false;
+  const inf = new Inflate((chunk, final) => {
+    if (n + chunk.length > out.length) over = true;
+    else out.set(chunk, n);
+    n += chunk.length;
+    if (final) done = true;
+  });
+  const STEP = 4096;
+  try {
+    for (let i = 0; i < data.length && !over && !done; i += STEP) inf.push(data.subarray(i, i + STEP), i + STEP >= data.length);
+  } catch {
+    throw broken(`a broken zip entry ${e.name}`);
+  }
+  if (over || n !== e.usize) throw wrongSize();
+  if (!done) throw broken(`a broken zip entry ${e.name}`);
   return out;
 }
 
@@ -126,10 +142,32 @@ export type SheetInfo = { name: string; hidden: boolean };
  * `wide`: the sheet's width when it has more columns than are held.
  */
 export type SheetRows = { rows: string[][]; raw: (string[] | undefined)[]; width: number; cut: boolean; wide: number | null };
-export type Limits = { unpacked: number; rows: number; cols: number; cells: number };
+export type Limits = { unpacked: number; rows: number; cols: number; cells: number; chars: number };
 
-/** Defaults: 200 MiB unpacked; a header and 1 000 000 rows; 1 000 columns; 10 000 000 cells held. */
-export const LIMITS: Limits = { unpacked: 200 * 1024 * 1024, rows: 1_000_001, cols: 1000, cells: 10_000_000 };
+/**
+ * Defaults: 200 MiB unpacked; a header and 1 000 000 rows; 1 000 columns; 10 000 000 cells held;
+ * 100 000 000 characters of text made for the sheet (formatted and stored numbers, inline and
+ * formula strings; shared strings are read once, each at most CELL_MAX long).
+ */
+export const LIMITS: Limits = { unpacked: 200 * 1024 * 1024, rows: 1_000_001, cols: 1000, cells: 10_000_000, chars: 100_000_000 };
+
+/** The most characters a cell holds, Excel's own limit: a longer text is cut there, with "…". */
+export const CELL_MAX = 32767;
+/** The longest number format Excel takes; a cell with a longer one shows its stored number. */
+const FORMAT_MAX = 255;
+
+let sink = 0;
+/**
+ * The string as one flat piece. V8 keeps a joined string as a tree of its parts, which can take
+ * many times the memory of its characters; reading it as a number flattens it in place.
+ */
+function flat(s: string): string {
+  sink = Number(s);
+  return s;
+}
+const cap = (s: string): string => (s.length > CELL_MAX ? flat(s.slice(0, CELL_MAX) + "…") : s);
+/** The last value `flat` read (exported so the read is never dropped as unused). */
+export const flatSink = () => sink;
 
 /** A column's index from a cell reference ("B3" → 1); -1 when it has no letters. */
 export function colIndex(ref: string): number {
@@ -219,12 +257,12 @@ export class Workbook {
         else if (n === "rPh") ph++;
       },
       close: (n) => {
-        if (n === "si") out.push(cur);
+        if (n === "si") out.push(flat(cap(cur))); // a string in runs is joined from its parts
         else if (n === "t") inT = false;
         else if (n === "rPh") ph--;
       },
       text: (s) => {
-        if (inT && !ph) cur += s;
+        if (inT && !ph && cur.length <= CELL_MAX) cur += s.length > CELL_MAX ? s.slice(0, CELL_MAX + 1) : s;
       },
     }).parse(xml);
     this.strings = out;
@@ -249,15 +287,20 @@ export class Workbook {
     });
   }
 
-  /** A stored number as Excel shows it with the style's number format; the stored text when that fails. */
+  /**
+   * A stored number as Excel shows it with the style's number format; the stored text when that
+   * fails, when the format is longer than Excel takes, or when its result is longer than that.
+   */
   private number(v: string, style: number): string {
     const code = this.formats[style] ?? "General";
     const general = /^general$/i.test(code);
     if (general && /^-?\d{1,11}$/.test(v)) return v; // the common case, as Excel shows it
     const x = Number(v);
-    if (v.trim() === "" || !Number.isFinite(x)) return v;
+    if (v.trim() === "" || !Number.isFinite(x) || code.length > FORMAT_MAX) return v;
     try {
-      return format(general ? "General" : code, this.date1904 && isDateFormat(code) ? x + 1462 : x);
+      const out = format(general ? "General" : code, this.date1904 && isDateFormat(code) ? x + 1462 : x);
+      // (V8 joins strings under 13 characters flat.)
+      return out.length > FORMAT_MAX + 400 ? v : out.length < 13 ? out : flat(out);
     } catch {
       return v;
     }
@@ -277,12 +320,14 @@ export class Workbook {
     let minCol = Infinity;
     let maxCol = -1;
     let held = 0;
+    let chars = 0; // text made for this sheet (L.chars)
     let cut = false;
     let r = -1; // the current row (0-based)
     let c = -1; // the current cell's column
     let t = "";
     let s = 0;
     let val: string | null = null;
+    let parts = 0; // text pieces joined into val
     let inV = false;
     let inIs = false;
     let inT = false;
@@ -299,6 +344,7 @@ export class Workbook {
           t = a.t ?? "";
           s = Number(a.s ?? 0) || 0;
           val = null;
+          parts = 0;
         } else if (n === "v") {
           inV = true;
           val = "";
@@ -315,8 +361,10 @@ export class Workbook {
         else if (n === "rPh") ph--;
         else if (n === "c" && val !== null && r >= 0 && c >= 0 && c < 16384) {
           const num = t === "" || t === "n";
-          const text = t === "s" ? this.strings[Number(val)] ?? "" : t === "b" ? (val.trim() === "1" ? "TRUE" : "FALSE") : num ? this.number(val, s) : val;
+          const v = parts > 1 ? flat(cap(val)) : cap(val); // an inline string in runs is joined from its parts
+          const text = t === "s" ? this.strings[Number(v)] ?? "" : t === "b" ? (v.trim() === "1" ? "TRUE" : "FALSE") : num ? this.number(v, s) : v;
           if (text === "") return;
+          if (t !== "s" && t !== "b") chars += text.length + (num && text !== v ? v.length : 0);
           if (first < 0) first = r;
           if (r - first >= L.rows) {
             cut = true;
@@ -325,14 +373,14 @@ export class Workbook {
           }
           const row = (rows[r] ??= []);
           if (c >= row.length) held += c + 1 - row.length;
-          if (held > L.cells) {
+          if (held > L.cells || chars > L.chars) {
             cut = true;
             p.stop();
             return;
           }
           row[c] = text;
-          if (num && text !== val.trim()) {
-            (raws[r] ??= [])[c] = val.trim();
+          if (num && text !== v.trim()) {
+            (raws[r] ??= [])[c] = v.trim();
             held++;
           }
           if (r > last) last = r;
@@ -341,7 +389,10 @@ export class Workbook {
         }
       },
       text: (x) => {
-        if (inV || (inIs && inT && !ph)) val += x;
+        if ((inV || (inIs && inT && !ph)) && val !== null && val.length <= CELL_MAX) {
+          val += x.length > CELL_MAX ? x.slice(0, CELL_MAX + 1) : x;
+          parts++;
+        }
       },
     });
     p.parse(xml);

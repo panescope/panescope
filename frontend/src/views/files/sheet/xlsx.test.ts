@@ -1,7 +1,7 @@
-import { strToU8, zipSync } from "fflate";
+import { Inflate, strToU8, zipSync } from "fflate";
 import { makeXlsx } from "./testBook";
 import { NO_VIEW, TableEngine } from "../table/tableModel";
-import { colIndex, LIMITS, SheetError, Workbook, zipDirectory } from "./xlsx";
+import { CELL_MAX, colIndex, LIMITS, SheetError, unzipEntry, Workbook, zipDirectory } from "./xlsx";
 
 const STYLES = `<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts>
 <cellXfs count="5"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/><xf numFmtId="4"/><xf numFmtId="49"/></cellXfs>`;
@@ -128,6 +128,44 @@ describe("the xlsx reader", () => {
     expect(why(() => new Workbook(good.subarray(0, good.length - 40)))).toBe("broken");
     const badXml = makeXlsx({ sheets: [{ name: "S", xml: "<row><c><v>1</c></row>" }] });
     expect(why(() => new Workbook(badXml).read(0))).toBe("broken");
+  });
+
+  it("shows the stored number for a format longer than Excel takes, and applies one at that length", () => {
+    const styles = (code: string) => `<numFmts><numFmt numFmtId="164" formatCode="${code}"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs>`;
+    const xml = `<row r="1"><c r="A1" s="1"><v>7</v></c><c r="B1" s="1"><v>0.5</v></c></row>`;
+    for (const n of [2000, 20000]) expect(new Workbook(makeXlsx({ sheets: [{ name: "S", xml }], styles: styles("0".repeat(n)) })).read(0).rows).toEqual([["7", "0.5"]]);
+    const at = new Workbook(makeXlsx({ sheets: [{ name: "S", xml }], styles: styles("0".repeat(255)) })).read(0);
+    expect(at.rows[0]![0]).toBe("0".repeat(254) + "7");
+    expect(at.raw[0]![0]).toBe("7");
+  });
+
+  it("cuts a cell's text at Excel's limit, for shared and inline strings and stored values", () => {
+    const big = "B".repeat(300 * 1024);
+    const xml = `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>${big}</t></is></c><c r="C1" t="str"><v>${big}</v></c><c t="s"><v>1</v></c></row>`; // the last cell, with no reference, is the next column
+    const runs = `<si>${Array.from({ length: 40 }, () => `<r><t>${"r".repeat(1000)}</t></r>`).join("")}</si>`;
+    const s = new Workbook(makeXlsx({ sheets: [{ name: "S", xml }], strings: [`<si><t>${big}</t></si>`, runs] })).read(0);
+    const want = "B".repeat(CELL_MAX) + "…";
+    expect(s.rows[0]!.slice(0, 3)).toEqual([want, want, want]);
+    expect(s.rows[0]![3]).toBe("r".repeat(CELL_MAX) + "…");
+  });
+
+  it("stops at the character budget and says so", () => {
+    const rows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${"x".repeat(100)}</t></is></c></row>`).join("");
+    const s = new Workbook(makeXlsx({ sheets: [{ name: "S", xml: rows }] }), { ...LIMITS, chars: 450 }).read(0);
+    expect(s.cut).toBe(true);
+    expect(s.rows.length).toBe(4);
+  });
+
+  it("stops unpacking an entry once it runs past its declared size", () => {
+    const bytes = zipSync({ "a.bin": new Uint8Array(32 * 1024 * 1024) }, { level: 9 });
+    const e = { ...zipDirectory(bytes)[0]!, usize: 100 };
+    expect(e.csize).toBeGreaterThan(4 * 4096); // more input steps than the reader should take
+    const push = vi.spyOn(Inflate.prototype, "push");
+    expect(why(() => unzipEntry(bytes, e))).toBe("broken");
+    expect(push.mock.calls.length).toBe(1);
+    push.mockRestore();
+    // The same entry at its true size unpacks whole.
+    expect(unzipEntry(bytes, zipDirectory(bytes)[0]!).length).toBe(32 * 1024 * 1024);
   });
 
   it("reads column letters", () => {

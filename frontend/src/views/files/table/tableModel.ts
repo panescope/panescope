@@ -184,8 +184,21 @@ export type View = { sort: Sort; filters: Filter[]; search: string };
 export const NO_VIEW: View = { sort: null, filters: [], search: "" };
 export type Config = { delim: Delim | null; header: boolean; fallback: Delim };
 export type Shape = { delim: Delim; detected: Delim; width: number; rows: number; header: string[] | null; unclosed: boolean; cut: boolean };
-/** `total`: rows in the view; `all`: rows in the table. */
-export type Page = { offset: number; total: number; all: number; rows: string[][]; nums: number[] };
+/**
+ * `total`: rows in the view; `all`: rows in the table. `cut`: [row in the page, column] pairs of
+ * the cells shortened for the page (SHOW_MAX), whose whole text the engine's `cell` gives.
+ */
+export type Page = { offset: number; total: number; all: number; rows: string[][]; nums: number[]; cut: number[] };
+
+/**
+ * The most characters of one cell a page carries, and of all its cells together; past the
+ * second, the page's other cells carry SHOW_SHORT. A page stays small to copy to the page's
+ * thread and to draw, whatever the file holds.
+ */
+export const SHOW_MAX = 300;
+export const PAGE_CHARS = 250_000;
+export const SHOW_SHORT = 40;
+const shorten = (v: string, max: number) => (v.length > max ? v.slice(0, max) + "…" : v);
 export type Stats = { col: number; rows: number; filled: number; empty: number; distinct: number; numbers: number; min: number | null; max: number | null; mean: number | null };
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -327,7 +340,8 @@ export class TableEngine {
     this.base = base;
     this.n = Math.min(this.cap, this.all.length - base);
     this.reset(); // a new shape: order and view are made again on the next page
-    return { delim, detected: this.detected!, width: this.width, rows: this.n, header: base ? this.all[0]! : null, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap };
+    const header = base ? this.all[0]!.map((v) => shorten(v, SHOW_MAX)) : null;
+    return { delim, detected: this.detected!, width: this.width, rows: this.n, header, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap };
   }
 
   private row(i: number): string[] {
@@ -409,12 +423,31 @@ export class TableEngine {
     const total = idx ? idx.length : this.n;
     const rows: string[][] = [];
     const nums: number[] = [];
+    const cut: number[] = [];
+    let chars = 0;
     for (let p = offset; p < Math.min(total, offset + limit); p++) {
       const i = idx ? idx[p]! : p;
-      rows.push(this.row(i));
+      let row = this.row(i);
+      for (let c = 0; c < row.length; c++) {
+        const v = row[c] ?? "";
+        const max = chars > PAGE_CHARS ? SHOW_SHORT : SHOW_MAX;
+        if (v.length > max) {
+          if (row === this.row(i)) row = row.slice();
+          row[c] = shorten(v, max);
+          cut.push(rows.length, c);
+        }
+        chars += row[c]?.length ?? 0;
+      }
+      rows.push(row);
       nums.push(i + 1);
     }
-    return { offset, total, all: this.n, rows, nums };
+    return { offset, total, all: this.n, rows, nums, cut };
+  }
+
+  /** The whole text of data row `num` (1-based, as shown), column `col`: a cell a page shortened. */
+  cell(num: number, col: number): string {
+    if (!Number.isInteger(num) || num < 1 || num > this.n) return "";
+    return this.row(num - 1)[col] ?? "";
   }
 
   /** The position of row number `num` (1-based, as shown) in the view: -1 no such row, -2 not in the view. */

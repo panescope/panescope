@@ -14,6 +14,7 @@ export type Req =
   | { t: "configure"; config: Config }
   | { t: "page"; offset: number; limit: number; view: View }
   | { t: "find"; num: number; view: View }
+  | { t: "cell"; num: number; col: number } // a shortened cell's whole text
   | { t: "stats"; col: number; view: View };
 
 export type Answer<R extends Req> = R extends { t: "load" } | { t: "sheet" }
@@ -26,6 +27,8 @@ export type Answer<R extends Req> = R extends { t: "load" } | { t: "sheet" }
       ? Page
       : R extends { t: "find" }
         ? number
+        : R extends { t: "cell" }
+          ? string
         : R extends { t: "stats" }
           ? Stats
           : never;
@@ -50,7 +53,7 @@ export function decodeTable(buf: ArrayBuffer, partial: boolean): string | null {
   }
 }
 
-export function handle(engine: TableEngine, req: Req): Loaded | Shape | Page | Stats | number {
+export function handle(engine: TableEngine, req: Req): Loaded | Shape | Page | Stats | number | string {
   switch (req.t) {
     case "load": {
       const text = req.text ?? decodeTable(req.bytes ?? new ArrayBuffer(0), !!req.partial);
@@ -69,6 +72,8 @@ export function handle(engine: TableEngine, req: Req): Loaded | Shape | Page | S
       return engine.find(req.num, req.view);
     case "stats":
       return engine.stats(req.col, req.view);
+    case "cell":
+      return engine.cell(req.num, req.col);
     case "book":
     case "sheet":
       throw new Error("a workbook is read in the sheet worker");

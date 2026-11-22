@@ -219,6 +219,26 @@ describe("the table view", () => {
     expect(host.querySelector("[data-table-cell]")).toBeNull();
   });
 
+  it("shows a very long cell shortened, and copies all of it", async () => {
+    const long = "x".repeat(50_000);
+    answer = text(`a,b\n1,${long}\n`);
+    await show("l.csv");
+    const td = host.querySelectorAll("tbody td")[2] as HTMLElement;
+    expect(td.textContent).toBe("x".repeat(300) + "…");
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await act(async () => td.click());
+    await act(async () => [...q("[data-table-cell]").querySelectorAll("button")][0]!.click());
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(long));
+  });
+
+  it("offers the download when the table cannot be read", async () => {
+    answer = (p) => (p.startsWith("/api/files/text") ? json({ detail: "too large" }, 413) : json({ detail: "boom" }, 500));
+    await show("e.csv", entry("e.csv", TEXT_MAX + 5)).catch(() => undefined);
+    await vi.waitFor(() => expect(host.textContent).toContain("Cannot read this table"));
+    expect(host.querySelector("a[download]")).not.toBeNull();
+  });
+
   it("reads the first 64 MiB of a larger file and says the table is partial", async () => {
     answer = (p) =>
       p.startsWith("/api/files/text") ? json({ detail: "too large" }, 413) : new Response("a,b\n1,2\n3,", { status: 206, headers: { "content-range": "bytes 0-67108863/200000000" } });

@@ -2,6 +2,7 @@
 // (sheet.worker.ts, xlsx.ts) and shown one sheet at a time, a tab per sheet, in the same table
 // as a CSV (table/). Up to 20 MiB, and its zip's directory must add up to at most 200 MiB.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ApiError } from "../../../api/client";
 import { fileErrorText, filesApi } from "../../../api/files";
 import { useShell } from "../../../shell";
 import { CannotShowPanel, Info, type ViewerProps } from "../CannotShow";
@@ -38,6 +39,11 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
       cannot({ why: "too-large", limit: SHEET_MAX, size: listed.current });
       return;
     }
+    // An empty file is no workbook (and its download answers a range request with 416).
+    if (listed.current === 0) {
+      cannot({ why: "broken-file" });
+      return;
+    }
     setSt({ s: "loading" });
     let client: TableClient | null = null;
     // The client comes with the table's chunk, which the sheet needs anyway; the reader is in the worker.
@@ -45,6 +51,7 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
       .then(([t, { bytes, total }]) => {
         if (stop) return;
         if (total > SHEET_MAX) return cannot({ why: "too-large", limit: SHEET_MAX, size: total });
+        if (total === 0) return cannot({ why: "broken-file" });
         const c = (client = t.workerClient(
           () => new Worker(new URL("./sheet.worker.ts", import.meta.url), { type: "module" }),
           () => import("./book").then((m) => m.sheetHandler()),
@@ -55,7 +62,7 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
           else setSt({ s: "ready", sheets: b.sheets, client: c });
         });
       })
-      .catch((e) => !stop && setSt({ s: "error", text: fileErrorText(e) }));
+      .catch((e) => (e instanceof ApiError && e.status === 416 ? cannot({ why: "broken-file" }) : !stop && setSt({ s: "error", text: fileErrorText(e) })));
     return () => {
       stop = true;
       ctl.abort();

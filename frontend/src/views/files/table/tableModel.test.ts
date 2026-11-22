@@ -1,4 +1,4 @@
-import { COLUMN_COLOURS, contrast, detectDelimiter, fieldSpans, NO_VIEW, parseNumber, parseTable, TableEngine, type Sort, type View } from "./tableModel";
+import { COLUMN_COLOURS, contrast, detectDelimiter, fieldSpans, NO_VIEW, PAGE_CHARS, parseNumber, parseTable, SHOW_MAX, SHOW_SHORT, TableEngine, type Sort, type View } from "./tableModel";
 
 const v = (sort: Sort = null): View => ({ ...NO_VIEW, sort });
 
@@ -74,17 +74,37 @@ describe("the header switch", () => {
     const on = e.configure({ delim: null, header: true, fallback: "," });
     expect(on.header).toEqual(["name", "n"]);
     expect(on.rows).toBe(2);
-    expect(e.page(0, 10, v(null))).toEqual({ offset: 0, total: 2, all: 2, rows: [["x", "1"], ["y", "2"]], nums: [1, 2] });
+    expect(e.page(0, 10, v(null))).toEqual({ offset: 0, total: 2, all: 2, rows: [["x", "1"], ["y", "2"]], nums: [1, 2], cut: [] });
     const off = e.configure({ delim: null, header: false, fallback: "," });
     expect(off.header).toBeNull();
     expect(off.rows).toBe(3);
     expect(e.page(0, 1, v(null)).rows).toEqual([["name", "n"]]);
   });
+  it("shortens long cells and a long header in a page, and gives a shortened cell whole on request", () => {
+    const long = "L".repeat(300 * 1024);
+    const e = new TableEngine();
+    e.loadRows([[long, "h"], ...Array.from({ length: 100 }, () => Array.from({ length: 30 }, () => long))], false);
+    expect(e.configure({ delim: null, header: true, fallback: "," }).header).toEqual(["L".repeat(SHOW_MAX) + "…", "h"]);
+    const p = e.page(0, 100, v(null));
+    const lens = p.rows.flat().map((c) => c.length);
+    expect(lens.reduce((a, b) => a + b, 0)).toBeLessThan(PAGE_CHARS + 3000 * (SHOW_SHORT + 1) + SHOW_MAX + 1);
+    expect(lens[0]).toBe(SHOW_MAX + 1);
+    expect(lens[lens.length - 1]).toBe(SHOW_SHORT + 1);
+    expect(p.cut.length).toBe(2 * 3000);
+    expect(p.cut.slice(0, 4)).toEqual([0, 0, 0, 1]);
+    expect(e.cell(p.nums[99]!, 29)).toBe(long);
+    expect(e.cell(0, 0)).toBe("");
+    expect(e.page(0, 1, { ...NO_VIEW, search: "LLL" }).total).toBe(100); // filters still see the whole text
+    // Short cells come as they are, the row itself.
+    e.loadRows([["a", "b"]], false);
+    e.configure({ delim: null, header: false, fallback: "," });
+    expect(e.page(0, 10, v(null))).toMatchObject({ rows: [["a", "b"]], cut: [] });
+  });
   it("is safe on an empty file", () => {
     const e = new TableEngine();
     e.load("");
     expect(e.configure({ delim: null, header: true, fallback: "," })).toMatchObject({ rows: 0, width: 0, header: null });
-    expect(e.page(0, 100, v(null))).toEqual({ offset: 0, total: 0, all: 0, rows: [], nums: [] });
+    expect(e.page(0, 100, v(null))).toEqual({ offset: 0, total: 0, all: 0, rows: [], nums: [], cut: [] });
   });
 });
 
