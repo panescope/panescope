@@ -8,11 +8,20 @@ a timer, because a refused probe is written to the system's log.
 States: ``off``; ``missing`` (on, but the helper or its sudoers line is not there); ``ready``.
 ``helper_problems`` is for ``doctor``: an installed helper that differs from this version's copy,
 or that someone other than root could change (the file, its folder or any folder above it).
+
+``drop_caches`` runs the one action for ``POST /api/system/memory/drop-caches``: always the same
+argv (``action_argv``), no shell, nothing from the request, one run at a time in this process (the
+helper's own lock covers every other caller), a time limit, and an answer with the result, the
+plain reason and the kernel's ``Cached`` before and after.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import logging
 import os
+import signal
 import stat
 from pathlib import Path
 
@@ -24,6 +33,22 @@ ACTIONS = ("drop-caches",)
 COMMAND = "panescope memory-helper"
 SUDO = "sudo"
 PROBE_TIMEOUT = 5.0
+
+log = logging.getLogger("panescope.memory")
+
+ACTION_TIMEOUT = 120.0   # dropping the cache of a large machine can take a while
+KILL_GRACE = 5.0         # after SIGTERM (sudo passes it on to the helper), then SIGKILL
+OUT_MAX = 4096           # characters of the reason kept in the answer
+STDOUT_MAX = 1 << 16     # characters of the helper's output read (one short JSON line)
+# The helper's exit status -> the result (memory_helper.py); anything else is "error".
+_HELPER_RESULTS = {0: "done", 3: "busy", 4: "too_soon"}
+RESULTS = ("done", "busy", "too_soon", "refused", "timed_out", "error", "off", "missing")
+
+
+def action_argv() -> tuple[str, ...]:
+    """The whole command line of the action, fixed: it takes no argument, so nothing from a request
+    can reach it."""
+    return (SUDO, "-n", HELPER, "drop-caches")
 
 
 def source() -> Path:
@@ -127,3 +152,98 @@ def helper_problems(path: str = HELPER, wheel_copy: Path | None = None, root_uid
         if not same:
             out.append(f"{path} differs from this version's copy: install it again (`{COMMAND}`)")
     return out
+
+
+# --- the action ---------------------------------------------------------------------------------
+
+_running = False  # one run at a time in this process; set and cleared on the event loop only
+
+
+def _answer(result: str, detail: str, **extra) -> dict:
+    out = {"action": "drop-caches", "result": result, "detail": detail[:OUT_MAX],
+           "cached_before": None, "cached_after": None, "retry_after_s": None}
+    out.update(extra)
+    return out
+
+
+def _kib(v) -> int | None:
+    return v * 1024 if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _helper_line(stdout: str) -> dict | None:
+    """The helper's JSON answer (its last line), or None when the helper never ran (sudo refused)."""
+    for line in reversed(stdout.strip().splitlines()):
+        try:
+            v = json.loads(line)
+        except ValueError:
+            return None
+        return v if isinstance(v, dict) and isinstance(v.get("result"), str) else None
+    return None
+
+
+def interpret(rc: int, stdout: str, stderr: str) -> dict:
+    """The answer for one finished ``sudo -n HELPER drop-caches``."""
+    line = _helper_line(stdout[:STDOUT_MAX])
+    if line is None:  # sudo itself said no: no sudoers line, a password asked for, the helper missing
+        why = (stderr.strip().splitlines() or [""])[0][:200]
+        return _answer("refused", "sudo did not run the helper" + (f": {why}" if why else f" (exit {rc})")
+                       + f"; `{COMMAND}` prints the root commands")
+    detail = str(line.get("detail") or "")
+    result = _HELPER_RESULTS.get(rc, "error")
+    if result == "done":
+        return _answer("done", detail or "RAM cache cleared", cached_before=_kib(line.get("cached_kib_before")),
+                       cached_after=_kib(line.get("cached_kib_after")))
+    if result == "too_soon":
+        r = line.get("retry_after_s")
+        return _answer("too_soon", detail, retry_after_s=r if isinstance(r, int) and not isinstance(r, bool) else None)
+    return _answer(result, detail or f"the helper exited {rc}")
+
+
+async def _run_fixed(timeout: float) -> dict:
+    proc = await asyncio.create_subprocess_exec(
+        *action_argv(), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, env=child_env(), cwd="/")
+    comm = asyncio.ensure_future(proc.communicate())
+    try:
+        out, err = await asyncio.wait_for(asyncio.shield(comm), timeout)
+    except asyncio.TimeoutError:
+        # SIGTERM first: sudo passes it on, and the kernel finishes the write the helper is in.
+        with contextlib.suppress(ProcessLookupError):
+            proc.send_signal(signal.SIGTERM)
+        try:
+            await asyncio.wait_for(asyncio.shield(comm), KILL_GRACE)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            # A killed sudo leaves its child, which may still hold the pipes: wait a bounded time only.
+            try:
+                await asyncio.wait_for(asyncio.shield(comm), KILL_GRACE)
+            except asyncio.TimeoutError:
+                comm.cancel()
+        log.warning("memory action: no answer within %g s; stopped", timeout)
+        return _answer("timed_out", f"no answer within {timeout:g} seconds; the call was stopped "
+                       "(the helper may still have cleared the cache)")
+    return interpret(proc.returncode if proc.returncode is not None else -1,
+                     out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+
+
+async def drop_caches(state: dict, timeout: float | None = None) -> dict:
+    """Run the action once. ``state`` is the instance's ``memory_actions`` (only ``ready`` runs it).
+    With the switch off nothing is run, whatever ``state`` says."""
+    global _running
+    if not enabled():
+        return _answer("off", "the memory actions are off in panescope.toml ([system] memory_actions = false)")
+    if state.get("state") != "ready":
+        return _answer("missing", str(state.get("detail") or "the helper is not ready")
+                       + " (recheck after installing it)")
+    if _running:
+        return _answer("busy", "busy: the RAM cache is being cleared (a request from this panel is running)")
+    _running = True
+    try:
+        return await _run_fixed(ACTION_TIMEOUT if timeout is None else timeout)
+    except FileNotFoundError:
+        return _answer("refused", "sudo is not installed")
+    except OSError as e:
+        return _answer("error", f"cannot start sudo ({e.strerror or type(e).__name__})")
+    finally:
+        _running = False

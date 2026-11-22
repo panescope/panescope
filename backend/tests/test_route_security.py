@@ -88,6 +88,7 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "GET /api/system/alarms": None,
     "POST /api/system/alarms/mute": None,
     "POST /api/system/alarms/unmute": None,
+    "POST /api/system/memory/drop-caches": None,
     "GET /api/system/processes": None,
     "GET /api/system/swap": None,
     "GET /api/system/history/search": None,

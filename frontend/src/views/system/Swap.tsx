@@ -8,6 +8,7 @@ import { systemApi, type SwapInfo, type SwapProc } from "../../api/system";
 import { formatBytes } from "../../lib/format";
 import { useTabVisible } from "./data";
 import { openProc } from "./HistorySearch";
+import { MemoryActionsCard } from "./MemoryActions";
 import { Grid, Section } from "./Section";
 import { SwapChart } from "./sections";
 import { Chip } from "./TopProcesses";
@@ -65,7 +66,7 @@ function SwapBody({ active, cols, points, chart }: { active: boolean; cols: numb
     <Grid cols={cols} className="items-start">
       <div className="space-y-3">
         <SwapNumbers data={data} error={error} active={active} />
-        {/* Room for the "Memory actions" card, under the numbers. */}
+        <MemoryActionsCard pageCache={data?.page_cache} />
         {chart && data?.total !== 0 && <SwapChart id={chart} active={active} points={points} />}
       </div>
       <SwapTable data={data} error={error} active={active} />

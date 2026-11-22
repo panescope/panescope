@@ -2,7 +2,7 @@
 // (deterministic waves, so live mode moves), alarms (2 WARNINGs; a CRITICAL with
 // ?critical=1 or panescopeMock.setCritical(true)), ~1,300 live processes, and a
 // recorded history, and the alarm mutes (kept in memory). Shapes follow api/system.ts exactly.
-import type { Alarm, AlarmEvent, AlarmMute, Alarms, Catalog, ChartData, HistProc, LiveProc, Series, SwapInfo, SwapProc } from "../api/system";
+import type { Alarm, AlarmEvent, AlarmMute, Alarms, Catalog, ChartData, DropCachesResult, HistProc, LiveProc, Series, SwapInfo, SwapProc } from "../api/system";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -470,11 +470,32 @@ function swapUsed(t: number): number {
   return swapHolders(t).reduce((s, p) => s + p.swap, 0) + swapRest(t);
 }
 
+// "Clear RAM cache" in the mock: the first press clears (the page cache drops), the next ones within
+// ten minutes are refused as too soon, as the real helper does.
+let mockPageCache = 41.3 * GiB;
+let mockClearedAt: number | null = null;
+
+export function mockDropCaches(): DropCachesResult {
+  const now = Date.now() / 1000;
+  const base = { action: "drop-caches" as const, cached_before: null, cached_after: null, retry_after_s: null };
+  if (mockClearedAt !== null && now - mockClearedAt < 600) {
+    const left = Math.ceil(600 - (now - mockClearedAt));
+    return { ...base, result: "too_soon", retry_after_s: left,
+      detail: `too soon: the RAM cache was cleared less than a minute ago; it can be cleared again in ${Math.ceil(left / 60)} minutes (at most once every 10 minutes)` };
+  }
+  const before = Math.round(mockPageCache / 1024) * 1024;
+  mockPageCache = 1.2 * GiB;
+  mockClearedAt = now;
+  const after = Math.round(mockPageCache / 1024) * 1024;
+  return { ...base, result: "done", cached_before: before, cached_after: after,
+    detail: `RAM cache cleared (${(before / 1e9).toFixed(1)} GB cached before, ${(after / 1e9).toFixed(1)} GB after)` };
+}
+
 function mockSwap(): SwapInfo {
   const t = Date.now() / 1000;
   const procs = swapHolders(t);
   const used = procs.reduce((s, p) => s + p.swap, 0) + swapRest(t);
-  return { ts: Math.floor(t), total: SWAP_TOTAL, used, free: SWAP_TOTAL - used, cached: 180 * MiB, procs: procs.slice(0, 50), unreadable: 0, limit: 50, scan_ms: 18 };
+  return { ts: Math.floor(t), total: SWAP_TOTAL, used, free: SWAP_TOTAL - used, cached: 180 * MiB, page_cache: mockPageCache, procs: procs.slice(0, 50), unreadable: 0, limit: 50, scan_ms: 18 };
 }
 
 // ---------------------------------------------------------------- history

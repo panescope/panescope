@@ -4,8 +4,10 @@
 # (off, on but the helper is missing, ready), the helper installed the documented way (the output of
 # `panescope memory-helper`, run as root), `sudo -l`, the owner and mode of the installed files, the
 # refusals by sudo (as demo) and by the helper (as root, called directly), the cache cleared (`Cached`
-# down), busy while root holds the helper's lock, too soon inside the interval, a clear once the interval
-# has passed, and the removal.
+# down) under a 40-byte file-size limit with the time stamp still whole, busy while root holds the
+# helper's lock, too soon inside the interval (directly and through the panel's route), a clear through
+# the route once the interval has passed (its answer, `Cached` before and after, its audit line), the
+# route with the switch off (no sudo), and the removal.
 set -uo pipefail
 H=/usr/local/libexec/panescope-memory
 S=/etc/sudoers.d/panescope-memory
@@ -41,12 +43,22 @@ field() {  # NAME: that field of the JSON line on stdin
 }
 result_of() { python3 -c 'import json,sys; d=json.loads(sys.stdin.read().strip().splitlines()[-1]); print(d["result"] + " | " + d["detail"])'; }
 sudo_calls() { journalctl -q --no-pager -o cat _COMM=sudo | grep -c '^ *demo :' || true; }
+route() {  # "Clear RAM cache" through the installed panel (POST, demo's secret): prints the JSON answer
+  printf 'X-Panescope-Secret: %s\n' "$(cat /home/demo/.config/panescope/secret)" \
+    | curl -s -m 150 -H @- -H 'Origin: http://127.0.0.1:8765' -H 'X-Auth-Email: vm-check@example.test' \
+        -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8765/api/system/memory/drop-caches
+}
+route_audit() { journalctl -q --no-pager -o cat | grep 'vm-check@example.test system.drop_caches' | tail -1; }
 
 echo "== the switch off (the default)"
 s=$(state); echo "    $s"
 n=$(sudo_calls)
 [ "${s%%:*}" = off ] && [ "$n" = 0 ] && ok "switch off: the panel reports off, and the journal holds no sudo call by demo" \
   || bad "switch off: [$s], sudo lines by demo $n"
+out=$(route); a=$(route_audit); n=$(sudo_calls)
+echo "    $out"
+[ "$(field result <<<"$out")" = off ] && [ "$n" = 0 ] && grep -q '"result": "off"' <<<"$a" \
+  && ok "switch off: the route answers off, runs no sudo, and is audited" || bad "switch off, the route: [$out], sudo lines $n, audit [$a]"
 
 echo "== the switch on, no helper yet"
 printf '\n[system]\nmemory_actions = true\n' >> "$TOML"
@@ -123,15 +135,18 @@ grep -q '^\[WARN\] Memory actions: .*can be changed by someone other than root' 
 calls=$(sudo_calls)
 before_probe=$calls
 
-echo "== the action: the cache cleared"
+echo "== the action: the cache cleared (demo's file-size limit of 40 bytes, which sudo passes on)"
 head -c $((400 * MB)) /dev/urandom > /root/cachefill && cat /root/cachefill > /dev/null
 c1=$(cached)
-out=$(helper drop-caches); rc=$?
+out=$(as_demo prlimit --fsize=40 sudo -n "$H" drop-caches); rc=$?
 c2=$(cached)
 echo "    $out"
 [ "$rc" = 0 ] && [ "$c2" -lt "$c1" ] && [ "$(field result <<<"$out")" = done ] \
-  && ok "drop-caches as demo through sudo: exit 0, Cached $((c1 / 1024)) MB -> $((c2 / 1024)) MB ($(result_of <<<"$out"))" \
+  && ok "drop-caches as demo through sudo under prlimit --fsize=40: exit 0, Cached $((c1 / 1024)) MB -> $((c2 / 1024)) MB ($(result_of <<<"$out"))" \
   || bad "drop-caches: exit $rc, Cached $c1 -> $c2 KiB"
+python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["finished"] >= v["started"] > 0' "$STAMP" 2>/dev/null \
+  && ok "the time stamp is whole after a run under a 40-byte file-size limit ($(stat -c %s "$STAMP") bytes)" \
+  || bad "the time stamp after a run under a file-size limit: [$(cat "$STAMP" 2>&1)]"
 fs=$(stat -c '%U:%G %a %n' "$LOCKF" "$STAMP" /run 2>&1); echo "$fs" | sed 's/^/    /'
 [ "$(stat -c '%U:%G %a' "$LOCKF")" = "root:root 600" ] && [ "$(stat -c '%U:%G %a' "$STAMP")" = "root:root 600" ] \
   && [ "$(stat -c '%U %a' /run)" = "root 755" ] && ok "the lock and the time stamp: root:root 0600 in /run (root 0755)" \
@@ -150,6 +165,12 @@ ra=$(field retry_after_s <<<"$out")
   && [ "$c2" -ge $((c1 * 9 / 10)) ] \
   && ok "too soon (exit 4, retry after $ra s), Cached kept ($((c1 / 1024)) MB -> $((c2 / 1024)) MB): $(result_of <<<"$out")" \
   || bad "too soon: exit $rc, retry_after_s $ra, Cached $c1 -> $c2"
+
+echo "== the route inside the interval: POST /api/system/memory/drop-caches to the installed service"
+out=$(route); a=$(route_audit)
+echo "    $out"; echo "    audit: $a"
+[ "$(field result <<<"$out")" = too_soon ] && [ "$(field retry_after_s <<<"$out")" -gt 0 ] && grep -q '"result": "too_soon"' <<<"$a" \
+  && ok "the route inside the interval: too soon, audited [$a]" || bad "the route inside the interval: [$out] audit [$a]"
 
 echo "== busy: root holds the helper's lock"
 exec 8<>"$LOCKF"; flock -x 8  # this shell holds it; the helper below runs without fd 8 (runuser, sudo)
@@ -183,16 +204,19 @@ echo "    $out"
   || bad "a planted stamp: exit $rc [$out]"
 cp -p /root/stamp.keep "$STAMP"
 
-echo "== once the interval has passed (the stamp's start set 601 s back; the VM waits until it is that old)"
+echo "== once the interval has passed, through the route (the stamp's start set 601 s back; the VM waits until it is that old)"
 while [ "$(boot_s)" -lt 620 ]; do sleep 5; done
 set_stamp 601
 cat /root/cachefill > /dev/null
 c1=$(cached)
-out=$(helper drop-caches); rc=$?
+out=$(route)
 c2=$(cached)
-echo "    $out"
-[ "$rc" = 0 ] && [ "$c2" -lt "$c1" ] && ok "after the interval: done again, Cached $((c1 / 1024)) MB -> $((c2 / 1024)) MB" \
-  || bad "after the interval: exit $rc, Cached $c1 -> $c2"
+a=$(route_audit)
+echo "    $out"; echo "    audit: $a"
+cb=$(field cached_before <<<"$out"); ca=$(field cached_after <<<"$out")
+[ "$(field result <<<"$out")" = done ] && [ "$c2" -lt "$c1" ] && [ "$ca" -lt "$cb" ] && grep -q '"result": "done"' <<<"$a" \
+  && ok "the route after the interval: done, Cached $((c1 / 1024)) MB -> $((c2 / 1024)) MB in /proc/meminfo, the answer $((cb / MB)) MB -> $((ca / MB)) MB, audited [$a]" \
+  || bad "the route after the interval: [$out], Cached $c1 -> $c2 KiB, audit [$a]"
 rm -f /root/cachefill
 calls=$(sudo_calls)
 echo "    sudo calls by demo in the journal: $calls (before the actions: $before_probe)"

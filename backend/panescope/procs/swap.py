@@ -42,13 +42,16 @@ class Holder:
 
 
 def read_meminfo(proc_root: str = "/proc") -> dict | None:
-    """``{total, free, used, cached}`` in bytes, or None when ``meminfo`` cannot be read or lacks the lines."""
+    """``{total, free, used, cached, page_cache}`` in bytes, or None when ``meminfo`` cannot be read or lacks
+    the swap lines. ``cached`` is ``SwapCached``; ``page_cache`` is the kernel's ``Cached`` (None when that
+    line is missing or odd), which "Clear RAM cache" names before it asks."""
     try:
         with open(f"{proc_root}/meminfo", "rb") as f:
             text = f.read()
     except OSError:
         return None
     vals: dict[bytes, int] = {}
+    page_cache: int | None = None
     for line in text.split(b"\n"):
         key, _, rest = line.partition(b":")
         if key in (b"SwapTotal", b"SwapFree", b"SwapCached"):
@@ -57,10 +60,16 @@ def read_meminfo(proc_root: str = "/proc") -> dict | None:
                 vals[key] = int(parts[0]) * 1024
             except (IndexError, ValueError):
                 return None
+        elif key == b"Cached":
+            try:
+                page_cache = int(rest.split()[0]) * 1024
+            except (IndexError, ValueError):
+                page_cache = None
     if b"SwapTotal" not in vals or b"SwapFree" not in vals:
         return None
     total, free = vals[b"SwapTotal"], vals[b"SwapFree"]
-    return {"total": total, "free": free, "used": max(0, total - free), "cached": vals.get(b"SwapCached", 0)}
+    return {"total": total, "free": free, "used": max(0, total - free), "cached": vals.get(b"SwapCached", 0),
+            "page_cache": page_cache}
 
 
 def parse_vmswap(data: bytes) -> int | None:
@@ -173,7 +182,7 @@ class SwapView:
         t0 = time.perf_counter()
         mem = read_meminfo(self.proc_root)
         body = {"ts": round(time.time(), 3), "total": None, "used": None, "free": None, "cached": None,
-                "procs": [], "unreadable": 0, "limit": MAX_ROWS, "scan_ms": None}
+                "page_cache": None, "procs": [], "unreadable": 0, "limit": MAX_ROWS, "scan_ms": None}
         if mem is None:
             return body
         body.update(mem)

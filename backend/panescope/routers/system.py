@@ -1,6 +1,6 @@
-"""System view REST: catalog, Netdata data, alarms (D32/D33), alarm mutes.
+"""System view REST: catalog, Netdata data, alarms (D32/D33), alarm mutes, "Clear RAM cache".
 
-The reads are ``GET``; the two mute routes are ``POST`` with a JSON body under the same gates
+The reads are ``GET``; the two mute routes and "Clear RAM cache" are ``POST`` with a JSON body under the same gates
 (Origin + JSON, D24) and audited with the identity. All behind the D8 secret (middleware).
 Input is validated here (422) before anything reaches Netdata; ``panescope/system/netdata.py``
 builds the upstream requests from the validated values only.
@@ -17,8 +17,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..instance import get_instance
 from ..security import audit
-from ..system import mutes
+from ..system import memory, mutes
 from ..system import netdata as nd
 
 log = logging.getLogger("panescope.system")
@@ -123,6 +124,35 @@ async def alarm_mute(request: Request, body: MuteBody) -> dict:
     audit(request, "alarms.mute", name=body.name, chart=body.chart,
           duration=body.duration or "until_unmuted", until=until)
     return {"mutes": _sorted(held)}
+
+
+class NoBody(BaseModel):
+    """The action takes nothing from the request: ``{}`` and nothing else (any field is a 422)."""
+    model_config = ConfigDict(extra="forbid")
+
+
+@api.post("/memory/drop-caches")
+async def memory_drop_caches(request: Request, body: NoBody) -> dict:
+    """"Clear RAM cache": runs the root helper's one action with a fixed command line
+    (``system/memory.py``). Every outcome is answered with 200 and its ``result`` (done, busy,
+    too_soon, refused, timed_out, error, off, missing) and audited with the identity."""
+    state = await get_instance(request.app).memory_actions()
+
+    async def run_and_audit() -> dict:
+        out = await memory.drop_caches(state)
+        audit(request, "system.drop_caches", result=out["result"], detail=out["detail"][:200],
+              cached_before=out["cached_before"], cached_after=out["cached_after"],
+              retry_after_s=out["retry_after_s"])
+        return out
+
+    # A browser that goes away mid-run cancels this handler, never the run or its audit line.
+    task = asyncio.ensure_future(run_and_audit())
+    _actions.add(task)
+    task.add_done_callback(_actions.discard)
+    return await asyncio.shield(task)
+
+
+_actions: set[asyncio.Task] = set()
 
 
 @api.post("/alarms/unmute")

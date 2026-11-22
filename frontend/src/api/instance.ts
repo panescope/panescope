@@ -27,7 +27,12 @@ export type Instance = {
   warnings?: InstanceWarning[];
   // The server's IANA time zone ("Etc/UTC"); absent from an older backend.
   timezone?: string;
+  // "Clear RAM cache" (system/memory.py); absent from an older backend.
+  memory_actions?: MemoryActions;
 };
+/** off: the switch in panescope.toml is off; missing: on, but the root helper or its sudoers line is not
+ * there; ready: the action can run. command prints the root commands that install the helper. */
+export type MemoryActions = { state: "off" | "missing" | "ready"; detail: string; helper: string; command: string };
 export type InstanceWarning = { id: string; text: string; cmd: string | null };
 
 export const instanceApi = {

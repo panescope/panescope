@@ -11,7 +11,7 @@ import { FakeSocket } from "./fakeSocket";
 import { createDecisionsMock } from "./decisions";
 import { createProjectsMock, projectAt } from "./projects";
 import { createStorageMock } from "./storage";
-import { createSystemMock } from "./system";
+import { createSystemMock, mockDropCaches } from "./system";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -395,6 +395,9 @@ export function mockInstance(degraded: boolean): Instance {
         },
     checked: Math.floor(Date.now() / 1000),
     timezone: "Etc/UTC",
+    memory_actions: degraded
+      ? { state: "missing", detail: "the helper /usr/local/libexec/panescope-memory is not installed (`panescope memory-helper` prints the root commands)", helper: "/usr/local/libexec/panescope-memory", command: "panescope memory-helper" }
+      : { state: "ready", detail: "the helper is installed and sudo allows it to clear the RAM cache", helper: "/usr/local/libexec/panescope-memory", command: "panescope memory-helper" },
   };
 }
 
@@ -638,6 +641,9 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     if (method === "GET" && p.startsWith("/api/system/")) {
       const r = system.handle(url);
       if (r) return r;
+    }
+    if (method === "POST" && p === "/api/system/memory/drop-caches") {
+      return degraded ? json(200, { action: "drop-caches", result: "missing", detail: "the helper is not installed", cached_before: null, cached_after: null, retry_after_s: null }) : json(200, mockDropCaches());
     }
     if (method === "POST" && p.startsWith("/api/system/alarms/")) {
       const r = system.mutes(p, b);

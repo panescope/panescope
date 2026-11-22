@@ -1,6 +1,6 @@
 // Typed client for the System routes (backend/panescope/routers/system.py and procs.py).
 // The types mirror the backend's responses; change both together.
-import { getJson } from "./client";
+import { getJson, postJson } from "./client";
 import { fetchAlarms } from "./alarms";
 
 export type Catalog = {
@@ -105,12 +105,25 @@ export type SwapInfo = {
   used: number | null;
   free: number | null;
   cached: number | null;
+  /** The kernel's page cache (Cached in /proc/meminfo); absent from an older backend. */
+  page_cache?: number | null;
   procs: SwapProc[];
   unreadable: number;
   limit: number;
   scan_ms: number | null;
 };
 export type LiveProcs = { ts: number; interval: number; procs: LiveProc[] };
+
+/** POST /api/system/memory/drop-caches: every outcome is a 200 with its result and a plain detail.
+ * cached_before/after: the kernel's page cache in bytes (done only); retry_after_s: too_soon only. */
+export type DropCachesResult = {
+  action: "drop-caches";
+  result: "done" | "busy" | "too_soon" | "refused" | "timed_out" | "error" | "off" | "missing";
+  detail: string;
+  cached_before: number | null;
+  cached_after: number | null;
+  retry_after_s: number | null;
+};
 
 export type HistProc = {
   id: number;
@@ -207,6 +220,7 @@ export const systemApi = {
   processes: (p: { sort?: ProcSort; limit?: number; user?: string }) =>
     getJson<LiveProcs>("/api/system/processes" + qs({ sort: p.sort, limit: p.limit, user: p.user })),
   swap: () => getJson<SwapInfo>("/api/system/swap"),
+  dropCaches: () => postJson<DropCachesResult>("/api/system/memory/drop-caches", {}),
   search: (p: HistQuery) => getJson<{ total: number; procs: HistProc[] }>("/api/system/history/search" + qs(p)),
   proc: (id: number, p: { after?: number; before?: number }) =>
     getJson<{ proc: HistProc; series: Series }>(`/api/system/history/proc/${Math.trunc(id)}` + qs(p)),

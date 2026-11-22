@@ -20,8 +20,9 @@ KB = 1024
 MEMINFO = """MemTotal:       263741404 kB
 MemFree:        11878056 kB
 MemAvailable:   244221540 kB
+Cached:         35123456 kB
 SwapCached:          920 kB
-SwapTotal:      75497468 kB
+SwapTotal:     75497468 kB
 SwapFree:       75455996 kB
 Zswap:                 0 kB
 """
@@ -53,12 +54,19 @@ def test_meminfo_totals_in_bytes(tmp_path):
     SwapProc(tmp_path)
     m = swap.read_meminfo(str(tmp_path))
     assert m == {"total": 75497468 * KB, "free": 75455996 * KB, "used": (75497468 - 75455996) * KB,
-                 "cached": 920 * KB}
+                 "cached": 920 * KB, "page_cache": 35123456 * KB}
 
 
 def test_meminfo_no_swap_at_all(tmp_path):
     SwapProc(tmp_path, meminfo="MemTotal: 1000 kB\nSwapCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
-    assert swap.read_meminfo(str(tmp_path)) == {"total": 0, "free": 0, "used": 0, "cached": 0}
+    assert swap.read_meminfo(str(tmp_path)) == {"total": 0, "free": 0, "used": 0, "cached": 0, "page_cache": None}
+
+
+@pytest.mark.parametrize("line", ["Cached: lots kB\n", "Cached:\n", ""])
+def test_meminfo_page_cache_missing_or_odd_is_none_and_keeps_the_swap_numbers(tmp_path, line):
+    SwapProc(tmp_path, meminfo=line + "SwapTotal: 10 kB\nSwapFree: 4 kB\n")
+    m = swap.read_meminfo(str(tmp_path))
+    assert m["page_cache"] is None and m["used"] == 6 * KB
 
 
 @pytest.mark.parametrize("text", [None, "", "MemTotal: 1000 kB\n", "SwapTotal: lots kB\nSwapFree: 0 kB\n"])
