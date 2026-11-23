@@ -33,4 +33,7 @@ export type ViewerProps = {
   fit: boolean;
   /** The viewer fell back to "cannot show" (the frame hides its view switches). */
   onFail: () => void;
+  /** Where the Word and sheet viewers read the bytes from: by default the file itself (a Range request
+   * on /download); a converted copy of an old Office file otherwise. */
+  source?: (limit: number, signal: AbortSignal) => Promise<{ bytes: ArrayBuffer; total: number }>;
 };

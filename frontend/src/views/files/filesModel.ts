@@ -197,7 +197,8 @@ export type CannotShow =
   | { why: "binary" }
   | { why: "broken-image" }
   | { why: "media"; video: boolean } // the browser reported an error on a video or a sound
-  | { why: "picture"; fail: Fail; format: "TIFF" | "HEIC" }; // the TIFF or HEIC decoder stopped
+  | { why: "picture"; fail: Fail; format: "TIFF" | "HEIC" } // the TIFF or HEIC decoder stopped
+  | { why: "convert"; what: "slow" | "broken" | "busy" | "output-too-large"; limit?: number }; // an old Office file's conversion on the server
 
 /** The plain-words title and text of the "cannot show" state (the page always offers the download). */
 export function cannotShowText(c: CannotShow): { title: string; text: string } {
@@ -243,8 +244,26 @@ export function cannotShowText(c: CannotShow): { title: string; text: string } {
       if (f.why === "format") return { title: "Cannot show this image", text: `It uses a kind of ${c.format} the panel does not read (a camera's raw format, BigTIFF or an unusual compression).${then}` };
       return { title: "Cannot show this image", text: `The panel could not read it as a ${c.format} image: the file may be broken.${then}` };
     }
+    case "convert": {
+      const then = " Download it to open it on your device.";
+      if (c.what === "slow") return { title: "Cannot show this file", text: `Converting it took longer than 60 seconds, so the panel stopped.${then}` };
+      if (c.what === "busy") return { title: "Busy converting", text: "The server is converting other files. Try again in a minute, or download this one." };
+      if (c.what === "output-too-large")
+        return { title: "Too large to show", text: `Its converted copy is larger than ${(c.limit ?? 20 * 1048576) / 1048576} MiB, so it opens as a download only.` };
+      return { title: "Cannot show this file", text: `LibreOffice could not convert it: the file may be broken, or not what its name says.${then}` };
+    }
   }
 }
+
+/** The old Office kinds the server converts, the format each becomes, and the program part that reads it. */
+export const CONVERTED: Partial<Record<FileKind, { to: "docx" | "sheet"; what: string; part: string }>> = {
+  doc: { to: "docx", what: "Old Word files (.doc)", part: "Writer" },
+  xls: { to: "sheet", what: "Old Excel files (.xls)", part: "Calc" },
+};
+/** The largest old Office file the server converts. */
+export const CONVERT_INPUT_MAX = 50 * 1024 * 1024;
+/** The Word viewer's limit (DOCX_MAX in docx/docxModel.ts, kept here so the converter's chunk stays small). */
+export const WORD_MAX = 20 * 1024 * 1024;
 
 export type Lang = "python" | "javascript" | "typescript" | "jsx" | "tsx" | "json" | "markdown" | "css" | "html" | "yaml" | "shell" | "toml";
 

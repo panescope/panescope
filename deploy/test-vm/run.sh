@@ -335,6 +335,19 @@ step "panescope doctor (proxy)"
 as_demo 'panescope doctor'; rc=$?
 [ "$rc" = 0 ] && ok "panescope doctor (proxy): exit 0" || bad "panescope doctor (proxy): exit $rc"
 
+step "an old Word file without the converters' sandbox or LibreOffice: \"missing\", never a plain run"
+# The base has neither bubblewrap nor LibreOffice: the route must name what is missing and run nothing.
+as_demo 'printf "\320\317\021\340 not really a document" > ~/Projects/old.doc'
+cv=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/convert?path=old.doc"' 2>/dev/null)
+inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
+na=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["libreoffice"]["ok"])' "$inst" 2>/dev/null)
+case "$cv" in
+  *'"why":"missing"'*' 503') ok "convert without the sandbox: 503 missing (${cv:0:120}); instance bwrap/libreoffice ok: $na" ;;
+  *) bad "convert without the sandbox: $cv (instance: $na)" ;;
+esac
+as_demo 'pgrep -u demo -f "soffice|bwrap" >/dev/null' && bad "a converter process runs in the guest" || ok "no converter process in the guest"
+as_demo 'rm -f ~/Projects/old.doc'
+
 step "the memory helper: installed the documented way, the cache cleared, busy, too soon, the refusals, the removal"
 # memory_guest.sh runs as root in the guest (root is ours only here); its full output is kept in OUT_DIR.
 vssh debian 'sudo install -D -m 755 /dev/stdin /opt/harness/memory_guest.sh' < "$here/memory_guest.sh"

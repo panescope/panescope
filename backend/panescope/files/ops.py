@@ -310,6 +310,17 @@ def download_info(rel: str) -> tuple[str, int]:
     return p, st.st_size
 
 
+def open_input(rel: str, limit: int) -> tuple[int, os.stat_result]:
+    """An open regular file for a converter (the same confinement as ``/download``) of at most
+    ``limit`` bytes; the caller closes the descriptor."""
+    _valid(rel)
+    fd, st = _open_regular(os.fspath(resolve(rel)))
+    if st.st_size > limit:
+        os.close(fd)
+        raise FileOpError(413, f"larger than {limit} bytes; download it instead", {"why": "too-large", "limit": limit})
+    return fd, st
+
+
 def raw_info(rel: str) -> tuple[str, str]:
     """(path, media type) for ``/raw`` (D56, widened): images ≤ 20 MiB, and video and audio of
     any size, by extension only (never sniffed)."""

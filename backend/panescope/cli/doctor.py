@@ -362,6 +362,9 @@ def _dep_check(name: str, res: dict) -> dict:
         bits = [str(res[k]) for k in ("version", "bin", "url", "commit") if res.get(k)]
         if res.get("names"):
             bits.append(", ".join(res["names"]))
+        if res.get("note"):  # works, but not for everything it enables (LibreOffice without Calc)
+            return _check(name, dep["title"], "warn", " · ".join([*bits, str(res["note"])]), enables=dep["enables"],
+                          steps=dep["steps"])
         return _check(name, dep["title"], "ok", " · ".join(bits) or "available", enables=dep["enables"])
     status = "info" if res.get("enabled") is False else "warn"
     return _check(name, dep["title"], status, detail or "not available", enables=dep["enables"],

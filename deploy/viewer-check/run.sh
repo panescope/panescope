@@ -6,8 +6,9 @@
 #
 # CHECK: "check" (the default: images, video, audio, "cannot show"), "table" (CSV and TSV),
 # "functions" (the table's filters, search, statistics and large files; about 400 MB of samples),
-# "sheet" (Excel workbooks), "docx" (Word documents, a hostile one included) or
-# "raster" (TIFF and HEIC, and hostile files of both).
+# "sheet" (Excel workbooks), "docx" (Word documents, a hostile one included),
+# "raster" (TIFF and HEIC, and hostile files of both) or "convert" (old .doc and .xls through
+# LibreOffice in the sandbox; needs LibreOffice and bwrap here).
 #
 # Env: PYTHON, a Python with Playwright (default python3; with Pillow for "raster"); Chromium from
 # ~/.cache/ms-playwright unless PANESCOPE_CHROME names one. Needs ffmpeg for the samples, and

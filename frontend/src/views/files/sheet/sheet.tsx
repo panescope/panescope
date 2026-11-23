@@ -17,7 +17,7 @@ const TableViewer = lazy(() => import("../table/table"));
 
 type State = { s: "loading" } | { s: "cannot"; c: CannotShow } | { s: "error"; text: string } | { s: "ready"; sheets: Extract<Book, { ok: true }>["sheets"]; count: number; client: TableClient };
 
-export default function SheetViewer({ rel, size, download, onFail }: ViewerProps) {
+export default function SheetViewer({ rel, size, download, onFail, source }: ViewerProps) {
   const { dark } = useShell();
   const [st, setSt] = useState<State>({ s: "loading" });
   const [index, setIndex] = useState(0);
@@ -27,6 +27,8 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
   listed.current = size;
   const failed = useRef(onFail);
   failed.current = onFail;
+  const read = useRef(source);
+  read.current = source;
 
   // One worker per file, made and ended here (a remount makes a new one).
   useEffect(() => {
@@ -51,7 +53,7 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
     let client: TableClient | null = null;
     let ended = false; // the page ended the worker past a budget
     // The reader is in the worker; the table's chunk is loaded with it, since the sheet needs it.
-    Promise.all([import("../table/table"), filesApi.head(rel, SHEET_MAX + 1, ctl.signal)])
+    Promise.all([import("../table/table"), (read.current ?? ((limit: number, signal: AbortSignal) => filesApi.head(rel, limit, signal)))(SHEET_MAX + 1, ctl.signal)])
       .then(([, { bytes, total }]) => {
         if (stop) return;
         if (total > SHEET_MAX) return cannot({ why: "too-large", limit: SHEET_MAX, size: total });

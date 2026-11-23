@@ -46,7 +46,7 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     app.include_router(system_routes.api)  # its router lifespan opens/closes the Netdata httpx client
     app.include_router(procs.api)  # its router lifespan starts/stops the process recorder thread (D29)
     app.include_router(storage.api)  # its router lifespan opens the scan store, starts/stops the scheduler (D41)
-    app.include_router(files_routes.api)  # /api/files (D48–D56), no lifespan
+    app.include_router(files_routes.api)  # /api/files (D48–D56); its lifespan empties the converters' folder, kills them at stop
     app.include_router(projects_routes.api)  # /api/projects (D57–D59), no lifespan
     app.include_router(code_routes.api)  # /api/code (D83); its lifespan runs the idle-stop loop (D79)
     app.include_router(decisions_routes.api)  # /api/decisions, no lifespan

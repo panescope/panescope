@@ -6,6 +6,7 @@ import type { ViewerProps } from "./CannotShow";
 import type { FileKind } from "./filesModel";
 
 const media = lazy(() => import("./MediaViewer"));
+const convert = lazy(() => import("./convert/convert"));
 
 export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType<ViewerProps>>>> = {
   image: lazy(() => import("./ImageViewer")),
@@ -16,4 +17,7 @@ export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType
   // decoded in a worker and drawn on a canvas (raster/)
   tiff: lazy(() => import("./raster/tiff")),
   heic: lazy(() => import("./raster/heic")),
+  // old Office files, converted on the server and shown in the Word or sheet viewer (convert/)
+  doc: convert,
+  xls: convert,
 };

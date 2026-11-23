@@ -11,6 +11,10 @@ export type Features = {
   docker: Feature & { version?: string };
   vscode: Feature & { enabled?: boolean; commit?: string };
   git: Feature & { version?: string };
+  // The converters' sandbox and LibreOffice (absent from an older backend). note: LibreOffice works,
+  // but a part is missing (Calc: no .xls).
+  bwrap?: Feature & { bin?: string };
+  libreoffice?: Feature & { bin?: string; formats?: string[]; note?: string };
 };
 export type FeatureName = keyof Features;
 export type Instance = {

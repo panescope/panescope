@@ -4,7 +4,8 @@
 // budget (sheet/guard.ts) and then says it cannot show the file. All the page does is check the
 // worker's answer against the same limits, write it as markup of its own (docxModel.ts
 // renderDoc) and show it in a frame built from a string with an empty sandbox and its own CSP:
-// no script, form, link or fetch can act on the panel. The old .doc goes elsewhere.
+// no script, form, link or fetch can act on the panel. An old .doc comes here as the server's
+// converted copy (convert/, through `source`).
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../../api/client";
 import { fileErrorText, filesApi } from "../../../api/files";
@@ -18,13 +19,15 @@ type State = { s: "loading" } | { s: "cannot"; c: CannotShow } | { s: "error"; t
 
 const breathe = () => new Promise((r) => setTimeout(r, 0));
 
-export default function DocxViewer({ rel, name, size, download, onFail }: ViewerProps) {
+export default function DocxViewer({ rel, name, size, download, onFail, source }: ViewerProps) {
   const { dark } = useShell();
   const [st, setSt] = useState<State>({ s: "loading" });
   const listed = useRef(size);
   listed.current = size;
   const failed = useRef(onFail);
   failed.current = onFail;
+  const read = useRef(source);
+  read.current = source;
   const tooLarge = size != null && size > DOCX_MAX;
 
   // One worker per file, made here and ended once it has answered (or on a budget, or on leaving).
@@ -41,8 +44,7 @@ export default function DocxViewer({ rel, name, size, download, onFail }: Viewer
     if (tooLarge) return cannot({ why: "too-large", limit: DOCX_MAX, size: listed.current });
     if (listed.current === 0) return cannot({ why: "broken-file" }); // no document (and /download answers a range on it with 416)
     setSt({ s: "loading" });
-    filesApi
-      .head(rel, DOCX_MAX + 1, ctl.signal)
+    (read.current ?? ((limit: number, signal: AbortSignal) => filesApi.head(rel, limit, signal)))(DOCX_MAX + 1, ctl.signal)
       .then(async ({ bytes, total }) => {
         if (stop) return;
         if (total > DOCX_MAX) return cannot({ why: "too-large", limit: DOCX_MAX, size: total });

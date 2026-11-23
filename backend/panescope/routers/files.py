@@ -16,22 +16,27 @@ Serving (D56): ``/download`` sends any regular file as an attachment; ``/raw`` s
 only the types named by extension in ``ops.RAW_TYPES`` (images, ≤ 20 MiB) and
 ``ops.RAW_MEDIA_TYPES`` (video and audio a browser plays, no size cap), anything else 415.
 Both answer Range requests (206, 416 when unsatisfiable) and carry ``SERVE_HEADERS`` on
-every answer.
+every answer. ``/convert`` sends an old Office file's converted copy (``files/convert.py``: LibreOffice
+in the sandbox of ``sandbox.py``), whole, as an attachment, with ``SERVE_HEADERS`` too.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
 from functools import partial
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 
+from .. import sandbox
+from ..files import convert
 from ..files import ops
 from ..files import paths
 from ..files.paths import PathError, last_component
@@ -50,7 +55,21 @@ async def select_root(root: str | None = Query(None, max_length=255)) -> None:
     paths._ROOT.set(root or None)
 
 
-api = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(select_root)])
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    """Merged into the app lifespan: the converters' folder is emptied at start, and every converter
+    still running is killed at stop."""
+    try:
+        await asyncio.to_thread(convert.reset)
+    except OSError as e:  # never stops the service; the folder is made again on first use
+        log.warning("could not empty the converters' folder: %s", e)
+    try:
+        yield
+    finally:
+        await sandbox.stop_all()
+
+
+api = APIRouter(prefix="/api/files", tags=["files"], dependencies=[Depends(select_root)], lifespan=lifespan)
 
 
 def audit(request: Request, action: str, **details) -> None:
@@ -138,6 +157,63 @@ async def download(path: str = PATH_Q):
     name = last_component(path) or "download"
     return _ServedFile(p, media_type="application/octet-stream", headers={
         **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
+
+
+CONVERT_POLL = 1.0  # seconds between checks that the request is still there
+
+
+def _slots(app) -> sandbox.Slots:
+    s = getattr(app.state, "convert_slots", None)
+    if s is None:
+        s = app.state.convert_slots = sandbox.Slots(convert.SLOTS, convert.QUEUE)
+    return s
+
+
+@api.get("/convert")
+async def convert_file(request: Request, path: str = PATH_Q):
+    """Old Office files (``.doc`` → ``.docx``, ``.xls`` → ``.xlsx``), converted by LibreOffice in the
+    sandbox and sent whole as an attachment; errors carry ``why`` (``missing`` with ``missing`` =
+    ``bwrap`` or ``libreoffice``, ``busy``, ``slow``, ``broken``, ``output-too-large``, ``too-large``,
+    ``kind``). Each start of a converter is audited. When the request goes away the converter is
+    killed."""
+    site = request.headers.get("sec-fetch-site")
+    if site not in (None, "same-origin", "none"):
+        return _error(ops.FileOpError(403, "cross-site request refused"), SERVE_HEADERS)
+    try:
+        ext, fmt = convert.target(last_component(path) if path else "")
+    except convert.ConvertError as e:
+        return _error(ops.FileOpError(e.status, e.detail, {"why": e.why}), SERVE_HEADERS)
+    res = await _call(ops.open_input, path, convert.INPUT_MAX, headers=SERVE_HEADERS)
+    if isinstance(res, JSONResponse):
+        return res
+    fd, st = res
+    try:
+        key = convert.cache_key(paths.current_root_name(), path, st, ext)
+        task = asyncio.ensure_future(convert.convert(
+            ext, fd, key, _slots(request.app),
+            lambda: audit(request, "files.convert", path=path, to=fmt.to, bytes=st.st_size)))
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=CONVERT_POLL)
+                if not task.done() and await request.is_disconnected():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, convert.ConvertError):
+                        await task
+                    log.info("conversion of %r stopped: the request went away", path)
+                    return Response(status_code=499, headers=SERVE_HEADERS)
+            data = task.result()
+        finally:
+            if not task.done():  # this handler was cancelled: the converter goes too
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.shield(task)
+    except convert.ConvertError as e:
+        return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), SERVE_HEADERS)
+    finally:
+        os.close(fd)
+    stem = os.path.splitext(last_component(path))[0] or "converted"
+    return Response(data, media_type="application/octet-stream", headers={
+        **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(stem + '.' + fmt.to, safe='')}"})
 
 
 @api.get("/raw")

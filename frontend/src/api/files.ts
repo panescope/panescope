@@ -29,6 +29,11 @@ export type TextFile = FileVersion & {
 };
 export type ListResult = { path: string; real: string | null; entries: Entry[]; truncated: boolean };
 
+export type ConvertWhy = "missing" | "busy" | "slow" | "broken" | "output-too-large" | "too-large" | "kind";
+export type ConvertResult =
+  | { ok: true; bytes: ArrayBuffer }
+  | { ok: false; why: ConvertWhy; detail: string; missing?: "bwrap" | "libreoffice"; limit?: number };
+
 export type SaveResult = { ok: true; version: FileVersion } | { ok: false; conflict: true; current: FileVersion | null };
 export type UploadResult = { ok: true; file: FileVersion & { path: string } } | { ok: false; conflict: true; detail: string };
 
@@ -86,6 +91,38 @@ export const filesApi = {
     const range = /\/(\d+)\s*$/.exec(r.headers.get("content-range") ?? "");
     const total = r.status === 206 && range ? Number(range[1]) : all.byteLength;
     return { bytes: all.byteLength > limit ? all.slice(0, limit) : all, total };
+  },
+
+  /**
+   * An old Office file converted on the server (.doc → .docx, .xls → .xlsx; LibreOffice in a sandbox).
+   * A refusal with a reason (`why`) is a result; anything else throws the usual ApiError.
+   */
+  async convert(path: string, limit: number, signal?: AbortSignal): Promise<ConvertResult> {
+    let r: Response;
+    try {
+      r = await transport().fetch("/api/files/convert" + q({ path }), { signal });
+    } catch (e) {
+      throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
+    }
+    if (r.ok && !looksLikeSignIn(r)) {
+      const bytes = await r.arrayBuffer();
+      if (bytes.byteLength > limit) return { ok: false, why: "output-too-large", detail: "", limit };
+      return { ok: true, bytes };
+    }
+    if ((r.headers.get("content-type") ?? "").includes("json")) {
+      const b = (await r.clone().json().catch(() => null)) as Record<string, unknown> | null;
+      if (b && typeof b.why === "string") {
+        return {
+          ok: false,
+          why: b.why as ConvertWhy,
+          detail: typeof b.detail === "string" ? b.detail.slice(0, 300) : "",
+          missing: b.missing === "bwrap" || b.missing === "libreoffice" ? b.missing : undefined,
+          limit: typeof b.limit === "number" ? b.limit : undefined,
+        };
+      }
+    }
+    await readJson<unknown>(r); // throws the usual ApiError
+    throw new ApiError(`HTTP ${r.status}`, r.status, "http");
   },
 
   /** Save with edit safety (D52): base = the loaded version, null = must not exist; force skips the check. */

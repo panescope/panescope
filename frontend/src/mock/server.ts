@@ -384,6 +384,8 @@ export function mockInstance(degraded: boolean): Instance {
           docker: off("docker is not installed"),
           vscode: { ...off("VS Code CLI not installed (/home/alice/.local/opt/panescope-code/current missing)"), enabled: true },
           git: { ok: true, version: "2.43.0" },
+          bwrap: off("bwrap (bubblewrap) not found"),
+          libreoffice: off("LibreOffice (soffice) not found"),
         }
       : {
           tmux: { ok: true, version: "3.8", need: "3.8", bin: "/usr/local/bin/tmux", active: true, detail: null },
@@ -392,6 +394,8 @@ export function mockInstance(degraded: boolean): Instance {
           docker: { ok: true, version: "27.0.0" },
           vscode: { ok: true, enabled: true, commit: "1f0e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c" },
           git: { ok: true, version: "2.43.0" },
+          bwrap: { ok: true, bin: "/usr/bin/bwrap" },
+          libreoffice: { ok: true, bin: "/usr/lib/libreoffice/program/soffice", formats: [".doc", ".xls"] },
         },
     checked: Math.floor(Date.now() / 1000),
     timezone: "Etc/UTC",

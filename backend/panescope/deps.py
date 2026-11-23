@@ -77,4 +77,23 @@ DEPS: dict[str, Dep] = {
         "enables": "branch, dirty state and recent commits of each project",
         "steps": [{"text": "Install git with your package manager, e.g.", "cmd": "sudo apt install git"}],
     },
+    "bwrap": {
+        "title": "bubblewrap (bwrap)",
+        "enables": "the sandbox every file converter runs in (old Word and Excel files in the file viewer)",
+        "steps": [
+            {"text": "Install bubblewrap with your package manager, e.g.", "cmd": "sudo apt install bubblewrap"},
+            {"text": "It must be allowed to make user namespaces; this should print ok:",
+             "cmd": "bwrap --ro-bind / / --unshare-all --dev /dev echo ok"},
+            {"text": "Converters never run without it."},
+        ],
+    },
+    "libreoffice": {
+        "title": "LibreOffice",
+        "enables": "old Word (.doc) and Excel (.xls) files in the file viewer, converted in the sandbox",
+        "steps": [
+            {"text": "Install its Writer (for .doc) and Calc (for .xls), e.g.",
+             "cmd": "sudo apt install libreoffice-writer libreoffice-calc"},
+            {"text": "It runs headless, in the sandbox, with no network; no desktop is needed."},
+        ],
+    },
 }
