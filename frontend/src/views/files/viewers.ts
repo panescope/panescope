@@ -17,6 +17,8 @@ export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType
   // decoded in a worker and drawn on a canvas (raster/)
   tiff: lazy(() => import("./raster/tiff")),
   heic: lazy(() => import("./raster/heic")),
+  // drawn page by page on the server; the page gets pictures only (pdf/)
+  pdf: lazy(() => import("./pdf/pdf")),
   // old Office files, converted on the server and shown in the Word or sheet viewer (convert/)
   doc: convert,
   xls: convert,

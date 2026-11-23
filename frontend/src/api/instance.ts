@@ -15,6 +15,8 @@ export type Features = {
   // but a part is missing (Calc: no .xls).
   bwrap?: Feature & { bin?: string };
   libreoffice?: Feature & { bin?: string; formats?: string[]; note?: string };
+  // poppler's pdftoppm and pdfinfo, which draw PDFs in the sandbox (absent from an older backend)
+  poppler?: Feature & { bin?: string };
 };
 export type FeatureName = keyof Features;
 export type Instance = {

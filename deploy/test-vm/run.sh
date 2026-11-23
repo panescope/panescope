@@ -350,6 +350,20 @@ esac
 as_demo 'pgrep -u demo -x "soffice|soffice\.bin|oosplash|bwrap|systemd-run" >/dev/null' && bad "a converter process runs in the guest" || ok "no converter process in the guest"
 as_demo 'rm -f ~/Projects/old.doc'
 
+step "a PDF without the sandbox: \"missing\", never a plain run of poppler"
+# The base has no bubblewrap (poppler may or may not be there): both PDF routes name what is missing.
+as_demo 'printf "%%PDF-1.7 not really a document" > ~/Projects/paper.pdf'
+pi=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/pdf?path=paper.pdf"' 2>/dev/null)
+pp=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/pdf/page?path=paper.pdf&page=1&size=800"' 2>/dev/null)
+inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
+np=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["poppler"]["ok"], f["poppler"].get("detail", ""))' "$inst" 2>/dev/null)
+case "$pi|$pp" in
+  *'"why":"missing"'*' 503|'*'"why":"missing"'*' 503') ok "PDF without the sandbox: 503 missing on both routes (${pi:0:110}); instance bwrap/poppler: $np" ;;
+  *) bad "PDF without the sandbox: $pi | $pp (instance: $np)" ;;
+esac
+as_demo 'pgrep -u demo -x "pdftoppm|pdfinfo|bwrap|systemd-run" >/dev/null' && bad "a poppler process runs in the guest" || ok "no poppler process in the guest"
+as_demo 'rm -f ~/Projects/paper.pdf'
+
 step "the memory helper: installed the documented way, the cache cleared, busy, too soon, the refusals, the removal"
 # memory_guest.sh runs as root in the guest (root is ours only here); its full output is kept in OUT_DIR.
 vssh debian 'sudo install -D -m 755 /dev/stdin /opt/harness/memory_guest.sh' < "$here/memory_guest.sh"

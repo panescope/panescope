@@ -59,7 +59,7 @@ export const DEPS: Record<FeatureName, DepInfo> = {
   },
   bwrap: {
     title: "bubblewrap (bwrap)",
-    enables: "the sandbox every file converter runs in (old Word and Excel files in the file viewer)",
+    enables: "the sandbox every file converter runs in (PDFs, old Word and Excel files in the file viewer)",
     steps: [
       { text: "Install bubblewrap with your package manager, e.g.", cmd: "sudo apt install bubblewrap" },
       { text: "It must be allowed to make user namespaces; this should print ok:", cmd: "bwrap --ro-bind / / --unshare-all --dev /dev echo ok" },
@@ -72,6 +72,14 @@ export const DEPS: Record<FeatureName, DepInfo> = {
     steps: [
       { text: "Install its Writer (for .doc) and Calc (for .xls), e.g.", cmd: "sudo apt install libreoffice-writer libreoffice-calc" },
       { text: "It runs headless, in the sandbox, with no network; no desktop is needed." },
+    ],
+  },
+  poppler: {
+    title: "Poppler (pdftoppm, pdfinfo)",
+    enables: "PDFs in the file viewer, drawn page by page on the server in the sandbox",
+    steps: [
+      { text: "Install the poppler tools with your package manager, e.g.", cmd: "sudo apt install poppler-utils" },
+      { text: "They are looked for in /usr/local/bin, /usr/bin and /bin, and run only in the sandbox." },
     ],
   },
 };

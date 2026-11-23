@@ -109,6 +109,8 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "GET /api/files/download": None,
     "GET /api/files/raw": None,
     "GET /api/files/convert": None,
+    "GET /api/files/pdf": None,
+    "GET /api/files/pdf/page": None,
     "POST /api/files/mkdir": None,
     "POST /api/files/rename": None,
     "POST /api/files/delete": None,

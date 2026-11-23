@@ -14,8 +14,8 @@ const shell = { dark: false, narrow: false, health: { recheck: () => undefined }
 const entry = (name: string, size: number): Entry => ({ name, type: "file", size, mtime: 0, mode: "rw-r--r--", hidden: false });
 
 describe("the viewer's kinds and texts", () => {
-  it("has a lazy viewer for images, TIFF, HEIC, video, audio, Excel, Word and the old Office files only, and text kinds go to the editor", () => {
-    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "doc", "docx", "heic", "image", "sheet", "tiff", "video", "xls"]);
+  it("has a lazy viewer for images, TIFF, HEIC, video, audio, PDF, Excel, Word and the old Office files only, and text kinds go to the editor", () => {
+    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "doc", "docx", "heic", "image", "pdf", "sheet", "tiff", "video", "xls"]);
     expect(VIEWERS.video).toBe(VIEWERS.audio);
     for (const n of ["a.txt", "README.md", "d.csv", "d.tsv", "Makefile"]) expect(isTextKind(fileKind(n))).toBe(true);
     for (const n of ["a.png", "a.webm", "a.opus", "a.pdf", "a.mkv", "a.xlsx", "a.heic"]) expect(isTextKind(fileKind(n))).toBe(false);
@@ -92,8 +92,8 @@ describe("FileViewer", () => {
     expect(state()?.textContent).toContain("Cannot play this sound");
   });
 
-  it("shows mkv, avi and kinds without a viewer as cannot-show, without reading the file", async () => {
-    for (const [rel, title] of [["film.mkv", "Cannot play this video"], ["old.avi", "Cannot play this video"], ["paper.pdf", "No preview for this file"]]) {
+  it("shows mkv and avi, which have no viewer, as cannot-show, without reading the file", async () => {
+    for (const [rel, title] of [["film.mkv", "Cannot play this video"], ["old.avi", "Cannot play this video"]]) {
       await show(rel!);
       expect(state()?.textContent).toContain(title);
       expect(download()).not.toBeNull();

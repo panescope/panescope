@@ -17,7 +17,9 @@ only the types named by extension in ``ops.RAW_TYPES`` (images, ≤ 20 MiB) and
 ``ops.RAW_MEDIA_TYPES`` (video and audio a browser plays, no size cap), anything else 415.
 Both answer Range requests (206, 416 when unsatisfiable) and carry ``SERVE_HEADERS`` on
 every answer. ``/convert`` sends an old Office file's converted copy (``files/convert.py``: LibreOffice
-in the sandbox of ``sandbox.py``), whole, as an attachment, with ``SERVE_HEADERS`` too.
+in the sandbox of ``sandbox.py``), whole, as an attachment, with ``SERVE_HEADERS`` too. ``/pdf`` and
+``/pdf/page`` give a PDF's page count and one page at a time as a picture (``files/pdf.py``: poppler
+in the same sandbox), with ``SERVE_HEADERS``.
 """
 from __future__ import annotations
 
@@ -37,6 +39,7 @@ from starlette.requests import ClientDisconnect
 
 from .. import sandbox
 from ..files import convert
+from ..files import pdf
 from ..files import ops
 from ..files import paths
 from ..files.paths import PathError, last_component
@@ -59,10 +62,11 @@ async def select_root(root: str | None = Query(None, max_length=255)) -> None:
 async def lifespan(app):
     """Merged into the app lifespan: the converters' folder is emptied at start, and every converter
     still running is killed at stop."""
-    try:
-        await asyncio.to_thread(convert.reset)
-    except OSError as e:  # never stops the service; the folder is made again on first use
-        log.warning("could not empty the converters' folder: %s", e)
+    for mod in (convert, pdf):
+        try:
+            await asyncio.to_thread(mod.reset)
+        except OSError as e:  # never stops the service; the folder is made again on first use
+            log.warning("could not empty the converters' folder: %s", e)
     try:
         yield
     finally:
@@ -169,6 +173,38 @@ def _slots(app) -> sandbox.Slots:
     return s
 
 
+def _cross_site(request: Request) -> JSONResponse | None:
+    """Converters start only for the panel's own page (or a typed address), never for another site."""
+    if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+        return _error(ops.FileOpError(403, "cross-site request refused"), SERVE_HEADERS)
+    return None
+
+
+class _Gone(Exception):
+    """The request went away while its converter ran; the converter was ended."""
+
+
+async def _while_connected(request: Request, coro, what: str):
+    """Run ``coro`` (which may start a converter) to its end; when the request goes away, or this
+    handler is cancelled, it is cancelled and its converter killed (:class:`_Gone`)."""
+    task = asyncio.ensure_future(coro)
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=CONVERT_POLL)
+            if not task.done() and await request.is_disconnected():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+                log.info("%s stopped: the request went away", what)
+                raise _Gone()
+        return task.result()
+    finally:
+        if not task.done():  # this handler was cancelled: the converter goes too
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(task)
+
+
 @api.get("/convert")
 async def convert_file(request: Request, path: str = PATH_Q):
     """Old Office files (``.doc`` → ``.docx``, ``.xls`` → ``.xlsx``), converted by LibreOffice in the
@@ -176,9 +212,8 @@ async def convert_file(request: Request, path: str = PATH_Q):
     ``bwrap`` or ``libreoffice``, ``busy``, ``slow``, ``broken``, ``output-too-large``, ``too-large``,
     ``kind``). Each start of a converter is audited. When the request goes away the converter is
     killed."""
-    site = request.headers.get("sec-fetch-site")
-    if site not in (None, "same-origin", "none"):
-        return _error(ops.FileOpError(403, "cross-site request refused"), SERVE_HEADERS)
+    if (refused := _cross_site(request)) is not None:
+        return refused
     try:
         ext, fmt = convert.target(last_component(path) if path else "")
     except convert.ConvertError as e:
@@ -189,24 +224,12 @@ async def convert_file(request: Request, path: str = PATH_Q):
     fd, st = res
     try:
         key = convert.cache_key(paths.current_root_name(), path, st, ext)
-        task = asyncio.ensure_future(convert.convert(
+        data = await _while_connected(request, convert.convert(
             ext, fd, key, _slots(request.app),
-            lambda: audit(request, "files.convert", path=path, to=fmt.to, bytes=st.st_size)))
-        try:
-            while not task.done():
-                await asyncio.wait({task}, timeout=CONVERT_POLL)
-                if not task.done() and await request.is_disconnected():
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, convert.ConvertError):
-                        await task
-                    log.info("conversion of %r stopped: the request went away", path)
-                    return Response(status_code=499, headers=SERVE_HEADERS)
-            data = task.result()
-        finally:
-            if not task.done():  # this handler was cancelled: the converter goes too
-                task.cancel()
-                with contextlib.suppress(BaseException):
-                    await asyncio.shield(task)
+            lambda: audit(request, "files.convert", path=path, to=fmt.to, bytes=st.st_size)),
+            f"conversion of {path!r}")
+    except _Gone:
+        return Response(status_code=499, headers=SERVE_HEADERS)
     except convert.ConvertError as e:
         return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), SERVE_HEADERS)
     finally:
@@ -214,6 +237,85 @@ async def convert_file(request: Request, path: str = PATH_Q):
     stem = os.path.splitext(last_component(path))[0] or "converted"
     return Response(data, media_type="application/octet-stream", headers={
         **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(stem + '.' + fmt.to, safe='')}"})
+
+
+def _pdf_slots(app) -> sandbox.Slots:
+    s = getattr(app.state, "pdf_slots", None)
+    if s is None:
+        s = app.state.pdf_slots = sandbox.Slots(pdf.SLOTS, pdf.QUEUE)
+    return s
+
+
+def _pdf_error(e: pdf.PdfError) -> JSONResponse:
+    return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), SERVE_HEADERS)
+
+
+async def _pdf_open(request: Request, path: str):
+    """What both PDF routes check first: the same site, a ``.pdf`` name, then the file opened under the
+    confinement of ``/download``. A response when refused, else ``(fd, stat, key)``."""
+    if (refused := _cross_site(request)) is not None:
+        return refused
+    try:
+        pdf.target(last_component(path) if path else "")
+    except pdf.PdfError as e:
+        return _pdf_error(e)
+    res = await _call(ops.open_input, path, pdf.INPUT_MAX, headers=SERVE_HEADERS)
+    if isinstance(res, JSONResponse):
+        return res
+    fd, st = res
+    return fd, st, pdf.file_key(paths.current_root_name(), path, st)
+
+
+@api.get("/pdf")
+async def pdf_info(request: Request, path: str = PATH_Q):
+    """A PDF's page count and its first page's size in points (``pdfinfo`` in the sandbox). Errors
+    carry ``why``: ``missing`` (with ``missing`` = ``bwrap`` or ``poppler``), ``busy``, ``slow``,
+    ``memory``, ``broken``, ``encrypted``, ``too-large``, ``kind``. Each start is audited."""
+    res = await _pdf_open(request, path)
+    if isinstance(res, Response):
+        return res
+    fd, st, key = res
+    try:
+        data = await _while_connected(request, pdf.info(
+            fd, key, _pdf_slots(request.app),
+            lambda: audit(request, "files.pdf", path=path, bytes=st.st_size)), f"reading the PDF {path!r}")
+    except _Gone:
+        return Response(status_code=499, headers=SERVE_HEADERS)
+    except pdf.PdfError as e:
+        return _pdf_error(e)
+    finally:
+        os.close(fd)
+    return JSONResponse(data, headers=SERVE_HEADERS)
+
+
+@api.get("/pdf/page")
+async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Query(None, max_length=16),
+                   size: str | None = Query(None, max_length=16)):
+    """One page of a PDF as a PNG picture whose longer side is ``size`` pixels (one of ``pdf.SIZES``),
+    drawn by ``pdftoppm`` in the sandbox. A page that is not a whole number from 1, or a size not in
+    the list, is 422 (``why`` ``page`` or ``size``), a page past the last 416; other errors as ``/pdf``.
+    Each start is audited."""
+    try:
+        n, px = pdf.page_number(page), pdf.page_size(size)
+    except pdf.PdfError as e:
+        return _pdf_error(e)
+    res = await _pdf_open(request, path)
+    if isinstance(res, Response):
+        return res
+    fd, st, key = res
+    try:
+        data = await _while_connected(request, pdf.picture(
+            fd, key, n, px, _pdf_slots(request.app),
+            lambda: audit(request, "files.pdf", path=path, bytes=st.st_size),
+            lambda: audit(request, "files.pdf.page", path=path, page=n, size=px)),
+            f"drawing page {n} of {path!r}")
+    except _Gone:
+        return Response(status_code=499, headers=SERVE_HEADERS)
+    except pdf.PdfError as e:
+        return _pdf_error(e)
+    finally:
+        os.close(fd)
+    return Response(data, media_type="image/png", headers={**SERVE_HEADERS, "Content-Disposition": "inline"})
 
 
 @api.get("/raw")

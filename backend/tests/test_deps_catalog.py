@@ -32,7 +32,7 @@ def parse_ts() -> dict:
 
 def test_parser_sees_every_feature():
     ts = parse_ts()
-    assert len(ts) == 8 and all(d["steps"] for d in ts.values())
+    assert len(ts) == 9 and all(d["steps"] for d in ts.values())
 
 
 def test_catalog_matches_frontend():
