@@ -189,9 +189,10 @@ export const UNPACK_MAX = 200 * 1024 * 1024;
 export type CannotShow =
   | { why: "kind"; name: string } // no viewer for this kind (yet)
   | { why: "too-large"; limit: number; size: number | null }
-  | { why: "unpacks-too-large"; limit: number } // a zip (xlsx) whose directory adds up past the limit
+  | { why: "unpacks-too-large"; limit: number } // a zip (xlsx, docx) whose directory adds up past the limit
   | { why: "broken-file" } // a viewer could not read the file
   | { why: "stopped"; slow: boolean } // the page ended a viewer's worker: too slow, or its answer too large
+  | { why: "page-too-large" } // a document whose converted page would pass the viewer's limits
   | { why: "binary" }
   | { why: "broken-image" }
   | { why: "media"; video: boolean }; // the browser reported an error on a video or a sound
@@ -219,6 +220,8 @@ export function cannotShowText(c: CannotShow): { title: string; text: string } {
           ? "Reading it took longer than 30 seconds, so the panel stopped. Download it to open it on your device."
           : "It holds more than the panel can show at once, so the panel stopped reading it. Download it to open it on your device.",
       };
+    case "page-too-large":
+      return { title: "Too large to show", text: "This document holds more than the panel shows on one page. Download it to open it on your device." };
     case "binary":
       return { title: "Binary file", text: "This file is not text, and the panel has no viewer for its kind. It can be downloaded." };
     case "broken-image":
