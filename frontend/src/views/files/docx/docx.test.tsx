@@ -214,6 +214,10 @@ describe("reading a .docx in the worker", () => {
     const row = docOf(makeDocx(`<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc>${inner.repeat(300)}</w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>`));
     expect(row.cut).toBe(true);
     expect(JSON.stringify(row).match(/"cols":\[\d/g)!.length).toBeLessThanOrEqual(ROW_MAX / (COL_WEIGHT * COLS_MAX) + 2);
+    // a grid after the first row adds no columns to a slice already counted
+    const late = docOf(makeDocx(`<w:tbl><w:tr/><w:tblGrid>${grid}</w:tblGrid></w:tbl>`.repeat(20_000)));
+    expect(late.blocks.reduce((n, b) => n + (b.k === "t" ? b.cols.length : 0), 0)).toBe(0);
+    expect(() => renderDoc(late)).not.toThrow();
   }, 30_000);
 
   it("finds where a paragraph goes in constant time, however many flattened tables are open", () => {

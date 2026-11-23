@@ -387,8 +387,11 @@ function read(b: Uint8Array): Doc {
   let text = 0;
   let cells = 0;
   let columns = 0; // written by all table slices together (each slice writes its columns again)
-  /** An open table; `up` is the innermost drawn table at or below it on the stack (itself, if drawn). */
-  type Tbl = { t: Table | null; row: Cell[] | null; cell: Cell | null; rows: number; w: number; top: boolean; into: Block[]; up: Tbl | null };
+  /**
+   * An open table; `up` is the innermost drawn table at or below it on the stack (itself, if drawn).
+   * `opened`: its first slice is written (its columns counted), so later grid columns are ignored.
+   */
+  type Tbl = { t: Table | null; row: Cell[] | null; cell: Cell | null; rows: number; w: number; top: boolean; into: Block[]; up: Tbl | null; opened: boolean };
   const tables: Tbl[] = [];
   const innermost = (): Tbl | null => tables[tables.length - 1]?.up ?? null;
   let live = 0; // tables on the stack drawn as tables (not flattened)
@@ -642,7 +645,7 @@ function read(b: Uint8Array): Doc {
             }
             case "tbl": {
               const flat = !!para || depth() >= TABLE_DEPTH;
-              const t: Tbl = { t: flat ? null : { k: "t", cols: [], rows: [] }, row: null, cell: null, rows: 0, w: 0, top: !flat && depth() === 0, into: target(), up: null };
+              const t: Tbl = { t: flat ? null : { k: "t", cols: [], rows: [] }, row: null, cell: null, rows: 0, w: 0, top: !flat && depth() === 0, into: target(), up: null, opened: false };
               t.up = t.t ? t : innermost();
               tables.push(t);
               if (t.t) live++;
@@ -651,7 +654,8 @@ function read(b: Uint8Array): Doc {
             }
             case "gridCol": {
               const t = tables[tables.length - 1];
-              if (t?.t && parent() === "tblGrid" && t.t.cols.length < COLS_MAX) t.t.cols.push(Math.max(8, Math.min(2000, Math.round((num(a().w) ?? 1500) / 15))));
+              // A grid after the first row would add columns to slices already counted: ignored.
+              if (t?.t && !t.opened && parent() === "tblGrid" && t.t.cols.length < COLS_MAX) t.t.cols.push(Math.max(8, Math.min(2000, Math.round((num(a().w) ?? 1500) / 15))));
               return;
             }
             case "tr": {
@@ -675,6 +679,7 @@ function read(b: Uint8Array): Doc {
                 }
                 if (!spend(1, t.t.cols.length * COL_WEIGHT)) return;
                 columns += t.t.cols.length;
+                t.opened = true;
                 t.into.push(t.t);
                 t.w = 0;
               }
