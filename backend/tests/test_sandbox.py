@@ -312,6 +312,8 @@ def test_scope_kill_without_cgroup_kill_signals_the_scopes_processes_only(tmp_pa
     try:
         with open(f"/proc/{kid.pid}/cgroup") as f:
             path = next(ln[3:] for ln in f.read().splitlines() if ln.startswith("0::/"))
+        if path == "/":  # a container's own cgroup namespace: no scope below the root to model
+            pytest.skip("the test process sits at its cgroup namespace's root")
         root = tmp_path / "cg"
         cg = root / path.lstrip("/")
         cg.mkdir(parents=True)
