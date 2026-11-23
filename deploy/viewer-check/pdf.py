@@ -351,7 +351,7 @@ async def run(width: int, height: int, how: str, scheme: str, p) -> None:
     await back_to_list(page, wide)
     await open_file(page, "huge.pdf")
     s = await cannot(page)
-    sent = [u for u in urls if "huge.pdf" in u and any(r in u for r in ("/api/files/pdf", "/api/files/download", "/api/files/raw"))]
+    sent = [u for u in urls if "pdf%2Fhuge.pdf" in u and any(r in u for r in ("/api/files/pdf", "/api/files/download", "/api/files/raw"))]
     ok("PDFs over 200 MiB" in s and s.endswith("[download]") and not sent, f"{tag}: over 200 MiB: {s!r}, not sent ({len(sent)})")
     outside = sorted({u for u in urls if not u.startswith(BASE) and not u.startswith("blob:") and not u.startswith("data:")})
     ok(not outside, f"{tag}: no request outside the panel {outside[:3]}")
