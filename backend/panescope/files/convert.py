@@ -6,7 +6,8 @@ viewer) and ``.xls`` into ``.xlsx`` (the sheet viewer). LibreOffice runs headles
 profile that switches macros off, inside the sandbox, never outside it. It sees the one file, as
 ``/in/input.doc`` or ``/in/input.xls``.
 
-Limits: the input up to ``INPUT_MAX``, a run up to ``Limits.wall`` seconds, the output up to
+Limits: the input up to ``INPUT_MAX``, a run up to ``Limits.wall`` seconds and ``LIMITS.total_memory``
+of memory for the whole sandbox (past it the run is "broken"), the output up to
 ``OUTPUT_MAX`` (the viewers' own limit), one conversion at a time with a short queue. Converted copies
 are kept in the service's own folder (mode 0700, ``<state>/convert``), keyed by the file's root,
 path, device, inode, size and time, at most ``CACHE_MAX`` bytes with the least recently used removed
@@ -29,7 +30,9 @@ from .. import config, sandbox
 INPUT_MAX = 50 * 1024 * 1024
 OUTPUT_MAX = 20 * 1024 * 1024
 CACHE_MAX = 500 * 1024 * 1024
-LIMITS = sandbox.Limits(wall=60.0, cpu=60, memory=2 << 30, file_size=256 << 20, disk=512 << 20, entries=10_000)
+# The whole sandbox: 1 GiB and 256 tasks (a 1.4 MB .doc peaked at 158 MiB and 32 tasks).
+LIMITS = sandbox.Limits(wall=60.0, cpu=60, memory=2 << 30, file_size=256 << 20, disk=512 << 20, entries=10_000,
+                        total_memory=1 << 30, tasks=256)
 SLOTS, QUEUE = 1, 4
 
 

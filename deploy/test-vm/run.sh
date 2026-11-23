@@ -345,7 +345,9 @@ case "$cv" in
   *'"why":"missing"'*' 503') ok "convert without the sandbox: 503 missing (${cv:0:120}); instance bwrap/libreoffice ok: $na" ;;
   *) bad "convert without the sandbox: $cv (instance: $na)" ;;
 esac
-as_demo 'pgrep -u demo -f "soffice|bwrap" >/dev/null' && bad "a converter process runs in the guest" || ok "no converter process in the guest"
+# -x matches the whole process name (soffice is a shell script; soffice.bin is LibreOffice itself), so
+# the shell that runs pgrep can never match itself.
+as_demo 'pgrep -u demo -x "soffice|soffice\.bin|oosplash|bwrap|systemd-run" >/dev/null' && bad "a converter process runs in the guest" || ok "no converter process in the guest"
 as_demo 'rm -f ~/Projects/old.doc'
 
 step "the memory helper: installed the documented way, the cache cleared, busy, too soon, the refusals, the removal"

@@ -13,13 +13,14 @@ import secrets
 import shutil
 import socket
 import stat
+import struct
 import time
 
 import pytest
 
 from panescope import sandbox
 
-T = sandbox.Tools(bwrap="/x/bwrap", prlimit="/x/prlimit", nice="/x/nice")
+T = sandbox.Tools(bwrap="/x/bwrap", prlimit="/x/prlimit", nice="/x/nice", systemd_run="/x/systemd-run")
 PY = "/usr/bin/python3"
 
 
@@ -33,13 +34,16 @@ def job(**kw) -> sandbox.Job:
 def test_argv_is_fixed(monkeypatch):
     monkeypatch.setattr(sandbox, "_system_binds", lambda: ["--ro-bind", "/usr", "/usr"])
     j = job(ro_binds=("/etc/fonts",), env=(("A", "b"),),
-            limits=sandbox.Limits(wall=5, cpu=7, memory=1 << 30, file_size=1 << 20))
-    assert sandbox.build_argv(T, j, 9, 11, 12, 13) == [
+            limits=sandbox.Limits(wall=5, cpu=7, memory=1 << 30, file_size=1 << 20, total_memory=512 << 20,
+                                  tasks=33))
+    assert sandbox.build_argv(T, j, 9, 11, 12, 13, 14, 15) == [
+        "/x/systemd-run", "--user", "--scope", "--quiet", "--collect", "--description=panescope sandbox",
+        "-p", "MemoryMax=536870912", "-p", "MemorySwapMax=0", "-p", "TasksMax=33", "--",
         "/x/prlimit", "--as=1073741824", "--cpu=7", "--fsize=1048576", "--core=0", "--",
         "/x/nice", "-n", "19",
         "/x/bwrap", "--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts",
         "--unshare-cgroup-try", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
-        "--json-status-fd", "11",
+        "--json-status-fd", "11", "--block-fd", "14", "--seccomp", "15",
         "--ro-bind", "/usr", "/usr",
         "--ro-bind-try", "/etc/fonts", "/etc/fonts",
         "--dev", "/dev", "--proc", "/proc",
@@ -67,7 +71,7 @@ def test_system_binds_are_system_paths_only():
 ])
 def test_bad_jobs_are_refused(bad):
     with pytest.raises(ValueError):
-        sandbox.build_argv(T, job(**bad), 3, 4, 5, 6)
+        sandbox.build_argv(T, job(**bad), 3, 4, 5, 6, 7, 8)
 
 
 def test_missing_bwrap_is_missing_and_nothing_runs(monkeypatch, tmp_path):
@@ -93,12 +97,60 @@ def test_missing_bwrap_is_missing_and_nothing_runs(monkeypatch, tmp_path):
         os.close(fd)
 
 
-@pytest.mark.parametrize("lost", ["prlimit", "nice"])
+@pytest.mark.parametrize("lost", ["prlimit", "nice", "systemd-run"])
 def test_missing_limit_tools_are_missing(monkeypatch, lost):
     real_which = shutil.which
     monkeypatch.setattr(sandbox.shutil, "which", lambda n, *a, **k: None if n == lost else real_which(n, *a, **k))
     with pytest.raises(sandbox.Missing, match=lost):
         sandbox.tools()
+
+
+# --- the seccomp filter, run by a small BPF interpreter ---------------------------------------------
+
+def _bpf(prog: bytes, arch: int, nr: int, arg0: int) -> int:
+    data = struct.pack("=iI", nr, arch) + b"\0" * 8 + struct.pack("=Q", arg0) + b"\0" * 40
+    ins = [struct.unpack("=HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
+    pc, acc = 0, 0
+    for _ in range(len(ins)):
+        code, jt, jf, k = ins[pc]
+        if code == 0x20:
+            acc = struct.unpack_from("=I", data, k)[0]
+            pc += 1
+        elif code == 0x06:
+            return k
+        else:
+            hit = {0x15: acc == k, 0x35: acc >= k, 0x45: bool(acc & k)}[code]
+            pc += 1 + (jt if hit else jf)
+    raise AssertionError("the filter ran off its end")
+
+
+ALLOW, EPERM, ENOSYS = 0x7FFF0000, 0x00050001, 0x00050026
+NEWUSER, NEWNS, NEWPID, NEWNET, SIGCHLD, CLONE_THREAD_FLAGS = 0x10000000, 0x20000, 0x20000000, 0x40000000, 17, 0x3D0F00
+
+
+@pytest.mark.parametrize("machine, arch, nrs", [
+    ("x86_64", 0xC000003E, dict(unshare=272, setns=308, clone=56, clone3=435, read=0, mount=165)),
+    ("aarch64", 0xC00000B7, dict(unshare=97, setns=268, clone=220, clone3=435, read=63, mount=40)),
+])
+def test_seccomp_filter_refuses_new_namespaces_only(machine, arch, nrs):
+    prog = sandbox.seccomp_filter(machine)
+    assert len(prog) % 8 == 0
+    run = lambda name, arg0=0, a=arch: _bpf(prog, a, nrs[name], arg0)  # noqa: E731
+    assert run("unshare", NEWUSER) == EPERM and run("unshare", NEWNS) == EPERM and run("unshare", 0x400) == EPERM
+    assert run("setns") == EPERM
+    for flag in (NEWUSER, NEWNS, NEWPID, NEWNET, NEWUSER | SIGCHLD):
+        assert run("clone", flag) == EPERM, hex(flag)
+    assert run("clone", SIGCHLD) == ALLOW and run("clone", CLONE_THREAD_FLAGS) == ALLOW  # fork and threads
+    assert run("clone3") == ENOSYS
+    assert run("read") == ALLOW and run("mount") == ALLOW  # mount without caps is the kernel's refusal
+    assert _bpf(prog, 0x40000003, 0, 0) == EPERM  # i386 calls from a 64-bit program
+    if machine == "x86_64":
+        assert _bpf(prog, arch, 0x40000000 | 272, NEWUSER) == EPERM  # the x32 ABI
+
+
+def test_seccomp_filter_on_an_unknown_machine_is_missing():
+    with pytest.raises(sandbox.Missing, match="seccomp"):
+        sandbox.seccomp_filter("sparc64")
 
 
 # --- the run's folder and output ----------------------------------------------------------------------
@@ -361,7 +413,7 @@ r["write"] = w
 r["as"] = resource.getrlimit(resource.RLIMIT_AS)[0]
 r["fsize"] = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
 r["nice"] = os.nice(0)
-r["status"] = {k: v.strip() for k, v in (l.split(":", 1) for l in open("/proc/self/status")) if k in ("CapEff", "CapPrm", "NoNewPrivs")}
+r["status"] = {k: v.strip() for k, v in (l.split(":", 1) for l in open("/proc/self/status")) if k in ("CapEff", "CapPrm", "NoNewPrivs", "Seccomp")}
 open("/out/report.json", "w").write(json.dumps(r))
 '''
 
@@ -429,3 +481,175 @@ def test_a_hostile_program_reaches_nothing(tmp_path, monkeypatch):
     # limits and privileges
     assert r["as"] == 1 << 30 and r["fsize"] == 8 << 20 and r["nice"] == 19
     assert int(r["status"]["CapEff"], 16) == 0 and r["status"]["NoNewPrivs"] == "1"
+    assert r["status"]["Seccomp"] == "2"  # the filter is on
+
+
+# --- the scope: memory and processes of the whole sandbox, no nested namespace --------------------------
+
+def _run_py(tmp_path, code: str, **limits):
+    """Run ``code`` with the system's Python inside a sandbox; the parsed ``/out/report.json``, or the
+    exception the run ended with."""
+    if not os.path.exists(PY):
+        pytest.skip(f"{PY} not found")
+    fd = _input(tmp_path, code.encode(), "prog.py")
+    j = sandbox.Job(argv=(PY, "-I", "/in/input.py"), input_name="input.py",
+                    limits=sandbox.Limits(**{"wall": 30, **limits}))
+
+    async def go():
+        async with sandbox.run(j, fd, tmp_path / "w") as run:
+            return json.loads(run.read_output("report.json", 1 << 20))
+    try:
+        return asyncio.run(go())
+    except (sandbox.Failed, sandbox.Missing) as e:
+        return e
+    finally:
+        os.close(fd)
+
+
+FORKS = r'''
+import json, os, time
+kids, err = [], ""
+for i in range(100):
+    try:
+        pid = os.fork()
+    except OSError as e:
+        err = e.strerror
+        break
+    if pid == 0:
+        time.sleep(30)
+        os._exit(0)
+    kids.append(pid)
+for p in kids:
+    os.kill(p, 9)
+    os.waitpid(p, 0)
+open("/out/report.json", "w").write(json.dumps({"forked": len(kids), "err": err}))
+'''
+
+
+@needs_sandbox
+def test_processes_of_the_whole_sandbox_are_capped(tmp_path):
+    r = _run_py(tmp_path, FORKS, tasks=12)
+    assert isinstance(r, dict), r
+    assert r["forked"] < 12 and r["err"], r  # bwrap, its init and the program count too
+
+
+HOG = r'''
+import mmap, os, time
+kids = []
+for _ in range(2):  # two children of 40 MiB each: each under its own limits, together past the cap
+    pid = os.fork()
+    if pid == 0:
+        m = mmap.mmap(-1, 40 << 20)
+        for off in range(0, len(m), 4096):
+            m[off] = 1
+        time.sleep(10)
+        os._exit(0)
+    kids.append(pid)
+for p in kids:
+    os.waitpid(p, 0)
+open("/out/report.json", "w").write("{}")
+'''
+
+MEMFD = r'''
+import os
+fds = []
+for i in range(3):  # 3 x 32 MiB of memfd, never mapped (outside RLIMIT_AS)
+    fd = os.memfd_create(f"m{i}")
+    for _ in range(32):
+        os.write(fd, b"\1" * (1 << 20))
+    fds.append(fd)
+open("/out/report.json", "w").write("{}")
+'''
+
+
+@needs_sandbox
+@pytest.mark.parametrize("code", [HOG, MEMFD], ids=["resident", "memfd"])
+def test_memory_of_the_whole_sandbox_is_capped(tmp_path, code):
+    t = time.monotonic()
+    r = _run_py(tmp_path, code, total_memory=48 << 20)
+    assert isinstance(r, sandbox.Failed) and r.why in ("memory", "exit"), r
+    assert time.monotonic() - t < 10  # killed, not waited out
+    r = _run_py(tmp_path, code, total_memory=256 << 20)  # the same program under a larger cap
+    assert r == {}, r
+
+
+NESTED = r'''
+import ctypes, json, os, platform, threading
+libc = ctypes.CDLL(None, use_errno=True)
+nr = {"x86_64": dict(clone=56, clone3=435, setns=308), "aarch64": dict(clone=220, clone3=435, setns=268)}[platform.machine()]
+r = {}
+def err(rc):
+    return "ok" if rc >= 0 else os.strerror(ctypes.get_errno())
+r["unshare user"] = err(libc.unshare(0x10000000))
+r["unshare user+mount"] = err(libc.unshare(0x10000000 | 0x20000))
+r["unshare mount"] = err(libc.unshare(0x20000))
+pid = libc.syscall(nr["clone"], 0x10000000 | 17, 0, 0, 0, 0)
+if pid == 0:
+    os._exit(0)
+r["clone user"] = err(pid)
+r["clone3"] = err(libc.syscall(nr["clone3"], 0, 0))
+r["setns"] = err(libc.syscall(nr["setns"], 0, 0x10000000))
+pid = os.fork()  # an ordinary child and a thread still work
+if pid == 0:
+    os._exit(7)
+r["fork"] = os.waitpid(pid, 0)[1] >> 8
+box = []
+th = threading.Thread(target=lambda: box.append(1)); th.start(); th.join()
+r["thread"] = box
+open("/out/report.json", "w").write(json.dumps(r))
+'''
+
+
+@needs_sandbox
+def test_no_nested_namespace(tmp_path):
+    r = _run_py(tmp_path, NESTED)
+    assert isinstance(r, dict), r
+    perm = os.strerror(1)
+    assert r["unshare user"] == r["unshare user+mount"] == r["unshare mount"] == perm, r
+    assert r["clone user"] == perm and r["setns"] == perm, r
+    assert r["clone3"] == os.strerror(38), r
+    assert r["fork"] == 7 and r["thread"] == [1], r
+
+
+@needs_sandbox
+def test_a_run_ends_with_its_scope(tmp_path, monkeypatch):
+    seen = []
+    real = sandbox._scope_of
+
+    def spy(pid):
+        seen.append(real(pid))
+        return seen[-1]
+    monkeypatch.setattr(sandbox, "_scope_of", spy)
+    r = _run_py(tmp_path, "import os, time\nfor _ in range(4):\n  os.fork()\ntime.sleep(60)\n", wall=1.5)
+    assert isinstance(r, sandbox.Failed) and r.why == "slow", r
+    assert len(seen) == 1 and seen[0].endswith(".scope")
+    for _ in range(50):
+        if not os.path.exists(seen[0]):
+            break
+        time.sleep(0.1)
+    assert not os.path.exists(seen[0])  # killed, emptied and collected
+
+
+@needs_sandbox
+@pytest.mark.parametrize("how", ["no-caps", "no-scope", "no-manager"])
+def test_without_the_caps_nothing_runs(tmp_path, monkeypatch, how):
+    """The caps are not in the scope, the run has no scope of its own, or the scope cannot be made (no
+    user manager): the run is missing, the held program never started, and nothing is left behind."""
+    marker = f"{secrets.randbelow(10**6) + 10**6}"
+    if how == "no-caps":
+        monkeypatch.setattr(sandbox, "_caps", lambda cg: {"memory.max": "max", "memory.swap.max": "max",
+                                                          "pids.max": "max"})
+    elif how == "no-scope":
+        monkeypatch.setattr(sandbox, "_scope_of", lambda pid: (_ for _ in ()).throw(sandbox.Missing("no scope")))
+    else:
+        monkeypatch.setattr(sandbox, "_scope_env", lambda: {"XDG_RUNTIME_DIR": str(tmp_path / "none")})
+    monkeypatch.setattr(sandbox, "_remove_tree", lambda p: None)  # keep its folder to look at
+    t = time.monotonic()
+    r = _run_py(tmp_path, f"# {marker}\nopen('/out/ran', 'w').write('x')\n")
+    assert isinstance(r, sandbox.Missing), r
+    assert time.monotonic() - t < 5
+    assert ("caps" in str(r)) if how == "no-caps" else True
+    time.sleep(0.5)  # a held child that survived would go on once the hold pipe closed
+    left = [os.listdir(d / "out") for d in (tmp_path / "w").iterdir()]
+    assert left == [[]], left
+    assert sandbox.live_count() == 0 and not sandbox._CHILDREN and not sandbox._SCOPES

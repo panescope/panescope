@@ -47,7 +47,7 @@ class Fake:
     def __init__(self, monkeypatch, out=DOCX, fail: Exception | None = None, parts=("Writer", "Calc")):
         self.jobs: list[sandbox.Job] = []
         self.out, self.fail = out, fail
-        monkeypatch.setattr(sandbox, "tools", lambda: sandbox.Tools("/x/bwrap", "/x/prlimit", "/x/nice"))
+        monkeypatch.setattr(sandbox, "tools", lambda: sandbox.Tools("/x/bwrap", "/x/prlimit", "/x/nice", "/x/systemd-run"))
         monkeypatch.setattr(convert, "find_office", lambda: convert.Office(
             "/usr/lib/libreoffice/program/soffice", "/usr/lib/libreoffice/program", "/usr/lib/libreoffice",
             frozenset(parts)))
@@ -114,7 +114,7 @@ def test_a_file_named_like_an_option_never_reaches_the_argv(c, root, monkeypatch
     assert r.status_code == 200
     argv = fake.jobs[0].argv
     assert not any(name in a or "sub/" in a for a in argv) and argv[-1] == "/in/input.doc"
-    assert sandbox.build_argv(sandbox.Tools("/b", "/p", "/n"), fake.jobs[0], 3, 4, 5, 6)[-len(argv):] == list(argv)
+    assert sandbox.build_argv(sandbox.Tools("/b", "/p", "/n", "/s"), fake.jobs[0], 3, 4, 5, 6, 7, 8)[-len(argv):] == list(argv)
 
 
 def test_converted_once_then_from_the_cache(c, root, monkeypatch, caplog):
@@ -384,7 +384,10 @@ End Sub
 
 
 @pytest.mark.sandbox
-def test_a_document_macro_never_runs(tmp_path):
+def test_a_document_with_a_load_macro_converts_and_leaves_only_its_output(tmp_path):
+    """A document whose load event names a Basic macro converts, and nothing but the output appears in
+    ``/out``. It does not prove that the profile's macro switch is what stops the macro: with macros
+    switched on in the profile, ``--convert-to`` did not run it either."""
     o = _office()
     if "Writer" not in o.parts:
         pytest.skip("needs LibreOffice Writer")
