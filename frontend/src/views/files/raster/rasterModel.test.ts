@@ -3,8 +3,11 @@ import { decodeFax } from "./fax";
 import { checkJpeg, drawSize, heifPages, MAX_PAGES, orient, PictureError, scanTiff, type Fail } from "./rasterModel";
 import { decodeTiffPage, inflateCapped } from "./tiffDecode";
 
+const CMYK_JPEG =
+  "SUkqAHgAAAD/2P/AABQIAAgAEARDEQBNEQBZEQBLEQD/2gAOBEMATQBZAEsAAD8A/Uiufr+f+vlOiiiiv//Z/9j/wAAUCAAIABAEQxEATREAWREASxEA/9oADgRDAE0AWQBLAAA/AP5/6/TCv0wr826KKKK//9kAEQAAAQMAAQAAABAAAAABAQMAAQAAABAAAAACAQMABAAAAEoBAAADAQMAAQAAAAcAAAAGAQMAAQAAAAUAAAAKAQMAAQAAAAEAAAARAQQAAgAAAFIBAAASAQMAAQAAAAEAAAAVAQMAAQAAAAQAAAAWAQMAAQAAAAgAAAAXAQMAAgAAADcAOAAcAQMAAQAAAAEAAAApAQMAAgAAAAAAAQA+AQUAAgAAAHwCAAA/AQUABgAAAIwCAABMAQMAAQAAAAEAAABbAQcAIQEAAFoBAAAAAAAACAAIAAgACAAIAAAAPwAAAP/Y/9sAQwACAQEBAQECAQEBAgICAgIEAwICAgIFBAQDBAYFBgYGBQYGBgcJCAYHCQcGBggLCAkKCgoKCgYICwwLCgwJCgoK/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9kANxqgAAAAAAIrhwoAAAAgAIXrUQAAAIAAw/WoAAAAAALNzEwAAAAAAc3MTAAAAIAAzcxMAAAAAAKPwvUAAAAAEA==";
+
 type Tag = [tag: number, type: number, values: number[]];
-type Page = { w: number; h: number; data: Uint8Array; cmp?: number; tags?: Tag[] };
+type Page = { w: number; h: number; data: Uint8Array; cmp?: number; tags?: Tag[]; drop?: number[] };
 
 /** A little-endian TIFF: the pixel blocks first, then one directory per page, chained. */
 function tiff(pages: Page[], opt: { loop?: boolean; tamper?: (dv: DataView, ifds: number[]) => void } = {}): Uint8Array {
@@ -28,6 +31,7 @@ function tiff(pages: Page[], opt: { loop?: boolean; tamper?: (dv: DataView, ifds
       [256, 4, [p.w]], [257, 4, [p.h]], [258, 3, [8]], [259, 3, [p.cmp ?? 1]], [262, 3, [1]],
       [273, 4, [offs[i]!]], [277, 3, [1]], [278, 4, [p.h]], [279, 4, [p.data.length]], ...(p.tags ?? []),
     ] as Tag[]) all.set(t[0], t); // a page's own tags replace the defaults
+    for (const d of p.drop ?? []) all.delete(d);
     const tags = [...all.values()].sort((a, b) => a[0] - b[0]);
     const ifd = at;
     ifds.push(ifd);
@@ -119,7 +123,8 @@ describe("scanTiff and decodeTiffPage", () => {
     const sof = (w: number, h: number) => Uint8Array.of(0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 0, 0);
     expect(fails(() => checkJpeg(sof(640, 480)))).toBe("ok");
     expect(fails(() => checkJpeg(sof(65535, 65535)))).toBe("pixels");
-    expect(fails(() => checkJpeg(sof(2000, 0)))).toBe("pixels"); // height from a DNL marker later
+    expect(fails(() => checkJpeg(sof(2000, 0)))).toBe("broken"); // height from a DNL marker later: too large, but no size to name
+    expect(fails(() => checkJpeg(sof(200, 0)))).toBe("ok");
   });
 });
 
@@ -210,7 +215,7 @@ describe("JPEG tables (tag 347)", () => {
     const at = b.findIndex((_, i) => b[i] === 0xff && b[i + 1] === 0xd8 && b[i + 2] === 0xff && b[i + 3] === 0xda);
     b.set([0xff, 0xd8, 0x4e, 0x20, 3], at); // the strip now starts with "SOI, then width 20000, 3 parts"
     expect(fails(() => scanTiff(b))).toBe("pixels");
-    expect(fails(() => checkJpeg(Uint8Array.of(0xff, 0xc0, 0, 17, 8, 0, 0, 0xff)))).toBe("pixels"); // bytes past the end read as 0
+    expect(fails(() => checkJpeg(Uint8Array.of(0xff, 0xc0, 0, 17, 8, 0xff, 0xff, 0xff)))).toBe("pixels"); // bytes past the end read as 0
   });
 
   it("refuses tables of another type, twice, or too long", () => {
@@ -224,7 +229,53 @@ describe("JPEG tables (tag 347)", () => {
   });
 });
 
+describe("strips and counts as the decoder picks them", () => {
+  // A whole JPEG declaring 20 000 × 20 000 pixels, in a 64 × 64 page.
+  const big = Uint8Array.of(0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0x4e, 0x20, 0x4e, 0x20, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 0xff, 0xd9);
+  const rgb: Tag[] = [[258, 3, [8, 8, 8]], [262, 3, [2]], [277, 3, [3]]];
+  const jpeg = (cmp: number, tags: Tag[], drop: number[] = [], data = big) => tiff([{ w: 64, h: 64, cmp, data, tags: [...rgb, ...tags], drop }]);
+
+  it("takes a strip's count from 325 when 279 is missing, and refuses a page with no counts", () => {
+    for (const cmp of [6, 7]) {
+      expect(fails(() => scanTiff(jpeg(cmp, [[325, 4, [big.length]]], [279])))).toBe("pixels");
+      expect(fails(() => scanTiff(jpeg(cmp, [], [279])))).toBe("broken");
+    }
+    expect(fails(() => scanTiff(jpeg(7, [[324, 4, [8]]], [273])))).toBe("pixels"); // strip offsets from 324
+    // One uncompressed strip: the decoder computes its count.
+    const one = tiff([{ w: 2, h: 2, data: gray(2, 2), drop: [279] }]);
+    expect(decodeTiffPage(one.buffer as ArrayBuffer, scanTiff(one)[0]!).filter((_, i) => i % 4 === 0)).toEqual(gray(2, 2));
+  });
+
+  it("refuses a page that names both strip and tile offsets, or both counts", () => {
+    expect(fails(() => scanTiff(tiff([{ w: 2, h: 2, data: gray(2, 2), tags: [[324, 4, [8]]] }])))).toBe("format");
+    expect(fails(() => scanTiff(tiff([{ w: 2, h: 2, data: gray(2, 2), tags: [[325, 4, [4]]] }])))).toBe("format");
+    expect(fails(() => scanTiff(tiff([{ w: 2, h: 2, data: gray(2, 2), tags: [[50885, 3, [4]]] }])))).toBe("format"); // Canon sRAW
+  });
+
+  it("checks what the old-JPEG reader decodes when a strip does not start a JPEG", () => {
+    // The strip is 8 zero bytes after the frame; 513 points at no JPEG, so the reader starts at byte 0.
+    const data = Uint8Array.from([...big, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const at = 8 + big.length;
+    expect(fails(() => scanTiff(jpeg(6, [[273, 4, [at]], [279, 4, [8]], [513, 4, [2]], [514, 4, [1]]], [], data)))).toBe("pixels");
+    // 513 past the strip finds the JPEG: decoded from there to the strip's end.
+    const lead = Uint8Array.from([0, 0, 0, 0, ...big]);
+    expect(fails(() => scanTiff(jpeg(6, [[279, 4, [lead.length]], [513, 4, [4]], [514, 4, [1]]], [], lead)))).toBe("pixels");
+    expect(fails(() => scanTiff(jpeg(6, [[279, 4, [8]]], [], new Uint8Array(8))))).toBe("ok");
+  });
+});
+
 describe("CMYK and HEIC page counts", () => {
+  it("draws a CMYK JPEG page in its colours, strip by strip", () => {
+    // libtiff's JPEG of two 16 × 8 strips, CMYK of rgb(30, 90, 170) above rgb(200, 40, 40) (no Adobe marker).
+    const b = Uint8Array.from(atob(CMYK_JPEG), (c) => c.charCodeAt(0));
+    const px = decodeTiffPage(b.buffer as ArrayBuffer, scanTiff(b)[0]!);
+    const at = (x: number, y: number) => [...px.subarray(4 * (16 * y + x), 4 * (16 * y + x) + 4)];
+    for (const [p, want] of [[at(3, 2), [30, 90, 170]], [at(12, 13), [200, 40, 40]]] as const) {
+      p.slice(0, 3).forEach((v, i) => expect(Math.abs(v - want[i]!)).toBeLessThan(6));
+      expect(p[3]).toBe(255);
+    }
+  });
+
   it("converts CMYK without UTIF's colour module (a worker has no window)", () => {
     const b = tiff([{ w: 2, h: 1, data: Uint8Array.of(0, 0, 0, 0, 255, 0, 0, 128), tags: [[258, 3, [8, 8, 8, 8]], [262, 3, [5]], [277, 3, [4]]] }]);
     Object.defineProperty(window, "UDOC", { configurable: true, get: () => { throw new Error("window read"); } });

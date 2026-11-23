@@ -107,7 +107,8 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
       if (!size) continue; // the decoder skips unknown types too
       const at = count * size > 4 ? u32(e + 8) : e + 8;
       if (at + count * size > b.length) broken();
-      if (tag === 50740) throw new PictureError({ why: "format" }); // DNG private data
+      // DNG private data; Canon sRAW (50885 makes the decoder's buffer three times the page).
+      if (tag === 50740 || tag === 50885) throw new PictureError({ why: "format" });
       if (depth === 0 && tag === 347) {
         // JPEGTables: read as bytes only for these types; the decoder joins it to every strip.
         if ((type !== 1 && type !== 7) || tags.has(tag) || count > TABLES_MAX) throw new PictureError({ why: "format" });
@@ -132,8 +133,11 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
     return tags;
   };
 
-  // The offset and count tables (strips or tiles) of one page, read in full and checked.
-  const ranges = (off: number, tagOff: number, tagCnt: number): [number, number][] => {
+  // The offset and count tables (strips or tiles) of one page, read in full and checked, as the
+  // decoder picks them: tiles from 324/325; strips from 273/279, else 324 or 325. A page that holds
+  // both of a pair is refused (the decoder's old-JPEG reader prefers 324 even for strips). Counts
+  // are needed, except for one uncompressed strip, whose count the decoder computes.
+  const ranges = (off: number, tiled: boolean, cmp: number): [number, number][] => {
     const find = (t: number) => {
       const n = u16(off);
       for (let i = 0; i < n; i++) {
@@ -148,9 +152,12 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
       }
       return null;
     };
-    const offs = find(tagOff);
-    const cnts = find(tagCnt);
+    const [o273, c279, o324, c325] = [find(273), find(279), find(324), find(325)];
+    if ((o273 && o324) || (c279 && c325)) throw new PictureError({ why: "format" });
+    const offs = tiled ? o324 : (o273 ?? o324);
+    const cnts = tiled ? c325 : (c279 ?? c325);
     if (!offs || !offs.length) broken();
+    if (!cnts && !(cmp === 1 && offs!.length === 1 && !tiled)) broken();
     if (cnts && cnts.length < offs!.length) broken();
     return offs!.map((o, i) => {
       const c = cnts ? cnts[i]! : 0;
@@ -186,12 +193,12 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
     if (tw !== undefined || th !== undefined) {
       if (!tw || !th || tw * th > MAX_PIXELS || Math.ceil((tw * th * bps * spp) / 8) > MAX_RAW) broken();
       cap = Math.ceil((tw! * th! * bps * spp) / 8);
-      parts = ranges(off, 324, 325);
+      parts = ranges(off, true, cmp);
       if (parts.length > Math.ceil(w / tw!) * Math.ceil(h / th!) * spp) broken();
     } else {
       const rps = Math.min(t.get(278)?.[0] ?? h, h) || h;
       cap = bpl * rps;
-      parts = ranges(off, 273, 279);
+      parts = ranges(off, false, cmp);
       if (parts.length > Math.ceil(h / rps) * spp) broken();
     }
     if (cmp === 6 || cmp === 7) {
@@ -207,12 +214,21 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
         while (k < tn - 1 && !(b[ta + k] === 0xff && b[ta + k + 1] === 0xd9)) k++;
         pre = b.subarray(ta, ta + k);
       }
+      const jif = t.get(513)?.[0];
       parts.forEach(([o, c], i) => {
+        if (cmp === 6) {
+          // The old-JPEG reader decodes from the strip, or (one strip that does not start a JPEG,
+          // tag 513 set) from 513's value past it when a JPEG starts there, else from the file's start.
+          let s = o;
+          if (parts.length === 1 && !(b[o] === 0xff && b[o + 1] === 0xd8) && jif !== undefined)
+            s = b[o + jif] === 0xff && b[o + jif + 1] === 0xd8 ? o + jif : 0;
+          if (s <= o + c) checkJpeg(b.subarray(s, o + c), undefined, 0, most);
+          return;
+        }
         const s = b.subarray(o, o + c);
         checkJpeg(pre, tab && s[0] === 0xff && s[1] === 0xd8 ? s.subarray(2) : s, i ? Math.max(0, pre.length - 9) : 0, most);
       });
-      const jt = t.get(513)?.[0];
-      if (jt !== undefined) checkJpeg(b.subarray(jt, Math.min(b.length, jt + (t.get(514)?.[0] ?? b.length))), undefined, 0, most);
+      if (jif !== undefined) checkJpeg(b.subarray(jif, Math.min(b.length, jif + (t.get(514)?.[0] ?? b.length))), undefined, 0, most);
     }
     pages.push({ offset: off, w, h, orientation: t.get(274)?.[0] ?? 1, cap, reduced: ((t.get(254)?.[0] ?? 0) & 1) === 1 });
   }
@@ -238,7 +254,7 @@ export function checkJpeg(a: Uint8Array, b: Uint8Array = new Uint8Array(0), from
     const h = (at(i + 5) << 8) | at(i + 6);
     const w = (at(i + 7) << 8) | at(i + 8);
     const px = w * (h || 65535);
-    if (px > MAX_PIXELS) throw new PictureError({ why: "pixels", w, h });
+    if (px > MAX_PIXELS) throw new PictureError(h ? { why: "pixels", w, h } : { why: "broken" }); // h 0: no size to name
     if (px > most || at(i + 9) > 4) broken();
   }
 }

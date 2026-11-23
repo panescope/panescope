@@ -17,9 +17,30 @@ type Internals = {
   decode: { _decompress: Decompress };
   decodeImage(buf: ArrayBuffer, img: Ifd, ifds: Ifd[]): void;
   toRGBA8(img: Ifd): Uint8Array;
+  JpegDecoder: { prototype: Jpeg };
 };
+type JpegOpts = { width: number; height: number; forceRGB: boolean; isSourcePDF: boolean };
+type Jpeg = { parse(b: Uint8Array, o?: unknown): void; getData(o: JpegOpts): Uint8Array; adobe?: boolean };
 // CommonJS: the object is the default export once bundled, the namespace itself elsewhere.
 const U = ((utif as { default?: unknown }).default ?? utif) as Internals;
+
+// A CMYK page's JPEG strips: UTIF asks its JPEG reader for RGB, and that reader inverts every
+// four-part JPEG outside a PDF (right only for Adobe's inverted CMYK, with its APP14 marker). On
+// such a page the reader gives CMYK instead, inverted only with that marker, so the strips keep
+// four samples a pixel at the places UTIF puts them, and cmyk() converts the page.
+let cmykPage = false;
+const J = U.JpegDecoder.prototype;
+const parse = J.parse;
+const getData = J.getData;
+J.parse = function (b, ...rest) {
+  this.adobe = false;
+  for (let i = 0; i + 8 < b.length && !this.adobe; i++)
+    this.adobe = b[i] === 0xff && b[i + 1] === 0xee && String.fromCharCode(b[i + 4]!, b[i + 5]!, b[i + 6]!, b[i + 7]!, b[i + 8]!) === "Adobe";
+  return parse.call(this, b, ...rest);
+};
+J.getData = function (o) {
+  return getData.call(this, cmykPage ? { ...o, forceRGB: false, isSourcePDF: !this.adobe } : o);
+};
 
 /**
  * Inflate a zlib (or raw deflate) stream into at most `cap` bytes; stops as soon as the output
@@ -70,9 +91,18 @@ export function decodeTiffPage(buf: ArrayBuffer, page: TiffPage): Uint8Array {
   if (!ifd) throw new PictureError({ why: "broken" });
   delete ifd.t271; // the camera maker steers UTIF to its raw-camera decoders
   stripCap = page.cap;
-  U.decodeImage(buf, ifd, list);
+  const isCmyk = (ifd.t262 as number[] | undefined)?.[0] === 5;
+  const cmp = (ifd.t259 as number[] | undefined)?.[0];
+  // A JPEG gives four parts a pixel, so a fifth (alpha) would shift every pixel after the first.
+  if (isCmyk && (cmp === 6 || cmp === 7) && (ifd.t277 as number[] | undefined)?.[0] !== 4) throw new PictureError({ why: "format" });
+  cmykPage = isCmyk;
+  try {
+    U.decodeImage(buf, ifd, list);
+  } finally {
+    cmykPage = false;
+  }
   if (!ifd.data || ifd.width !== page.w || ifd.height !== page.h) throw new PictureError({ why: "broken" });
-  const rgba = (ifd.t262 as number[] | undefined)?.[0] === 5 ? cmyk(ifd) : U.toRGBA8(ifd);
+  const rgba = isCmyk ? cmyk(ifd) : U.toRGBA8(ifd);
   if (rgba.length !== page.w * page.h * 4) throw new PictureError({ why: "broken" });
   return rgba;
 }

@@ -20,6 +20,7 @@ const MODES = new Map<number, string | number>([
   [0b11, 0], [0b1011, 1], [0b1010, -1], [0b1001, "H"], [0b10001, "P"],
   [0b1000011, 2], [0b1000010, -2], [0b10000011, 3], [0b10000010, -3],
 ]);
+let rowsOf: [Int32Array, Int32Array] | undefined;
 
 /**
  * Decode one strip (or tile) of `w` pixels per row, at most `rows` rows, into `tgt` from byte
@@ -39,9 +40,11 @@ export function decodeFax(cmp: 2 | 3 | 4, data: Uint8Array, off: number, len: nu
     p++;
     return r;
   };
-  // Change positions of the row above (ref) and of this row (cur), each followed by w, w, w.
-  let ref = new Int32Array(w + 4).fill(w);
-  let cur = new Int32Array(w + 4);
+  // Change positions of the row above (ref) and of this row (cur), each followed by w, w, w. The
+  // two rows are kept between calls of one width, so a page of many strips allocates them once.
+  if (rowsOf?.[0].length !== w + 4) rowsOf = [new Int32Array(w + 4), new Int32Array(w + 4)];
+  let ref = rowsOf[0].fill(w);
+  let cur = rowsOf[1];
   let n = 0;
   const push = (x: number) => {
     if (n && cur[n - 1] === x) n--; // two changes at one place cancel
