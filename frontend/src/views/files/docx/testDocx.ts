@@ -14,7 +14,18 @@ export function pngOf(w: number, h: number): Uint8Array {
   return b;
 }
 
-export const para = (text: string, rpr = "", ppr = "") => `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ""}<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ""}<w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+/** An animated PNG header of this size that says it has `frames` frames (an acTL chunk before the image data). */
+export function apngOf(w: number, h: number, frames: number): Uint8Array {
+  const b = pngOf(w, h);
+  const actl = new Uint8Array(20);
+  const dv = new DataView(actl.buffer);
+  dv.setUint32(0, 8);
+  actl.set([0x61, 0x63, 0x54, 0x4c], 4); // "acTL"
+  dv.setUint32(8, frames);
+  return Uint8Array.from([...b.slice(0, 33), ...actl, ...b.slice(33)]); // after IHDR (8 + 25 bytes)
+}
+
+export const para =(text: string, rpr = "", ppr = "") => `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ""}<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ""}<w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 export const picture = (rel: string, how: "embed" | "link" = "embed") =>
   `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:${how}="${rel}"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 export const table = (rows: string[][], grid = "") => `<w:tbl>${grid ? `<w:tblGrid>${grid}</w:tblGrid>` : ""}${rows.map((r) => `<w:tr>${r.map((c) => `<w:tc>${c.startsWith("<") ? c : para(c)}</w:tc>`).join("")}</w:tr>`).join("")}</w:tbl>`;

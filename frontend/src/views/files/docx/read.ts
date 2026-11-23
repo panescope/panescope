@@ -95,12 +95,31 @@ const u16le = (b: Uint8Array, i: number) => b[i]! | (b[i + 1]! << 8);
 
 /**
  * A picture's kind and size from its own header, as the browser will decode it; null for any
- * other kind, a size of 0, a JPEG with a second frame header, an animated WebP or a GIF of more
- * than 100 frames (GIF frames larger than the screen count with their own size).
+ * other kind, a size of 0, a JPEG with a second frame header, an animated WebP, or a GIF or an
+ * animated PNG of more than FRAMES_MAX frames (GIF frames larger than the screen count with their
+ * own size). `frames` counts toward the pixel limits: the browser may keep each frame decoded.
  */
-export function imageInfo(b: Uint8Array): { mime: string; w: number; h: number } | null {
+export const FRAMES_MAX = 100;
+export function imageInfo(b: Uint8Array): { mime: string; w: number; h: number; frames: number } | null {
   const n = b.length;
-  if (n >= 24 && u32be(b, 0) === 0x89504e47 && u32be(b, 4) === 0x0d0a1a0a && u32be(b, 12) === 0x49484452) return { mime: "image/png", w: u32be(b, 16), h: u32be(b, 20) };
+  if (n >= 24 && u32be(b, 0) === 0x89504e47 && u32be(b, 4) === 0x0d0a1a0a && u32be(b, 12) === 0x49484452) {
+    // An animated PNG says its frame count in an acTL chunk before the first IDAT.
+    let frames = 1;
+    for (let i = 8; i + 8 <= n; ) {
+      const len = u32be(b, i);
+      const type = u32be(b, i + 4);
+      if (type === 0x49444154) break; // "IDAT"
+      if (type === 0x6163544c) {
+        // "acTL"
+        if (len < 8 || i + 12 > n) return null;
+        frames = u32be(b, i + 8);
+        if (frames < 1 || frames > FRAMES_MAX) return null;
+        break;
+      }
+      i += 12 + len;
+    }
+    return { mime: "image/png", w: u32be(b, 16), h: u32be(b, 20), frames };
+  }
   if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
     let found: { w: number; h: number } | null = null;
     for (let i = 2; i + 4 <= n; ) {
@@ -121,7 +140,7 @@ export function imageInfo(b: Uint8Array): { mime: string; w: number; h: number }
       }
       i += 2 + u16be(b, i + 2);
     }
-    return found && { mime: "image/jpeg", ...found };
+    return found && { mime: "image/jpeg", ...found, frames: 1 };
   }
   if (n >= 13 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) {
     let w = u16le(b, 6);
@@ -139,7 +158,7 @@ export function imageInfo(b: Uint8Array): { mime: string; w: number; h: number }
         i += 2;
         blocks();
       } else if (t === 0x2c) {
-        if (i + 10 > n || ++frames > 100) return null;
+        if (i + 10 > n || ++frames > FRAMES_MAX) return null;
         w = Math.max(w, u16le(b, i + 1) + u16le(b, i + 5));
         h = Math.max(h, u16le(b, i + 3) + u16le(b, i + 7));
         const f = b[i + 9]!;
@@ -147,16 +166,16 @@ export function imageInfo(b: Uint8Array): { mime: string; w: number; h: number }
         blocks();
       } else return null;
     }
-    return { mime: "image/gif", w, h };
+    return { mime: "image/gif", w, h, frames: Math.max(1, frames) };
   }
   if (n >= 30 && u32be(b, 0) === 0x52494646 && u32be(b, 8) === 0x57454250) {
     const kind = u32be(b, 12);
-    if (kind === 0x56503820) return { mime: "image/webp", w: u16le(b, 26) & 0x3fff, h: u16le(b, 28) & 0x3fff }; // "VP8 "
+    if (kind === 0x56503820) return { mime: "image/webp", w: u16le(b, 26) & 0x3fff, h: u16le(b, 28) & 0x3fff, frames: 1 }; // "VP8 "
     if (kind === 0x5650384c) {
       const bits = (b[21]! | (b[22]! << 8) | (b[23]! << 16) | (b[24]! << 24)) >>> 0; // "VP8L"
-      return { mime: "image/webp", w: (bits & 0x3fff) + 1, h: ((bits >>> 14) & 0x3fff) + 1 };
+      return { mime: "image/webp", w: (bits & 0x3fff) + 1, h: ((bits >>> 14) & 0x3fff) + 1, frames: 1 };
     }
-    if (kind === 0x56503858 && !(b[20]! & 0x02)) return { mime: "image/webp", w: 1 + (b[24]! | (b[25]! << 8) | (b[26]! << 16)), h: 1 + (b[27]! | (b[28]! << 8) | (b[29]! << 16)) }; // "VP8X", not animated
+    if (kind === 0x56503858 && !(b[20]! & 0x02)) return { mime: "image/webp", w: 1 + (b[24]! | (b[25]! << 8) | (b[26]! << 16)), h: 1 + (b[27]! | (b[28]! << 8) | (b[29]! << 16)), frames: 1 }; // "VP8X", not animated
   }
   return null;
 }
@@ -343,12 +362,13 @@ function read(b: Uint8Array): Doc {
       return -1;
     }
     const info = imageInfo(data);
-    if (!info || !info.w || !info.h || info.w * info.h > PIXELS_EACH) return -1;
-    if (pixels + info.w * info.h > PIXELS_MAX) {
+    const px = info ? info.w * info.h * info.frames : 0;
+    if (!info || !px || px > PIXELS_EACH) return -1;
+    if (pixels + px > PIXELS_MAX) {
       cut = true;
       return -1;
     }
-    pixels += info.w * info.h;
+    pixels += px;
     imgs.push(`data:${info.mime};base64,${base64(data)}`);
     seen.set(path, imgs.length - 1);
     return imgs.length - 1;
@@ -363,9 +383,11 @@ function read(b: Uint8Array): Doc {
   let cells = 0;
   type Tbl = { t: Table | null; row: Cell[] | null; cell: Cell | null; rows: number; w: number; top: boolean; into: Block[] };
   const tables: Tbl[] = [];
-  const depth = () => tables.filter((t) => t.t).length;
+  let live = 0; // tables on the stack drawn as tables (not flattened)
+  const depth = () => live;
+  let topT: Tbl | null = null; // the open top-level table: at most one, the outermost drawn one
   let rowWeight = 0; // of the open top-level row
-  const topRow = () => tables.some((t) => t.t && t.top && t.row);
+  const topRow = () => !!(topT?.t && topT.row);
   /** Count what is made; false when the open top-level row is full (then it is left out). */
   const spend = (n: number, w: number): boolean => {
     if (topRow()) {
@@ -402,19 +424,13 @@ function read(b: Uint8Array): Doc {
   let ext: { w: number; h: number } | null = null;
   const stack: string[] = [];
 
-  const fmtId = (): number | undefined => {
+  /** The current look, not yet kept: it is kept (and counted) only with a piece of text that uses it. */
+  const look = (): { f: Fmt; key: string } | null => {
     const f: Fmt = { ...fmt };
     const a = link[link.length - 1];
     if (a) f.a = a;
     const key = JSON.stringify(f);
-    if (key === "{}") return undefined;
-    let id = fmtIds.get(key);
-    if (id === undefined) {
-      id = fmts.length;
-      fmts.push(f);
-      fmtIds.set(key, id);
-    }
-    return id;
+    return key === "{}" ? null : { f, key };
   };
   const startPara = (cont?: Para) => {
     para = { k: "p", r: [] };
@@ -429,7 +445,7 @@ function read(b: Uint8Array): Doc {
     const p = para;
     if (!p) return null;
     para = null;
-    if (spend(1, 10)) target().push(p);
+    if (spend(1, 10 + (p.m?.length ?? 0))) target().push(p);
     return p;
   };
   const addInline = (x: Inline, w: number) => {
@@ -441,7 +457,7 @@ function read(b: Uint8Array): Doc {
   };
   const addText = (s: string) => {
     if (!para || !s) return;
-    const f = fmtId();
+    const lk = look();
     while (s) {
       const room = PARA_MAX - paraW;
       if (room < 64) {
@@ -453,13 +469,21 @@ function read(b: Uint8Array): Doc {
       if (/[\ud800-\udbff]$/.test(piece) && piece.length < s.length) piece = piece.slice(0, -1) || s.slice(0, 2);
       s = s.slice(piece.length);
       const w = weight(piece);
+      let f = lk ? fmtIds.get(lk.key) : undefined;
+      const fresh = !!lk && f === undefined;
       const last = para!.r[para!.r.length - 1];
-      if (last && "t" in last && last.f === f) {
+      if (!fresh && last && "t" in last && last.f === f) {
         if (!spend(0, w)) return;
         last.t += piece;
       } else {
-        // A link's address is written with each piece of its text (on hover): it weighs too.
-        if (!spend(1, w + (f === undefined ? 0 : (fmts[f]!.a?.length ?? 0)))) return;
+        // A link's address is written with each piece of its text (on hover): it weighs too; a
+        // new look is one more node, weighing its own text, and is kept only once it is spent.
+        if (!spend(fresh ? 2 : 1, w + (lk?.f.a?.length ?? 0) + (fresh ? lk!.key.length : 0))) return;
+        if (fresh) {
+          f = fmts.length;
+          fmts.push(lk!.f);
+          fmtIds.set(lk!.key, f);
+        }
         para!.r.push(f === undefined ? { t: piece } : { t: piece, f });
       }
       paraW += w;
@@ -615,6 +639,8 @@ function read(b: Uint8Array): Doc {
               const flat = !!para || depth() >= TABLE_DEPTH;
               const t: Tbl = { t: flat ? null : { k: "t", cols: [], rows: [] }, row: null, cell: null, rows: 0, w: 0, top: !flat && depth() === 0, into: target() };
               tables.push(t);
+              if (t.t) live++;
+              if (t.top) topT = t;
               return;
             }
             case "gridCol": {
@@ -629,11 +655,13 @@ function read(b: Uint8Array): Doc {
               if (t.top && !t.rows && t.t.cols.length === 1) {
                 t.t = null;
                 t.top = false;
+                live--;
+                topT = null;
                 return;
               }
               if (!t.rows || t.t.rows.length >= SLICE_ROWS || (t.top && t.w >= CHUNK)) {
                 if (t.t.rows.length) t.t = { k: "t", cols: t.t.cols, rows: [] };
-                if (!spend(1, 0)) return;
+                if (!spend(1, t.t.cols.length)) return; // each slice repeats the columns
                 t.into.push(t.t);
                 t.w = 0;
               }
@@ -718,7 +746,9 @@ function read(b: Uint8Array): Doc {
               ext = null;
               return;
             case "tbl": {
-              tables.pop();
+              const t = tables.pop();
+              if (t?.t) live--;
+              if (t === topT) topT = null;
               return;
             }
             case "tr": {

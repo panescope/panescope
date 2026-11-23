@@ -5,9 +5,9 @@ import { Shell, type ShellCtx } from "../../../shell";
 import { cannotShowText } from "../filesModel";
 import { VIEWERS } from "../viewers";
 import DocxViewer from "./docx";
-import { CELLS_MAX, DOCX_MAX, DocxError, ENTRIES_MAX, FRAME_CSP, framePage, NODES_MAX, PARA_MAX, PICTURE_COUNT_MAX, renderDoc, TABLE_DEPTH, TEXT_MAX, UNPACK_MAX, weight, XML_MAX, type Doc, type Page, type Para, type Table } from "./docxModel";
-import { imageInfo, readDocx } from "./read";
-import { claimSize, docXml, makeDocx, para, picture, PNG, pngOf, relsXml, table, zip } from "./testDocx";
+import { ANSWER_BYTES, CELLS_MAX, DOCX_MAX, DocxError, ENTRIES_MAX, FRAME_CSP, framePage, NODES_MAX, PARA_MAX, PICTURE_COUNT_MAX, renderDoc, ROW_MAX, TABLE_DEPTH, TEXT_MAX, UNPACK_MAX, weight, XML_MAX, type Doc, type Page, type Para, type Table } from "./docxModel";
+import { FRAMES_MAX, imageInfo, readDocx } from "./read";
+import { apngOf, claimSize, docXml, makeDocx, para, picture, PNG, pngOf, relsXml, table, zip } from "./testDocx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -160,15 +160,44 @@ describe("reading a .docx in the worker", () => {
   });
 
   it("reads picture sizes from their headers", () => {
-    expect(imageInfo(pngOf(30, 40))).toEqual({ mime: "image/png", w: 30, h: 40 });
+    expect(imageInfo(pngOf(30, 40))).toEqual({ mime: "image/png", w: 30, h: 40, frames: 1 });
     const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 50, 0, 60, 1, 1, 0x11, 0, 0xff, 0xda]);
-    expect(imageInfo(jpeg)).toEqual({ mime: "image/jpeg", w: 60, h: 50 });
+    expect(imageInfo(jpeg)).toEqual({ mime: "image/jpeg", w: 60, h: 50, frames: 1 });
     const twoFrames = Uint8Array.from([...jpeg.slice(0, -2), 0xff, 0xc2, 0, 11, 8, 0x40, 0, 0x40, 0, 1, 1, 0x11, 0, 0xff, 0xda]);
     expect(imageInfo(twoFrames)).toBeNull();
     const gif = Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 10, 0, 10, 0, 0, 0, 0, 0x2c, 0, 0, 0, 0, 0x10, 0x27, 0x10, 0x27, 0, 2, 0, 0x3b]);
-    expect(imageInfo(gif)).toEqual({ mime: "image/gif", w: 10000, h: 10000 }); // a frame past the screen counts with its size
+    expect(imageInfo(gif)).toEqual({ mime: "image/gif", w: 10000, h: 10000, frames: 1 }); // a frame past the screen counts with its size
     expect(imageInfo(new TextEncoder().encode("<svg/>"))).toBeNull();
   });
+
+  it("counts an animated picture's frames toward the pixel limits, and refuses one of too many frames", () => {
+    expect(imageInfo(apngOf(30, 40, 7))).toEqual({ mime: "image/png", w: 30, h: 40, frames: 7 });
+    expect(imageInfo(apngOf(30, 40, FRAMES_MAX + 1))).toBeNull();
+    expect(imageInfo(apngOf(30, 40, 0))).toBeNull();
+    const frame = [0x2c, 0, 0, 0, 0, 10, 0, 10, 0, 0, 2, 0];
+    const gif = (n: number) => Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 10, 0, 10, 0, 0, 0, 0, ...Array.from({ length: n }, () => frame).flat(), 0x3b]);
+    expect(imageInfo(gif(3))).toMatchObject({ w: 10, h: 10, frames: 3 });
+    expect(imageInfo(gif(FRAMES_MAX + 1))).toBeNull();
+    // 2000 × 2000 is 4 M pixels: one frame shows, 50 frames (200 M) pass the limit for one picture
+    const docOfPic = (b: Uint8Array) => docOf(makeDocx(picture("r"), [{ id: "r", type: "image", target: "media/a.png" }], { "word/media/a.png": b }));
+    expect(docOfPic(apngOf(2000, 2000, 1)).imgs.length).toBe(1);
+    expect(docOfPic(apngOf(2000, 2000, 50)).imgs).toEqual([]);
+  });
+
+  it("counts each new look of the text, so a row left out or a run of looks cannot grow the answer", () => {
+    // a full top-level row, then runs of new looks inside a link
+    const looks = (n: number) => Array.from({ length: n }, (_, i) => `<w:r><w:rPr><w:color w:val="${i.toString(16).padStart(6, "0")}"/></w:rPr><w:t>a</w:t></w:r>`).join("");
+    const link = (s: string) => `<w:p><w:hyperlink r:id="rW">${s}</w:hyperlink></w:p>`;
+    const rels = [{ id: "rW", type: "hyperlink", target: `https://example.invalid/${"x".repeat(250)}`, external: true }];
+    const row = docOf(makeDocx(table([[para("y".repeat(30_000)) + link(looks(5000)), "b"]], '<w:gridCol w:w="3000"/><w:gridCol w:w="3000"/>'), rels));
+    expect(row.cut).toBe(true);
+    expect(row.fmts.length).toBeLessThan(ROW_MAX / 400); // each new look weighs its key and the address (5000 before)
+    // outside a table, each new look is a node that weighs its own text: the reader stops at a limit
+    const body = docOf(makeDocx(link(looks(NODES_MAX)), rels));
+    expect(body.cut).toBe(true);
+    expect(body.fmts.length).toBeLessThan(NODES_MAX / 2);
+    expect(JSON.stringify(body).length).toBeLessThan(ANSWER_BYTES);
+  }, 30_000);
 });
 
 describe("the page's side", () => {

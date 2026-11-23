@@ -26,15 +26,29 @@ const decodeAnswer = (req: Req, text: string): unknown => {
 };
 
 /**
- * The worker's side: answer each request `{ id, req }` with `{ id, buf }` (the encoded answer in a
- * transferred buffer) or `{ id, err }` (a short text).
+ * An answer's text as UTF-8, or null when it passes `bytes`: never a buffer larger than `bytes`.
+ * UTF-8 takes at least one byte per UTF-16 unit and at most three.
  */
-export function serve<Q>(h: Handler<Q>, encode: (q: Q, v: unknown) => string = (_q, v) => JSON.stringify(v ?? null)): void {
+export function encodeWithin(text: string, bytes: number): ArrayBuffer | null {
+  if (text.length > bytes) return null;
   const enc = new TextEncoder();
+  if (text.length * 3 <= bytes) return enc.encode(text).buffer as ArrayBuffer;
+  const out = new Uint8Array(bytes);
+  const r = enc.encodeInto(text, out);
+  return r.read < text.length ? null : out.slice(0, r.written).buffer;
+}
+
+/**
+ * The worker's side: answer each request `{ id, req }` with `{ id, buf }` (the encoded answer in a
+ * transferred buffer), `{ id, large: true }` for an answer past `bytes` (the page ends the worker on
+ * it, as on a buffer too large), or `{ id, err }` (a short text).
+ */
+export function serve<Q>(h: Handler<Q>, encode: (q: Q, v: unknown) => string = (_q, v) => JSON.stringify(v ?? null), bytes: number = ANSWER_MAX): void {
   self.onmessage = (e: MessageEvent) => {
     const { id, req } = e.data as { id: number; req: Q };
     try {
-      const buf = enc.encode(encode(req, h(req))).buffer;
+      const buf = encodeWithin(encode(req, h(req)), bytes);
+      if (!buf) return self.postMessage({ id, large: true });
       self.postMessage({ id, buf }, { transfer: [buf] });
     } catch (err) {
       self.postMessage({ id, err: String((err as Error)?.message ?? err).slice(0, 200) });

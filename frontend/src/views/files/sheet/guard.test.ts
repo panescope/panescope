@@ -1,4 +1,4 @@
-import { encodeAnswer, guardedClient, type Stop } from "./guard";
+import { encodeAnswer, encodeWithin, guardedClient, serve, type Stop } from "./guard";
 import type { Req } from "../table/protocol";
 
 // A stand-in worker: the test answers each request itself, as the sheet worker would.
@@ -94,5 +94,42 @@ describe("the sheet worker's guard", () => {
     c.close();
     expect(w.ended).toBe(true);
     expect(stops).toEqual([]);
+  });
+
+  it("a too-large mark from the worker ends it as large", async () => {
+    const c = client();
+    const a = c.ask(req);
+    w.onmessage?.({ data: { id: 1, large: true } } as MessageEvent);
+    await expect(a).rejects.toThrow();
+    expect(stops).toEqual(["large"]);
+    expect(w.ended).toBe(true);
+  });
+});
+
+describe("the worker's side of the guard", () => {
+  it("encodes an answer within its limit and refuses one past it without a buffer larger than the limit", () => {
+    const dec = (b: ArrayBuffer | null) => (b ? new TextDecoder().decode(b) : null);
+    expect(dec(encodeWithin("abc", 10))).toBe("abc");
+    expect(dec(encodeWithin("é".repeat(5), 10))).toBe("é".repeat(5)); // 10 bytes: just within
+    expect(encodeWithin("é".repeat(6), 10)).toBeNull(); // 12 bytes
+    expect(encodeWithin("x".repeat(11), 10)).toBeNull(); // past it by length, never encoded
+    expect(encodeWithin("€".repeat(3), 9)?.byteLength).toBe(9);
+  });
+
+  it("sends an answer past its limit as too large, so the page ends the worker", () => {
+    const s = self as unknown as { onmessage: ((e: MessageEvent) => void) | null; postMessage: (m: unknown, o?: unknown) => void };
+    const saved = { on: s.onmessage, post: s.postMessage };
+    const sent: unknown[] = [];
+    s.postMessage = (m) => sent.push(m);
+    try {
+      serve<number>((n) => "x".repeat(n), undefined, 100);
+      s.onmessage!({ data: { id: 1, req: 10 } } as MessageEvent);
+      s.onmessage!({ data: { id: 2, req: 1000 } } as MessageEvent);
+    } finally {
+      s.onmessage = saved.on;
+      s.postMessage = saved.post;
+    }
+    expect((sent[0] as { buf: ArrayBuffer }).buf.byteLength).toBe(12);
+    expect(sent[1]).toEqual({ id: 2, large: true });
   });
 });
