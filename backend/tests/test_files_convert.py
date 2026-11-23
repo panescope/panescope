@@ -114,7 +114,7 @@ def test_a_file_named_like_an_option_never_reaches_the_argv(c, root, monkeypatch
     assert r.status_code == 200
     argv = fake.jobs[0].argv
     assert not any(name in a or "sub/" in a for a in argv) and argv[-1] == "/in/input.doc"
-    assert sandbox.build_argv(sandbox.Tools("/b", "/p", "/n", "/s"), fake.jobs[0], 3, 4, 5, 6, 7, 8)[-len(argv):] == list(argv)
+    assert sandbox.build_argv(sandbox.Tools("/b", "/p", "/n", "/s"), fake.jobs[0], 3, 4, 5, 6, 7)[-len(argv):] == list(argv)
 
 
 def test_converted_once_then_from_the_cache(c, root, monkeypatch, caplog):

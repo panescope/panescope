@@ -25,16 +25,23 @@ What a program sees inside:
 Limits a user service can enforce. For the whole sandbox, a transient scope of the user's systemd
 manager (``systemd-run --user --scope``): a cap on memory (``MemoryMax``, which counts every process's
 resident memory, tmpfs and memfd pages too), no swap, and a cap on processes and threads (``TasksMax``).
-The program is held (``bwrap --block-fd``) until the service has read the caps back from the scope's
-cgroup; when they are not there exactly, it never starts and the run is :class:`Missing`. Per process,
+The program starts only on a positive signal: inside the sandbox a fixed start step (``sh``, with a
+pipe of the service as its standard input) reads one line and runs the program only when that line is
+the expected word, which the service writes once it has read the caps back from the scope's cgroup.
+End of file (the service refused the run, was cancelled, or died) or anything else ends the start step
+and nothing runs; when the caps are not there exactly the run is :class:`Missing`. Per process,
 set by ``prlimit`` and ``nice`` around ``bwrap``: an address-space and a CPU-time limit, a limit on the
 size of any file it writes, no core files, nice 19. A seccomp filter (``bwrap --seccomp``) refuses
 ``unshare``, ``setns``, ``clone`` with any namespace flag and ``clone3`` (whose flags it cannot read:
 ``ENOSYS``, so the C library falls back to ``clone``): no nested namespace, so no mount of the
-program's own (a tmpfs would sit outside the folder watch). The service adds a wall-clock limit and a watch on what ``/tmp`` and ``/out`` hold together (size and
-number of entries); past either, the whole sandbox is killed. A run is killed too when its caller is
-cancelled (its request went away) and at service stop (:func:`stop_all`). A kill ends ``bwrap`` and
-writes the scope's ``cgroup.kill``: everything in the scope ends, and the scope is collected.
+program's own (a tmpfs would sit outside the folder watch). It also refuses the kernel's key calls
+(``add_key``, ``request_key``, ``keyctl``), whose quota is per user of the host. Not bounded: the
+host's per-user budget of pipe pages, which a run can hold for up to its wall clock. The service adds
+a wall-clock limit and a watch on what ``/tmp`` and ``/out`` hold together (size and number of
+entries); past either, the whole sandbox is killed. A run is killed too when its caller is cancelled
+(its request went away) and at service stop (:func:`stop_all`). A kill ends ``bwrap`` and writes the
+scope's ``cgroup.kill`` (kernels before 5.14 lack it: the scope is frozen where the kernel can, and
+each of its processes is killed): everything in the scope ends, and the scope is collected.
 
 The runner knows nothing about formats: a job is a fixed argv, a fixed input name, extra read-only
 system paths, a few environment values, files to place in ``/tmp`` before the start, and limits. The
@@ -53,6 +60,7 @@ import signal
 import stat as stat_mod
 import struct
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator
@@ -72,6 +80,10 @@ NAME_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456
 
 CGROUP_ROOT = "/sys/fs/cgroup"
 PAGE = 4096
+# The start step: one line from standard input (the service's go pipe); only the expected word runs
+# the program, with /dev/null as its input. End of file or anything else: exit, nothing runs.
+GO = b"go\n"
+START_SCRIPT = 'IFS= read -r w || exit 125; [ "$w" = go ] || exit 125; exec "$@" </dev/null'
 
 
 class Missing(Exception):
@@ -116,27 +128,29 @@ class Tools:
     prlimit: str
     nice: str
     systemd_run: str
+    sh: str = "/bin/sh"  # the start step's shell, run inside the sandbox
 
 
 def tools() -> Tools:
-    """The four programs a sandboxed run needs, by absolute path; :class:`Missing` names what is not
-    found on ``PATH``."""
+    """The programs a sandboxed run needs, by absolute path; :class:`Missing` names what is not
+    found on ``PATH`` (the start step's shell: in the system's own folders only)."""
     names = {"bwrap": "bwrap", "prlimit": "prlimit", "nice": "nice", "systemd_run": "systemd-run"}
     found = {k: shutil.which(n) for k, n in names.items()}
+    found["sh"] = shutil.which("sh", path="/usr/bin:/bin")
     lost = [k for k, p in found.items() if not p]
     if lost:
         what = {"bwrap": "bwrap (bubblewrap)", "prlimit": "prlimit (util-linux)", "nice": "nice (coreutils)",
-                "systemd_run": "systemd-run (systemd)"}
+                "systemd_run": "systemd-run (systemd)", "sh": "sh (a POSIX shell in /usr/bin or /bin)"}
         raise Missing(" and ".join(what[n] for n in lost) + " not found")
     return Tools(**{n: os.path.realpath(p) for n, p in found.items()})  # type: ignore[arg-type]
 
 
 # --- the seccomp filter -------------------------------------------------------------------------------
 
-# Per machine: (AUDIT_ARCH, unshare, setns, clone, clone3, the x32 bit or 0).
+# Per machine: (AUDIT_ARCH, unshare, setns, clone, clone3, the x32 bit or 0, (add_key, request_key, keyctl)).
 _ARCHES = {
-    "x86_64": (0xC000003E, 272, 308, 56, 435, 0x40000000),
-    "aarch64": (0xC00000B7, 97, 268, 220, 435, 0),
+    "x86_64": (0xC000003E, 272, 308, 56, 435, 0x40000000, (248, 249, 250)),
+    "aarch64": (0xC00000B7, 97, 268, 220, 435, 0, (217, 218, 219)),
 }
 _CLONE_NEW = 0x7E020000  # CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET
 _RET_ALLOW, _RET_EPERM, _RET_ENOSYS = 0x7FFF0000, 0x00050000 | 1, 0x00050000 | 38
@@ -144,17 +158,19 @@ _RET_ALLOW, _RET_EPERM, _RET_ENOSYS = 0x7FFF0000, 0x00050000 | 1, 0x00050000 | 3
 
 def seccomp_filter(machine: str | None = None) -> bytes:
     """The classic BPF program given to ``bwrap --seccomp``: no new namespace from inside (``unshare``
-    and ``setns`` refused, ``clone`` with a namespace flag refused, ``clone3`` ``ENOSYS``), and every
-    system call of another ABI (i386, x32) refused. :class:`Missing` on a machine it has no numbers for."""
+    and ``setns`` refused, ``clone`` with a namespace flag refused, ``clone3`` ``ENOSYS``), no key calls
+    (``add_key``, ``request_key``, ``keyctl``), and every system call of another ABI (i386, x32)
+    refused. :class:`Missing` on a machine it has no numbers for."""
     m = machine or os.uname().machine
     if m not in _ARCHES:
         raise Missing(f"no seccomp filter for this machine ({m})")
-    arch, unshare, setns, clone, clone3, x32 = _ARCHES[m]
+    arch, unshare, setns, clone, clone3, x32, keys = _ARCHES[m]
     ld, jeq, jge, jset, ret = 0x20, 0x15, 0x35, 0x45, 0x06  # BPF_LD|W|ABS, JMP|JEQ|K, JGE, JSET, RET|K
     # (code, label if true, label if false, k); seccomp_data: nr at 0, arch at 4, args[0]'s low half at 16.
     prog: list[tuple] = [(ld, None, None, 4), (jeq, None, "eperm", arch), (ld, None, None, 0)]
     if x32:
         prog.append((jge, "eperm", None, x32))
+    prog += [(jeq, "eperm", None, nr) for nr in keys]
     prog += [(jeq, "eperm", None, unshare), (jeq, "eperm", None, setns), (jeq, "enosys", None, clone3),
              (jeq, None, "allow", clone), (ld, None, None, 16), (jset, "eperm", None, _CLONE_NEW)]
     labels = {"allow": len(prog), "eperm": len(prog) + 1, "enosys": len(prog) + 2}
@@ -191,11 +207,12 @@ def _system_binds() -> list[str]:
 
 
 def build_argv(t: Tools, job: Job, input_fd: int, status_fd: int, tmp_fd: int, out_fd: int,
-               block_fd: int, seccomp_fd: int) -> list[str]:
+               seccomp_fd: int) -> list[str]:
     """The whole command line: ``systemd-run`` (the scope and its caps) → ``prlimit`` → ``nice`` →
-    ``bwrap`` → the program. Only fixed values, system paths and descriptor numbers (the input and the
-    run's two folders are bound from open descriptors): never a user's path or name, nor where the run's
-    folder lives on the host (a program can read this line in its ``/proc/1/cmdline``)."""
+    ``bwrap`` → the start step (waits for the go word on standard input) → the program. Only fixed
+    values, system paths and descriptor numbers (the input and the run's two folders are bound from
+    open descriptors): never a user's path or name, nor where the run's folder lives on the host (a
+    program can read this line in its ``/proc/1/cmdline``)."""
     _check_job(job)
     lim = job.limits
     argv = [t.systemd_run, "--user", "--scope", "--quiet", "--collect", "--description=panescope sandbox",
@@ -206,7 +223,7 @@ def build_argv(t: Tools, job: Job, input_fd: int, status_fd: int, tmp_fd: int, o
             "--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts",
             "--unshare-cgroup-try",
             "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
-            "--json-status-fd", str(status_fd), "--block-fd", str(block_fd), "--seccomp", str(seccomp_fd),
+            "--json-status-fd", str(status_fd), "--seccomp", str(seccomp_fd),
             *_system_binds()]
     for p in job.ro_binds:
         argv += ["--ro-bind-try", p, p]
@@ -221,7 +238,7 @@ def build_argv(t: Tools, job: Job, input_fd: int, status_fd: int, tmp_fd: int, o
              "--chdir", "/tmp"]
     for k, v in (*ENV_BASE, *job.env):
         argv += ["--setenv", k, v]
-    return [*argv, "--", *job.argv]
+    return [*argv, "--", t.sh, "-c", START_SCRIPT, "panescope-start", *job.argv]
 
 
 # --- the run's folder -----------------------------------------------------------------------------
@@ -280,7 +297,7 @@ def _usage(run_dir: str, cap: int) -> tuple[int, int]:
 
 _LIVE: set[asyncio.subprocess.Process] = set()
 _SCOPES: dict[asyncio.subprocess.Process, str] = {}  # a run's scope cgroup, once its caps were read back
-_CHILDREN: dict[asyncio.subprocess.Process, int] = {}  # a pidfd on bwrap's child (the held program)
+_CHILDREN: dict[asyncio.subprocess.Process, int] = {}  # a pidfd on bwrap's child (the waiting start step)
 
 
 def _pidfd_open(pid: int) -> int:
@@ -299,32 +316,84 @@ def _pidfd_open(pid: int) -> int:
 
 
 def _hold_child(proc: asyncio.subprocess.Process, pid: int) -> None:
-    """Keep a pidfd on ``bwrap``'s child, checked to be its child. Killing ``bwrap`` alone would leave a
-    held child behind (it ignores its parent's death until it starts), and the child goes on once the
-    hold pipe closes: so a refused or cancelled run kills the child itself."""
+    """Keep a pidfd on ``bwrap``'s child, checked to be its child, so that a refused or cancelled run
+    kills it even where ``bwrap`` is gone (the start step already runs nothing without the go word).
+    :class:`Missing` when it cannot be held (no ``pidfd_open``, no descriptor left) or is not
+    ``bwrap``'s child; a child that has ended already needs no hold."""
     try:
         fd = _pidfd_open(pid)
-    except OSError:
-        return  # gone already
+    except ProcessLookupError:
+        return  # ended already: it starts nothing
+    except OSError as e:
+        raise Missing(f"the sandbox's process cannot be held ({e.strerror or e})") from None
     try:
-        with open(f"/proc/{pid}/status") as f:
-            ppid = next((ln.split()[1] for ln in f if ln.startswith("PPid:")), "")
-    except OSError:
-        ppid = ""
-    if ppid == str(proc.pid):
-        _CHILDREN[proc] = fd
-    else:
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                ppid = next((ln.split()[1] for ln in f if ln.startswith("PPid:")), "")
+        except OSError:
+            ppid = ""
+        signal.pidfd_send_signal(fd, 0)  # still the process the pidfd names: what was read is its own
+    except ProcessLookupError:
+        os.close(fd)
+        return
+    except OSError as e:
+        os.close(fd)
+        raise Missing(f"the sandbox's process cannot be held ({e.strerror or e})") from None
+    if ppid != str(proc.pid):
+        os.close(fd)
+        raise Missing("the sandbox's process is not bwrap's child")
+    _CHILDREN[proc] = fd
+
+
+def _write_cg(cg: str, name: str, value: str) -> None:
+    fd = os.open(os.path.join(cg, name), os.O_WRONLY | os.O_CLOEXEC)  # never creates a file
+    try:
+        os.write(fd, value.encode())
+    finally:
         os.close(fd)
 
 
+def _kill_scope(cg: str) -> None:
+    """Kill everything in the scope ``cg``: ``cgroup.kill``, or before kernel 5.14 (no such file) a
+    freeze where the kernel has one and SIGKILL to each process listed, through a pidfd checked to be in
+    this scope still (a pid that ended meanwhile is never signalled under another owner)."""
+    try:
+        _write_cg(cg, "cgroup.kill", "1")
+        return
+    except OSError:
+        pass
+    with contextlib.suppress(OSError):
+        _write_cg(cg, "cgroup.freeze", "1")  # no new process while the list is walked
+    for _ in range(20):
+        try:
+            with open(os.path.join(cg, "cgroup.procs")) as f:
+                pids = [int(ln) for ln in f.read().split()]
+        except (OSError, ValueError):
+            return
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                fd = _pidfd_open(pid)
+            except OSError:
+                continue
+            try:
+                with open(f"/proc/{pid}/cgroup") as f:
+                    here = next((ln[3:] for ln in f.read().splitlines() if ln.startswith("0::/")), "")
+                if os.path.join(CGROUP_ROOT, here.lstrip("/")) == cg:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+        time.sleep(0.005)
+
+
 def _kill(proc: asyncio.subprocess.Process) -> None:
-    """End ``bwrap``, its child and everything in its scope (``cgroup.kill``; the scope is gone once
-    empty)."""
+    """End ``bwrap``, its child and everything in its scope (the scope is gone once empty)."""
     cg = _SCOPES.get(proc)
     if cg is not None:
-        with contextlib.suppress(OSError):
-            with open(os.path.join(cg, "cgroup.kill"), "w") as f:
-                f.write("1")
+        _kill_scope(cg)
     if (fd := _CHILDREN.get(proc)) is not None:
         with contextlib.suppress(OSError):
             signal.pidfd_send_signal(fd, signal.SIGKILL)
@@ -491,25 +560,34 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str) -> Run:
     os.write(seccomp_fd, filt)
     os.lseek(seccomp_fd, 0, os.SEEK_SET)
     r_status, w_status = os.pipe()
-    r_block, w_block = os.pipe()  # the program waits on r_block until the caps are read back
+    # The go pipe: the start step's standard input. Only this process holds its write end (close-on-exec),
+    # so a refusal, a cancel or the service's death all end in end-of-file, and nothing runs.
+    r_go, w_go = os.pipe()
     dirs = [os.open(os.path.join(run_dir, d), os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             for d in ("tmp", "out")]
     proc: asyncio.subprocess.Process | None = None
     try:
-        argv = build_argv(t, job, input_fd, w_status, *dirs, r_block, seccomp_fd)
+        argv = build_argv(t, job, input_fd, w_status, *dirs, seccomp_fd)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                *argv, stdin=r_go, stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE, env=_scope_env(),
-                pass_fds=(input_fd, w_status, *dirs, r_block, seccomp_fd), start_new_session=True)
+                pass_fds=(input_fd, w_status, *dirs, seccomp_fd), start_new_session=True)
         except OSError as e:
             raise Missing(f"the sandbox could not start ({e.strerror or e})") from None
     finally:
-        for fd in (w_status, *dirs, r_block, seccomp_fd):
+        for fd in (w_status, *dirs, r_go, seccomp_fd):
             os.close(fd)
         if proc is None:
             os.close(r_status)
-            os.close(w_block)
+            os.close(w_go)
+    go_open = True
+
+    def no_go() -> None:  # end-of-file for the start step: the program will not run
+        nonlocal go_open
+        if go_open:
+            go_open = False
+            os.close(w_go)
     _LIVE.add(proc)
     transport = None
     err_task = asyncio.ensure_future(_read_tail(proc.stderr))
@@ -526,24 +604,34 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str) -> Run:
             child = -1  # never released: ended below
             failure = Failed("slow", f"still running after {lim.wall:g} s")
         started = child != 0
-        if child > 0:
-            _hold_child(proc, child)
         if started:
             try:
+                if child > 0:
+                    _hold_child(proc, child)
                 _SCOPES[proc] = await asyncio.to_thread(_scope_of, proc.pid)
                 if failure is None:
                     await asyncio.to_thread(_check_caps, _SCOPES[proc], lim)
             except Missing as e:
                 refused = e if failure is None else None
+                no_go()
                 _kill(proc)
             else:
                 if failure is None:
-                    os.write(w_block, b"1")  # the caps are in place: the program may start
-                    failure = await _watch(proc, run_dir, lim, deadline)
+                    try:
+                        os.write(w_go, GO)  # the caps are in place: the only word that starts the program
+                    except OSError:  # the start step ended already: nothing ran
+                        failure = Failed("exit", "the sandbox ended before its program started")
+                        _kill(proc)
+                    finally:
+                        no_go()
+                    if failure is None:
+                        failure = await _watch(proc, run_dir, lim, deadline)
                 else:
+                    no_go()
                     _kill(proc)
         await proc.wait()
     finally:
+        no_go()
         if proc.returncode is None:  # cancelled, or an error above: never leave it running
             if proc not in _SCOPES:
                 with contextlib.suppress(Missing):
@@ -555,7 +643,6 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str) -> Run:
         if (fd := _CHILDREN.pop(proc, None)) is not None:
             os.close(fd)
         _LIVE.discard(proc)
-        os.close(w_block)  # only now: a held child goes on at the end of this pipe too, and it is gone
         if transport is not None:
             transport.close()
         else:

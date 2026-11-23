@@ -6,14 +6,19 @@ stand-in hostile program reports what it can reach from inside: the network, the
 panel's state, the service's environment, other processes, devices, and places to write.
 """
 import asyncio
+import contextlib
+import errno
 import json
 import os
 import resource
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import struct
+import subprocess
+import sys
 import time
 
 import pytest
@@ -36,14 +41,14 @@ def test_argv_is_fixed(monkeypatch):
     j = job(ro_binds=("/etc/fonts",), env=(("A", "b"),),
             limits=sandbox.Limits(wall=5, cpu=7, memory=1 << 30, file_size=1 << 20, total_memory=512 << 20,
                                   tasks=33))
-    assert sandbox.build_argv(T, j, 9, 11, 12, 13, 14, 15) == [
+    assert sandbox.build_argv(T, j, 9, 11, 12, 13, 15) == [
         "/x/systemd-run", "--user", "--scope", "--quiet", "--collect", "--description=panescope sandbox",
         "-p", "MemoryMax=536870912", "-p", "MemorySwapMax=0", "-p", "TasksMax=33", "--",
         "/x/prlimit", "--as=1073741824", "--cpu=7", "--fsize=1048576", "--core=0", "--",
         "/x/nice", "-n", "19",
         "/x/bwrap", "--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts",
         "--unshare-cgroup-try", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
-        "--json-status-fd", "11", "--block-fd", "14", "--seccomp", "15",
+        "--json-status-fd", "11", "--seccomp", "15",
         "--ro-bind", "/usr", "/usr",
         "--ro-bind-try", "/etc/fonts", "/etc/fonts",
         "--dev", "/dev", "--proc", "/proc",
@@ -52,7 +57,7 @@ def test_argv_is_fixed(monkeypatch):
         "--bind-fd", "12", "/tmp", "--bind-fd", "13", "/out", "--chdir", "/tmp",
         "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
         "--setenv", "A", "b",
-        "--", "/usr/bin/prog", "--fixed", "/in/input.doc"]
+        "--", "/bin/sh", "-c", sandbox.START_SCRIPT, "panescope-start", "/usr/bin/prog", "--fixed", "/in/input.doc"]
 
 
 def test_system_binds_are_system_paths_only():
@@ -71,7 +76,7 @@ def test_system_binds_are_system_paths_only():
 ])
 def test_bad_jobs_are_refused(bad):
     with pytest.raises(ValueError):
-        sandbox.build_argv(T, job(**bad), 3, 4, 5, 6, 7, 8)
+        sandbox.build_argv(T, job(**bad), 3, 4, 5, 6, 7)
 
 
 def test_missing_bwrap_is_missing_and_nothing_runs(monkeypatch, tmp_path):
@@ -97,7 +102,7 @@ def test_missing_bwrap_is_missing_and_nothing_runs(monkeypatch, tmp_path):
         os.close(fd)
 
 
-@pytest.mark.parametrize("lost", ["prlimit", "nice", "systemd-run"])
+@pytest.mark.parametrize("lost", ["prlimit", "nice", "systemd-run", "sh"])
 def test_missing_limit_tools_are_missing(monkeypatch, lost):
     real_which = shutil.which
     monkeypatch.setattr(sandbox.shutil, "which", lambda n, *a, **k: None if n == lost else real_which(n, *a, **k))
@@ -129,13 +134,17 @@ NEWUSER, NEWNS, NEWPID, NEWNET, SIGCHLD, CLONE_THREAD_FLAGS = 0x10000000, 0x2000
 
 
 @pytest.mark.parametrize("machine, arch, nrs", [
-    ("x86_64", 0xC000003E, dict(unshare=272, setns=308, clone=56, clone3=435, read=0, mount=165)),
-    ("aarch64", 0xC00000B7, dict(unshare=97, setns=268, clone=220, clone3=435, read=63, mount=40)),
+    ("x86_64", 0xC000003E, dict(unshare=272, setns=308, clone=56, clone3=435, read=0, mount=165,
+                                add_key=248, request_key=249, keyctl=250, pipe2=293)),
+    ("aarch64", 0xC00000B7, dict(unshare=97, setns=268, clone=220, clone3=435, read=63, mount=40,
+                                 add_key=217, request_key=218, keyctl=219, pipe2=59)),
 ])
-def test_seccomp_filter_refuses_new_namespaces_only(machine, arch, nrs):
+def test_seccomp_filter_refuses_new_namespaces_and_keys_only(machine, arch, nrs):
     prog = sandbox.seccomp_filter(machine)
     assert len(prog) % 8 == 0
     run = lambda name, arg0=0, a=arch: _bpf(prog, a, nrs[name], arg0)  # noqa: E731
+    assert run("add_key") == run("request_key") == run("keyctl") == EPERM
+    assert run("pipe2") == ALLOW
     assert run("unshare", NEWUSER) == EPERM and run("unshare", NEWNS) == EPERM and run("unshare", 0x400) == EPERM
     assert run("setns") == EPERM
     for flag in (NEWUSER, NEWNS, NEWPID, NEWNET, NEWUSER | SIGCHLD):
@@ -230,6 +239,102 @@ def test_slots_refuse_past_the_queue():
         async with s.take():  # free again
             pass
     asyncio.run(go())
+
+
+# --- the start step, the hold on bwrap's child, the scope kill ----------------------------------------
+
+SH = shutil.which("sh", path="/usr/bin:/bin")
+
+
+@pytest.mark.parametrize("feed, runs", [
+    (None, False),            # the pipe closed unwritten: end of file
+    (b"go", False),           # end of file before the line ends
+    (b"no\n", False), (b"gogo\n", False), (b"go \n", False), (b"\ngo\n", False), (b"Go\n", False),
+    (b"go\n", True), (b"go\nmore input\n", True),
+])
+def test_the_start_step_runs_the_program_on_the_go_word_only(tmp_path, feed, runs):
+    flag = tmp_path / "ran"
+    r, w = os.pipe()
+    # the program records that it ran, then copies its standard input (must be /dev/null, not the pipe)
+    p = subprocess.Popen([SH, "-c", sandbox.START_SCRIPT, "x", SH, "-c", 'echo ran > "$1"; cat >> "$1"', "p",
+                          str(flag)], stdin=r)
+    os.close(r)
+    if feed:
+        os.write(w, feed)
+    os.close(w)
+    assert p.wait(5) == (0 if runs else 125)
+    assert (flag.read_text() if flag.exists() else None) == ("ran\n" if runs else None)
+
+
+def test_the_start_step_never_reads_the_word_from_its_arguments(tmp_path):
+    flag = tmp_path / "ran"
+    p = subprocess.run([SH, "-c", sandbox.START_SCRIPT, "go", "go", SH, "-c", 'echo ran > "$1"', "p", str(flag)],
+                       stdin=subprocess.DEVNULL, timeout=5)
+    assert p.returncode == 125 and not flag.exists()
+
+
+class _Proc:
+    def __init__(self, pid):
+        self.pid = pid
+
+
+@pytest.mark.parametrize("err", [errno.ENOSYS, errno.EMFILE, errno.EPERM])
+def test_a_child_that_cannot_be_held_is_missing(monkeypatch, err):
+    monkeypatch.setattr(sandbox, "_pidfd_open", lambda pid: (_ for _ in ()).throw(OSError(err, os.strerror(err))))
+    with pytest.raises(sandbox.Missing, match="held"):
+        sandbox._hold_child(_Proc(os.getpid()), os.getpid())
+    assert not sandbox._CHILDREN
+
+
+def test_a_child_that_ended_needs_no_hold_and_another_parent_is_missing(monkeypatch):
+    monkeypatch.setattr(sandbox, "_pidfd_open", lambda pid: (_ for _ in ()).throw(ProcessLookupError()))
+    sandbox._hold_child(_Proc(os.getpid()), 12345)
+    assert not sandbox._CHILDREN
+    monkeypatch.undo()
+    kid = subprocess.Popen(["sleep", "30"])
+    try:
+        with pytest.raises(sandbox.Missing, match="not bwrap's child"):
+            sandbox._hold_child(_Proc(kid.pid + 1), kid.pid)  # its parent is this process, not that one
+        assert not sandbox._CHILDREN
+        me = _Proc(os.getpid())
+        sandbox._hold_child(me, kid.pid)
+        assert me in sandbox._CHILDREN
+        os.close(sandbox._CHILDREN.pop(me))
+    finally:
+        kid.kill()
+        kid.wait()
+
+
+def test_scope_kill_without_cgroup_kill_signals_the_scopes_processes_only(tmp_path, monkeypatch):
+    """Before kernel 5.14 there is no ``cgroup.kill``: each listed process still in that scope is killed."""
+    kid = subprocess.Popen(["sleep", "30"])
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        with open(f"/proc/{kid.pid}/cgroup") as f:
+            path = next(ln[3:] for ln in f.read().splitlines() if ln.startswith("0::/"))
+        root = tmp_path / "cg"
+        cg = root / path.lstrip("/")
+        cg.mkdir(parents=True)
+        monkeypatch.setattr(sandbox, "CGROUP_ROOT", str(root))
+        (cg / "cgroup.procs").write_text(f"{kid.pid}\n999999999\n")
+        sandbox._kill_scope(str(cg))
+        assert kid.wait(5) == -signal.SIGKILL
+        assert not (cg / "cgroup.kill").exists()  # never created where the kernel has none
+        elsewhere = root / "elsewhere.scope"
+        elsewhere.mkdir()
+        (elsewhere / "cgroup.procs").write_text(f"{other.pid}\n")  # listed there, but not in that scope
+        sandbox._kill_scope(str(elsewhere))
+        assert other.poll() is None
+    finally:
+        for p in (kid, other):
+            p.kill()
+            p.wait()
+
+
+def test_scope_kill_writes_cgroup_kill_where_there_is_one(tmp_path):
+    (tmp_path / "cgroup.kill").write_text("")
+    sandbox._kill_scope(str(tmp_path))
+    assert (tmp_path / "cgroup.kill").read_text() == "1"
 
 
 # --- real sandboxes --------------------------------------------------------------------------------
@@ -634,7 +739,7 @@ def test_a_run_ends_with_its_scope(tmp_path, monkeypatch):
 @pytest.mark.parametrize("how", ["no-caps", "no-scope", "no-manager"])
 def test_without_the_caps_nothing_runs(tmp_path, monkeypatch, how):
     """The caps are not in the scope, the run has no scope of its own, or the scope cannot be made (no
-    user manager): the run is missing, the held program never started, and nothing is left behind."""
+    user manager): the run is missing, the waiting program never started, and nothing is left behind."""
     marker = f"{secrets.randbelow(10**6) + 10**6}"
     if how == "no-caps":
         monkeypatch.setattr(sandbox, "_caps", lambda cg: {"memory.max": "max", "memory.swap.max": "max",
@@ -649,7 +754,106 @@ def test_without_the_caps_nothing_runs(tmp_path, monkeypatch, how):
     assert isinstance(r, sandbox.Missing), r
     assert time.monotonic() - t < 5
     assert ("caps" in str(r)) if how == "no-caps" else True
-    time.sleep(0.5)  # a held child that survived would go on once the hold pipe closed
+    time.sleep(0.5)  # a start step that survived the kill must still run nothing
     left = [os.listdir(d / "out") for d in (tmp_path / "w").iterdir()]
     assert left == [[]], left
     assert sandbox.live_count() == 0 and not sandbox._CHILDREN and not sandbox._SCOPES
+
+
+def _scopes_alive(marker: str, but: int) -> list[str]:
+    """The cgroups of processes (other than ``but``) whose command line has ``marker``."""
+    found = []
+    for pid in set(_alive(marker)) - {but}:
+        with contextlib.suppress(OSError):
+            with open(f"/proc/{pid}/cgroup") as f:
+                found += [ln[3:] for ln in f.read().splitlines() if ln.startswith("0::/")]
+    return found
+
+
+LEAVE = "import os, subprocess, time\nopen('/out/ran', 'w').write('x')\n" \
+        "subprocess.Popen(['/bin/sleep', '{m}'], start_new_session=True)\ntime.sleep({m})\n"
+
+
+@needs_sandbox
+def test_refused_without_the_hold_nothing_runs(tmp_path, monkeypatch):
+    """The second line gone (no pidfd on bwrap's child, e.g. a kernel before 5.3), a refused check and a
+    killed bwrap: the start step sees end of file and the program never runs, not even orphaned."""
+    marker = f"{secrets.randbelow(10**6) + 10**6}.5"
+    monkeypatch.setattr(sandbox, "_hold_child", lambda proc, pid: None)
+    monkeypatch.setattr(sandbox, "_check_caps", lambda cg, lim: (time.sleep(1), (_ for _ in ()).throw(
+        sandbox.Missing("forced"))))
+    monkeypatch.setattr(sandbox, "_remove_tree", lambda p: None)
+    r = _run_py(tmp_path, LEAVE.format(m=marker), total_memory=256 << 20, tasks=16)
+    assert isinstance(r, sandbox.Missing) and "forced" in str(r), r
+    time.sleep(1.5)
+    assert [os.listdir(d / "out") for d in (tmp_path / "w").iterdir()] == [[]]
+    assert _alive(marker) == [] and sandbox.live_count() == 0
+
+
+@needs_sandbox
+@pytest.mark.parametrize("word", [b"", b"no\n", b"go"], ids=["eof", "wrong", "no-newline"])
+def test_a_wrong_go_word_runs_nothing(tmp_path, monkeypatch, word):
+    marker = f"{secrets.randbelow(10**6) + 10**6}.25"
+    monkeypatch.setattr(sandbox, "GO", word)
+    monkeypatch.setattr(sandbox, "_remove_tree", lambda p: None)
+    r = _run_py(tmp_path, LEAVE.format(m=marker), total_memory=256 << 20, tasks=16)
+    assert isinstance(r, sandbox.Failed) and r.why == "exit" and "125" in str(r), r
+    assert [os.listdir(d / "out") for d in (tmp_path / "w").iterdir()] == [[]]
+    assert _alive(marker) == [] and sandbox.live_count() == 0
+
+
+@needs_sandbox
+def test_a_start_step_that_ended_is_a_failure_not_an_error(tmp_path, monkeypatch):
+    """The go word written to a pipe nobody reads any more (the start step and bwrap ended)."""
+    monkeypatch.setattr(sandbox, "START_SCRIPT", "exit 3")
+    # the read-back passes (the real one would find the emptied scope gone: missing)
+    monkeypatch.setattr(sandbox, "_check_caps", lambda cg, lim: time.sleep(1))
+    r = _run_py(tmp_path, "open('/out/ran', 'w').write('x')\n", total_memory=256 << 20, tasks=16)
+    assert isinstance(r, sandbox.Failed) and r.why == "exit", r
+
+
+CRASH = r'''
+import asyncio, os, sys, time
+from panescope import sandbox
+real = sandbox._check_caps
+sandbox._check_caps = lambda cg, lim: (time.sleep(30), real(cg, lim))
+job = sandbox.Job(argv=("/bin/sh", "-c", "echo x > /out/ran; (setsid /bin/sleep {m} &); exec /bin/sleep {m}"),
+                  input_name="in", limits=sandbox.Limits(wall=60, total_memory=256 << 20, tasks=16))
+async def go():
+    fd = os.open(sys.argv[1], os.O_RDONLY)
+    async with sandbox.run(job, fd, sys.argv[2]):
+        pass
+asyncio.run(go())
+'''
+
+
+@needs_sandbox
+def test_the_service_killed_while_its_program_waits_runs_nothing(tmp_path):
+    """The service dies (SIGKILL) between the sandbox's start and the go word: the pipe's end of file
+    ends the start step, the program never runs, and its scope goes."""
+    marker = f"{secrets.randbelow(10**6) + 10**6}.75"
+    (tmp_path / "in").write_bytes(b"")
+    work = tmp_path / "w"
+    env = {**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(sandbox.__file__))}
+    svc = subprocess.Popen([sys.executable, "-c", CRASH.format(m=marker), str(tmp_path / "in"), str(work)], env=env)
+    with open(f"/proc/{svc.pid}/cgroup") as f:
+        own = next(ln[3:] for ln in f.read().splitlines() if ln.startswith("0::/"))
+    try:
+        for _ in range(100):  # until the start step waits inside its scope
+            time.sleep(0.05)
+            runs = list(work.iterdir()) if work.exists() else []
+            scopes = set(_scopes_alive(marker, svc.pid))
+            if runs and len(_alive(marker)) >= 3 and scopes and own not in scopes:
+                break
+        else:
+            pytest.fail("the sandbox never started")
+        time.sleep(0.3)
+        scopes = set(_scopes_alive(marker, svc.pid))
+        assert len(scopes) == 1 and own not in scopes and min(scopes).endswith(".scope"), scopes
+    finally:
+        svc.kill()
+        svc.wait()
+    time.sleep(2)
+    assert [os.listdir(d / "out") for d in work.iterdir()] == [[]]
+    assert _alive(marker) == []
+    assert not any(os.path.exists(os.path.join(sandbox.CGROUP_ROOT, s.lstrip("/"))) for s in scopes)
