@@ -1,6 +1,8 @@
 // The Excel (.xlsx) viewer, its own lazy chunk "sheet": the workbook is read in the sheet worker
 // (sheet.worker.ts, xlsx.ts) and shown one sheet at a time, a tab per sheet, in the same table
-// as a CSV (table/). Up to 20 MiB, and its zip's directory must add up to at most 200 MiB.
+// as a CSV (table/). Up to 20 MiB, and its zip's directory must add up to at most 200 MiB. The
+// page ends the worker past its time or size budget (guard.ts) and then says it cannot show the
+// file; all it draws is the worker's bounded answers.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../../api/client";
 import { fileErrorText, filesApi } from "../../../api/files";
@@ -9,10 +11,11 @@ import { CannotShowPanel, Info, type ViewerProps } from "../CannotShow";
 import { SHEET_MAX, UNPACK_MAX, type CannotShow } from "../filesModel";
 import type { TableClient } from "../table/client";
 import type { Book } from "../table/protocol";
+import { guardedClient } from "./guard";
 
 const TableViewer = lazy(() => import("../table/table"));
 
-type State = { s: "loading" } | { s: "cannot"; c: CannotShow } | { s: "error"; text: string } | { s: "ready"; sheets: Extract<Book, { ok: true }>["sheets"]; client: TableClient };
+type State = { s: "loading" } | { s: "cannot"; c: CannotShow } | { s: "error"; text: string } | { s: "ready"; sheets: Extract<Book, { ok: true }>["sheets"]; count: number; client: TableClient };
 
 export default function SheetViewer({ rel, size, download, onFail }: ViewerProps) {
   const { dark } = useShell();
@@ -46,23 +49,28 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
     }
     setSt({ s: "loading" });
     let client: TableClient | null = null;
-    // The client comes with the table's chunk, which the sheet needs anyway; the reader is in the worker.
+    let ended = false; // the page ended the worker past a budget
+    // The reader is in the worker; the table's chunk is loaded with it, since the sheet needs it.
     Promise.all([import("../table/table"), filesApi.head(rel, SHEET_MAX + 1, ctl.signal)])
-      .then(([t, { bytes, total }]) => {
+      .then(([, { bytes, total }]) => {
         if (stop) return;
         if (total > SHEET_MAX) return cannot({ why: "too-large", limit: SHEET_MAX, size: total });
         if (total === 0) return cannot({ why: "broken-file" });
-        const c = (client = t.workerClient(
+        const c = (client = guardedClient(
           () => new Worker(new URL("./sheet.worker.ts", import.meta.url), { type: "module" }),
           () => import("./book").then((m) => m.sheetHandler()),
+          (why) => {
+            ended = true;
+            cannot({ why: "stopped", slow: why === "slow" });
+          },
         ));
         return c.ask({ t: "book", bytes }).then((b) => {
           if (stop) return;
           if (!b.ok) cannot(b.why === "unpacks-too-large" ? { why: "unpacks-too-large", limit: UNPACK_MAX } : { why: "broken-file" });
-          else setSt({ s: "ready", sheets: b.sheets, client: c });
+          else setSt({ s: "ready", sheets: b.sheets, count: b.count, client: c });
         });
       })
-      .catch((e) => (e instanceof ApiError && e.status === 416 ? cannot({ why: "broken-file" }) : !stop && setSt({ s: "error", text: fileErrorText(e) })));
+      .catch((e) => (e instanceof ApiError && e.status === 416 ? cannot({ why: "broken-file" }) : !stop && !ended && setSt({ s: "error", text: fileErrorText(e) })));
     return () => {
       stop = true;
       ctl.abort();
@@ -89,6 +97,11 @@ export default function SheetViewer({ rel, size, download, onFail }: ViewerProps
             {sh.hidden && " (hidden)"}
           </button>
         ))}
+        {st.count > st.sheets.length && (
+          <span className="flex h-7 shrink-0 items-center px-2 text-xs text-slate-500 dark:text-slate-400" data-sheets-more>
+            the first {st.sheets.length.toLocaleString("en-US")} of {st.count.toLocaleString("en-US")} sheets
+          </span>
+        )}
       </div>
       <div className="min-h-0 flex-1">
         <Suspense fallback={<p className="p-4 text-sm text-slate-500">Loading table…</p>}>

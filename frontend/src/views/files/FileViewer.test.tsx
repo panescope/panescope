@@ -25,6 +25,8 @@ describe("the viewer's kinds and texts", () => {
     expect(cannotShowText({ why: "kind", name: "paper.PDF" }).text).toBe("The panel cannot show .pdf files yet. Download it to open it on your device.");
     expect(cannotShowText({ why: "too-large", limit: RAW_IMAGE_MAX, size: 30 * 1024 * 1024 }).text).toBe("Files over 20 MiB open as downloads only (this one is 30.0 MiB).");
     expect(cannotShowText({ why: "too-large", limit: 2 * 1024 * 1024, size: null }).text).toBe("Files over 2 MiB open as downloads only.");
+    expect(cannotShowText({ why: "stopped", slow: true }).text).toContain("longer than 30 seconds");
+    expect(cannotShowText({ why: "stopped", slow: false }).text).toContain("more than the panel can show at once");
     expect(cannotShowText({ why: "media", video: true }).title).toBe("Cannot play this video");
     expect(cannotShowText({ why: "media", video: false }).title).toBe("Cannot play this sound");
     expect(cannotShowText({ why: "broken-image" }).title).toBe("Cannot show this image");

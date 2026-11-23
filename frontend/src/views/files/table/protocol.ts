@@ -4,8 +4,8 @@ import type { Config, Page, Shape, Stats, TableEngine, View } from "./tableModel
 
 /** `broken` (a sheet): it could not be read; `wide`: a sheet's width when only its first columns are held. */
 export type Loaded = { binary: boolean; broken?: boolean; wide?: number | null };
-/** An Excel workbook opened in the sheet worker (sheet/), or why it cannot be shown. */
-export type Book = { ok: true; sheets: { name: string; hidden: boolean }[] } | { ok: false; why: "unpacks-too-large" | "broken"; text: string };
+/** An Excel workbook opened in the sheet worker (sheet/), or why it cannot be shown. `count`: all its sheets (only the first ones are listed). */
+export type Book = { ok: true; sheets: { name: string; hidden: boolean }[]; count: number } |{ ok: false; why: "unpacks-too-large" | "broken"; text: string };
 
 export type Req =
   | { t: "load"; text?: string; bytes?: ArrayBuffer; partial?: boolean }

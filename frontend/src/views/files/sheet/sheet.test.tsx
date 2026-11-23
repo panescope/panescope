@@ -81,6 +81,27 @@ describe("the sheet viewer", () => {
     expect(calls.filter((c) => c.startsWith("/api/files/download")).length).toBe(1); // the workbook is read once
   });
 
+  it("a wide sheet gets fewer rows a page; a workbook of many sheets lists the first ones, names cut short", async () => {
+    const row = (r: number) => `<row r="${r}">${Array.from({ length: 300 }, (_, c) => `<c><v>${r * 1000 + c}</v></c>`).join("")}</row>`;
+    const sheets = Array.from({ length: 1003 }, (_, i) => ({ name: i ? `S${i}` : "W".repeat(500), xml: i ? "" : Array.from({ length: 50 }, (_, r) => row(r + 1)).join("") }));
+    const b = makeXlsx({ sheets });
+    answer = () => bytesAnswer(b);
+    await show("wide.xlsx", entry("wide.xlsx", b.length));
+    await vi.waitFor(() => expect(host.querySelector("tbody tr")).not.toBeNull(), { timeout: 5000 });
+    const tabs = [...host.querySelectorAll('[role="tab"]')];
+    expect(tabs.length).toBe(1000);
+    expect(tabs[0]!.textContent).toBe("W".repeat(31) + "…");
+    expect(host.querySelector("[data-sheets-more]")!.textContent).toBe("the first 1,000 of 1,003 sheets");
+    // 200 columns are held (of 300), 4 000 cells a page: 20 rows.
+    expect(host.querySelector("[data-viewer=table]")!.getAttribute("data-cols")).toBe("200");
+    expect(host.querySelectorAll("tbody tr").length).toBe(20);
+    expect(host.querySelector("[data-table-per]")!.textContent).toBe("20 rows a page at this width");
+    expect(host.querySelector("[data-table-range]")!.textContent).toBe("1–20 of 49");
+    await act(async () => (host.querySelector('[aria-label="Next page"]') as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(host.querySelector("[data-table-range]")!.textContent).toBe("21–40 of 49"));
+    expect(host.querySelector("tbody tr")!.getAttribute("data-row")).toBe("21");
+  });
+
   it("a file over 20 MiB, by its listed size or by what the server says, ends in cannot show", async () => {
     answer = () => bytesAnswer(book());
     await show("big.xlsx", entry("big.xlsx", SHEET_MAX + 1));

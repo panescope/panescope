@@ -12,7 +12,7 @@ import { storageGet, storageSet } from "../../../lib/storage";
 import { CannotShowPanel, Info } from "../CannotShow";
 import { TABLE_MAX, type CannotShow } from "../filesModel";
 import { tableClient, type TableClient } from "./client";
-import { columnColour, DELIMS, delimLabel, FILTER_OPS, needsValue, type Delim, type Filter, type FilterOp, type Page, type Shape, type Sort, type Stats, type View } from "./tableModel";
+import { columnColour, DELIMS, delimLabel, FILTER_OPS, needsValue, perPage, type Delim, type Filter, type FilterOp, type Page, type Shape, type Sort, type Stats, type View } from "./tableModel";
 
 // For the text view's colours (rainbow.ts gets them from here, so the model stays in this chunk).
 export { COLUMN_COLOURS, detectDelimiter, fieldSpans, respan } from "./tableModel";
@@ -273,7 +273,8 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
   const total = page.total;
   const all = page.all;
   const narrowed = q.search.trim() !== "" || q.filters.some((f) => !needsValue(f.op) || f.value.trim() !== "");
-  const last = Math.max(0, Math.floor((total - 1) / size_) * size_);
+  const per = perPage(size_, shape.width, shape.cells); // the rows the worker sends a page (a sheet: fewer when it is wide)
+  const last = Math.max(0, Math.floor((total - 1) / per) * per);
   const cycle = (col: number) => {
     setMark(null);
     setOffset(0);
@@ -289,7 +290,7 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
     }
     setGotoMsg(null);
     setMark(num);
-    setOffset(Math.floor(pos / size_) * size_);
+    setOffset(Math.floor(pos / per) * per);
   };
   const setFilter = (k: number, f: Partial<Filter>) => setFilters((fs) => fs.map((x, j) => (j === k ? { ...x, ...f } : x)));
   const addFilter = () => setFilters((fs) => [...fs, { col: cols[0] ?? 0, op: "contains", value: "" }]);
@@ -475,6 +476,7 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
           <span className="min-w-0 flex-1 truncate font-mono" style={{ color: columnColour(sel.col, dark) }} title={sel.value}>
             {sel.value || <span className="text-slate-400">(empty)</span>}
           </span>
+          {sel.long && <span className="shrink-0 text-slate-500 dark:text-slate-400">shortened here; Copy takes all of it</span>}
           <button className="btn h-7 shrink-0 px-2 text-xs" onClick={() => void copy()}>
             <Copy size={13} /> {copied === "ok" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy"}
           </button>
@@ -529,11 +531,11 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-200 px-2 py-1.5 text-xs dark:border-slate-800">
         <div className="inline-flex items-center gap-1">
-          <button className="icon-btn h-8 w-8" onClick={() => (setMark(null), setOffset(Math.max(0, offset - size_)))} disabled={offset === 0} aria-label="Previous page">
+          <button className="icon-btn h-8 w-8" onClick={() => (setMark(null), setOffset(Math.max(0, offset - per)))} disabled={offset === 0} aria-label="Previous page">
             <ChevronLeft size={16} />
           </button>
-          <span data-table-range>{total ? `${fmt(offset + 1)}–${fmt(Math.min(total, offset + size_))} of ${fmt(total)}` : "0 of 0"}</span>
-          <button className="icon-btn h-8 w-8" onClick={() => (setMark(null), setOffset(Math.min(last, offset + size_)))} disabled={offset >= last} aria-label="Next page">
+          <span data-table-range>{total ? `${fmt(offset + 1)}–${fmt(Math.min(total, offset + per))} of ${fmt(total)}` : "0 of 0"}</span>
+          <button className="icon-btn h-8 w-8" onClick={() => (setMark(null), setOffset(Math.min(last, offset + per)))} disabled={offset >= last} aria-label="Next page">
             <ChevronRight size={16} />
           </button>
         </div>
@@ -546,7 +548,8 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
               setSize(n);
               storageSet(PAGE_KEY, String(n));
               setMark(null);
-              setOffset(Math.floor(offset / n) * n);
+              const p = perPage(n, shape.width, shape.cells);
+              setOffset(Math.floor(offset / p) * p);
             }}
             aria-label="Rows per page"
           >
@@ -558,6 +561,11 @@ export default function TableViewer({ rel, text, dark, download, delim, header, 
           </select>
           <span className="text-slate-500 dark:text-slate-400">per page</span>
         </label>
+        {per < size_ && (
+          <span className="text-slate-500 dark:text-slate-400" data-table-per>
+            {fmt(per)} {per === 1 ? "row" : "rows"} a page at this width
+          </span>
+        )}
         <form className="inline-flex items-center gap-1" onSubmit={(e) => void go(e)}>
           <input className={ctl + " w-24"} inputMode="numeric" value={goto} onChange={(e) => setGoto(e.target.value)} placeholder="Row number" aria-label="Go to row" />
           <button className="btn h-8 px-2 text-xs" type="submit">

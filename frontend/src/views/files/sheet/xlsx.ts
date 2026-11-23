@@ -105,6 +105,8 @@ export function unzipEntry(b: Uint8Array, e: ZipEntry): Uint8Array {
 }
 
 const local = (n: string) => n.slice(n.indexOf(":") + 1);
+/** The most characters of an attribute read (a longer number format is over FORMAT_MAX anyway). */
+const ATTR_MAX = 4096;
 
 /** Walk an XML text: element starts (local name, attributes) and ends, and the text in between. */
 function walk(h: { open?: (name: string, a: Record<string, string>) => void; close?: (name: string) => void; text?: (s: string) => void }): Parser {
@@ -113,7 +115,8 @@ function walk(h: { open?: (name: string, a: Record<string, string>) => void; clo
     const n = local(name);
     if (h.open) {
       const a = attrs();
-      for (const k in a) a[k] = decode(a[k]!);
+      // No attribute the reader uses is longer; a longer one is cut before it is decoded.
+      for (const k in a) a[k] = decode(a[k]!.length > ATTR_MAX ? a[k]!.slice(0, ATTR_MAX) : a[k]!);
       h.open(n, a);
     }
     if (self) h.close?.(n);
@@ -145,30 +148,35 @@ export type SheetRows = { rows: string[][]; raw: (string[] | undefined)[]; width
 export type Limits = { unpacked: number; rows: number; cols: number; cells: number; chars: number };
 
 /**
- * Defaults: 200 MiB unpacked; a header and 1 000 000 rows; 1 000 columns; 10 000 000 cells held;
- * 100 000 000 characters of text made for the sheet (formatted and stored numbers, inline and
- * formula strings; shared strings are read once, each at most CELL_MAX long).
+ * Defaults: 200 MiB unpacked; a header and 1 000 000 rows; 200 columns shown (a header row of
+ * more takes too long to draw); 10 000 000 cells held; 100 000 000 characters of text made for
+ * the sheet (formatted and stored numbers, inline and formula strings; shared strings are read
+ * once, each at most CELL_MAX long).
  */
-export const LIMITS: Limits = { unpacked: 200 * 1024 * 1024, rows: 1_000_001, cols: 1000, cells: 10_000_000, chars: 100_000_000 };
+export const LIMITS: Limits = { unpacked: 200 * 1024 * 1024, rows: 1_000_001, cols: 200, cells: 10_000_000, chars: 100_000_000 };
 
 /** The most characters a cell holds, Excel's own limit: a longer text is cut there, with "…". */
 export const CELL_MAX = 32767;
+/** The most sheets listed (a tab each), and the most characters of a name (Excel's own limit, 31). */
+export const SHEETS_MAX = 1000;
+export const NAME_MAX = 31;
 /** The longest number format Excel takes; a cell with a longer one shows its stored number. */
 const FORMAT_MAX = 255;
 
-let sink = 0;
+const NUL = /\0/;
+const NULS = /\0/g;
 /**
  * The string as one flat piece. V8 keeps a joined string as a tree of its parts, which can take
- * many times the memory of its characters; reading it as a number flattens it in place.
+ * many times the memory of its characters; a regular expression flattens it in place (reading it
+ * as a number does in Node but not in Chrome 147: measured there, 100 000 joined strings of 255
+ * characters held 489 MB, 27 MB after a test). The test's result decides what is returned (a NUL,
+ * which XML does not allow, becomes U+FFFD), so the build cannot drop it as unused: it did drop
+ * an earlier `void`-style read.
  */
 function flat(s: string): string {
-  sink = Number(s);
-  return s;
+  return NUL.test(s) ? s.replace(NULS, "�") : s;
 }
 const cap = (s: string): string => (s.length > CELL_MAX ? flat(s.slice(0, CELL_MAX) + "…") : s);
-/** The last value `flat` read (exported so the read is never dropped as unused). */
-export const flatSink = () => sink;
-
 /** A column's index from a cell reference ("B3" → 1); -1 when it has no letters. */
 export function colIndex(ref: string): number {
   let n = 0;
@@ -183,6 +191,8 @@ export function colIndex(ref: string): number {
 
 export class Workbook {
   readonly sheets: SheetInfo[] = [];
+  /** How many sheets the workbook has; only the first SHEETS_MAX are in `sheets`. */
+  count = 0;
   private readonly targets: string[] = [];
   private readonly files = new Map<string, ZipEntry>();
   private strings: string[] = [];
@@ -204,8 +214,9 @@ export class Workbook {
     walk({
       open: (n, a) => {
         if (n === "workbookPr") this.date1904 = /^(1|true)$/i.test(a.date1904 ?? "");
-        else if (n === "sheet") {
-          this.sheets.push({ name: a.name ?? `Sheet ${this.sheets.length + 1}`, hidden: a.state === "hidden" || a.state === "veryHidden" });
+        else if (n === "sheet" && this.count++ < SHEETS_MAX) {
+          const name = a.name || `Sheet ${this.count}`;
+          this.sheets.push({ name: name.length > NAME_MAX ? name.slice(0, NAME_MAX) + "…" : name, hidden: a.state === "hidden" || a.state === "veryHidden" });
           this.targets.push(byId.get(attr(a, "id") ?? "") ?? "");
         }
       },

@@ -1,7 +1,7 @@
 import { Inflate, strToU8, zipSync } from "fflate";
 import { makeXlsx } from "./testBook";
 import { NO_VIEW, TableEngine } from "../table/tableModel";
-import { CELL_MAX, colIndex, LIMITS, SheetError, unzipEntry, Workbook, zipDirectory } from "./xlsx";
+import { CELL_MAX, colIndex, LIMITS, NAME_MAX, SheetError, SHEETS_MAX, unzipEntry, Workbook, zipDirectory } from "./xlsx";
 
 const STYLES = `<numFmts count="1"><numFmt numFmtId="164" formatCode="0.0%"/></numFmts>
 <cellXfs count="5"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/><xf numFmtId="4"/><xf numFmtId="49"/></cellXfs>`;
@@ -22,6 +22,18 @@ describe("the xlsx reader", () => {
       { name: "Sales & costs", hidden: false },
       { name: "Notes", hidden: true },
     ]);
+  });
+
+  it("lists at most SHEETS_MAX sheets, each name cut at NAME_MAX characters, and counts them all", () => {
+    const sheets = Array.from({ length: SHEETS_MAX + 5 }, (_, i) => ({ name: i === 0 ? "N".repeat(100_000) : i === 1 ? "" : `S${i}`, xml: i === 2 ? '<row r="1"><c r="A1"><v>7</v></c></row>' : "" }));
+    const wb = new Workbook(makeXlsx({ sheets }));
+    expect(wb.count).toBe(SHEETS_MAX + 5);
+    expect(wb.sheets.length).toBe(SHEETS_MAX);
+    expect(wb.sheets[0]!.name).toBe("N".repeat(NAME_MAX) + "…");
+    expect(wb.sheets[1]!.name).toBe("Sheet 2");
+    expect(wb.sheets[SHEETS_MAX - 1]!.name).toBe(`S${SHEETS_MAX - 1}`);
+    expect(wb.read(2).rows).toEqual([["7"]]);
+    expect(() => wb.read(SHEETS_MAX)).toThrow(SheetError);
   });
 
   it("gives each cell as the text Excel shows: shared and inline strings, numbers by their format, booleans, errors, cached formula results", () => {

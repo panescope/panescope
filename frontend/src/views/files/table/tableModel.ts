@@ -183,7 +183,8 @@ export type Filter = { col: number; op: FilterOp; value: string };
 export type View = { sort: Sort; filters: Filter[]; search: string };
 export const NO_VIEW: View = { sort: null, filters: [], search: "" };
 export type Config = { delim: Delim | null; header: boolean; fallback: Delim };
-export type Shape = { delim: Delim; detected: Delim; width: number; rows: number; header: string[] | null; unclosed: boolean; cut: boolean };
+/** `cells`: the engine's PageBudget cells (0: none), so the page knows how many rows a page holds. */
+export type Shape = { delim: Delim; detected: Delim; width: number; rows: number; header: string[] | null; unclosed: boolean; cut: boolean; cells: number };
 /**
  * `total`: rows in the view; `all`: rows in the table. `cut`: [row in the page, column] pairs of
  * the cells shortened for the page (SHOW_MAX), whose whole text the engine's `cell` gives.
@@ -198,6 +199,23 @@ export type Page = { offset: number; total: number; all: number; rows: string[][
 export const SHOW_MAX = 300;
 export const PAGE_CHARS = 250_000;
 export const SHOW_SHORT = 40;
+/**
+ * What one page may carry: `cells` (0: no limit; a wide table then gets fewer rows a page, at
+ * least one), `chars` of all its cells before the rest are cut to `short`, and `head`, the most
+ * characters of a column's name. `heavy`: what a character from U+0590 on counts toward `chars`
+ * (scripts the browser shapes, CJK: several times dearer to draw than Latin, Greek or Cyrillic).
+ */
+export type PageBudget = { cells: number; chars: number; short: number; head: number; heavy: number };
+export const PAGE_BUDGET: PageBudget = { cells: 0, chars: PAGE_CHARS, short: SHOW_SHORT, head: SHOW_MAX, heavy: 1 };
+/** What `s` counts toward a page budget's `chars`. */
+export function weight(s: string, heavy: number): number {
+  if (heavy === 1) return s.length;
+  let n = s.length;
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) >= 0x590) n += heavy - 1;
+  return n;
+}
+/** The rows a page of `limit` rows holds at `width` columns, with at most `cells` cells (0: any). */
+export const perPage = (limit: number, width: number, cells: number) => (cells ? Math.max(1, Math.min(limit, Math.floor(cells / Math.max(1, width)))) : limit);
 const shorten = (v: string, max: number) => (v.length > max ? v.slice(0, max) + "…" : v);
 export type Stats = { col: number; rows: number; filled: number; empty: number; distinct: number; numbers: number; min: number | null; max: number | null; mean: number | null };
 
@@ -291,7 +309,10 @@ export class TableEngine {
   private viewKey = "";
   private view: Int32Array | null = null;
 
-  constructor(private readonly cap = ROW_CAP) {}
+  constructor(
+    private readonly cap = ROW_CAP,
+    private readonly budget: PageBudget = PAGE_BUDGET,
+  ) {}
 
   /** `partial`: the text is the start of a longer file (its last record may be cut off). */
   load(text: string, partial = false): void {
@@ -340,8 +361,8 @@ export class TableEngine {
     this.base = base;
     this.n = Math.min(this.cap, this.all.length - base);
     this.reset(); // a new shape: order and view are made again on the next page
-    const header = base ? this.all[0]!.map((v) => shorten(v, SHOW_MAX)) : null;
-    return { delim, detected: this.detected!, width: this.width, rows: this.n, header, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap };
+    const header = base ? this.all[0]!.map((v) => shorten(v, this.budget.head)) : null;
+    return { delim, detected: this.detected!, width: this.width, rows: this.n, header, unclosed: this.unclosed, cut: this.cut || this.all.length - base > this.cap, cells: this.budget.cells };
   }
 
   private row(i: number): string[] {
@@ -425,18 +446,20 @@ export class TableEngine {
     const nums: number[] = [];
     const cut: number[] = [];
     let chars = 0;
-    for (let p = offset; p < Math.min(total, offset + limit); p++) {
+    const b = this.budget;
+    const per = perPage(limit, this.width, b.cells);
+    for (let p = offset; p < Math.min(total, offset + per); p++) {
       const i = idx ? idx[p]! : p;
       let row = this.row(i);
       for (let c = 0; c < row.length; c++) {
         const v = row[c] ?? "";
-        const max = chars > PAGE_CHARS ? SHOW_SHORT : SHOW_MAX;
+        const max = chars > b.chars ? b.short : SHOW_MAX;
         if (v.length > max) {
           if (row === this.row(i)) row = row.slice();
           row[c] = shorten(v, max);
           cut.push(rows.length, c);
         }
-        chars += row[c]?.length ?? 0;
+        chars += weight(row[c] ?? "", b.heavy);
       }
       rows.push(row);
       nums.push(i + 1);

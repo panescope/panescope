@@ -1,4 +1,4 @@
-import { COLUMN_COLOURS, contrast, detectDelimiter, fieldSpans, NO_VIEW, PAGE_CHARS, parseNumber, parseTable, SHOW_MAX, SHOW_SHORT, TableEngine, type Sort, type View } from "./tableModel";
+import { COLUMN_COLOURS, contrast, detectDelimiter, fieldSpans, NO_VIEW, PAGE_CHARS, parseNumber, parseTable, perPage, ROW_CAP, SHOW_MAX, SHOW_SHORT, TableEngine, weight, type Sort, type View } from "./tableModel";
 
 const v = (sort: Sort = null): View => ({ ...NO_VIEW, sort });
 
@@ -99,6 +99,28 @@ describe("the header switch", () => {
     e.loadRows([["a", "b"]], false);
     e.configure({ delim: null, header: false, fallback: "," });
     expect(e.page(0, 10, v(null))).toMatchObject({ rows: [["a", "b"]], cut: [] });
+  });
+  it("with a page budget: a wide table gets fewer rows a page, heavy characters count more, names are cut shorter", () => {
+    const budget = { cells: 100, chars: 400, short: 4, head: 5, heavy: 4 };
+    const e = new TableEngine(ROW_CAP, budget);
+    e.loadRows([Array.from({ length: 30 }, (_, c) => `column ${c}`), ...Array.from({ length: 50 }, (_, r) => Array.from({ length: 30 }, (_, c) => `${r}-${c}`))], false);
+    const sh = e.configure({ delim: null, header: true, fallback: "," });
+    expect(sh.cells).toBe(100);
+    expect(sh.header![0]).toBe("colum…");
+    expect(perPage(100, 30, sh.cells)).toBe(3);
+    expect(e.page(0, 100, v(null)).rows.length).toBe(3);
+    expect(e.page(3, 100, v(null)).nums).toEqual([4, 5, 6]);
+    expect(perPage(100, 1000, 100)).toBe(1); // at least one row
+    expect(perPage(100, 30, 0)).toBe(100); // no budget: as asked
+    expect(new TableEngine().configure({ delim: null, header: false, fallback: "," }).cells).toBe(0);
+    expect(weight("ab名", 4)).toBe(6);
+    expect(weight("ab名", 1)).toBe(3);
+    // 40 cells of 30 CJK characters: 120 units each, so the fourth cell on is cut to 4.
+    e.loadRows(Array.from({ length: 4 }, () => Array.from({ length: 10 }, () => "名".repeat(30))), false);
+    e.configure({ delim: null, header: false, fallback: "," });
+    const p = e.page(0, 100, v(null));
+    expect(p.rows.flat().map((c) => c.length)).toEqual([30, 30, 30, 30, ...Array.from({ length: 36 }, () => 5)]);
+    expect(e.cell(4, 9)).toBe("名".repeat(30));
   });
   it("is safe on an empty file", () => {
     const e = new TableEngine();
