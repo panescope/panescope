@@ -34,6 +34,48 @@ export async function makeDocx(body: string, rels: Rel[] = [], parts: Record<str
 
 export const NS = W;
 
+export type RawEntry = { name: string; data: Uint8Array | string; extra?: Uint8Array; localName?: string };
+
+/** A stored (unpacked) zip written by hand, for what JSZip will not write: extra fields, a local name unlike the directory's. */
+export function rawZip(entries: RawEntry[]): Uint8Array {
+  const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff); // names as given, one byte a character
+  const out: number[] = [];
+  const dir: number[] = [];
+  const le = (a: number[], v: number, n: number) => {
+    for (let i = 0; i < n; i++) a.push((v >>> (8 * i)) & 0xff);
+  };
+  const put = (a: number[], b: Uint8Array) => {
+    for (const x of b) a.push(x);
+  };
+  for (const e of entries) {
+    const data = typeof e.data === "string" ? new TextEncoder().encode(e.data) : e.data;
+    const name = bytes(e.name);
+    const local = bytes(e.localName ?? e.name);
+    const extra = e.extra ?? new Uint8Array();
+    const at = out.length;
+    for (const [v, n] of [[0x04034b50, 4], [20, 2], [0, 2], [0, 2], [0, 4], [0, 4], [data.length, 4], [data.length, 4], [local.length, 2], [extra.length, 2]]) le(out, v!, n!);
+    put(out, local), put(out, extra), put(out, data);
+    for (const [v, n] of [[0x02014b50, 4], [20, 2], [20, 2], [0, 2], [0, 2], [0, 4], [0, 4], [data.length, 4], [data.length, 4], [name.length, 2], [extra.length, 2], [0, 2], [0, 2], [0, 2], [0, 4], [at, 4]]) le(dir, v!, n!);
+    put(dir, name), put(dir, extra);
+  }
+  const at = out.length;
+  for (const x of dir) out.push(x);
+  for (const [v, n] of [[0x06054b50, 4], [0, 2], [0, 2], [entries.length, 2], [entries.length, 2], [dir.length, 4], [at, 4], [0, 2]]) le(out, v!, n!);
+  return Uint8Array.from(out);
+}
+
+/** A Unicode-path extra field (0x7075) naming an entry `name`. */
+export function unicodePath(name: string): Uint8Array {
+  const u = new TextEncoder().encode(name);
+  const b = new Uint8Array(9 + u.length);
+  const dv = new DataView(b.buffer);
+  dv.setUint16(0, 0x7075, true);
+  dv.setUint16(2, 5 + u.length, true);
+  b[4] = 1;
+  b.set(u, 9);
+  return b;
+}
+
 /** Make the central directory (and the local header) of entry `name` claim `usize` unpacked bytes. */
 export function claimSize(zip: Uint8Array, name: string, usize: number): Uint8Array {
   const b = zip.slice();

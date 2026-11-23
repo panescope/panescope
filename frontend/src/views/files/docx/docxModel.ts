@@ -7,21 +7,29 @@
 /** The largest .docx the viewer reads, and the most its zip may unpack to (all entries). */
 export const DOCX_MAX = 20 * 1024 * 1024;
 export const UNPACK_MAX = 200 * 1024 * 1024;
-/** The document's XML parts (everything but pictures, fonts and embedded files) may unpack to this much. */
+/** Everything in the zip that could be read as XML, whatever its name, may unpack to this much… */
 export const XML_MAX = 32 * 1024 * 1024;
-/** …and hold at most this many tags ("<"), about 2 500 pages of an ordinary document. */
-export const TAGS_MAX = 1_000_000;
+/**
+ * …and hold at most this many tags ("<"), about 250 pages of an ordinary document. Parsing is one
+ * step the page cannot break up: the densest file under this limit pauses it about a quarter second.
+ */
+export const TAGS_MAX = 100_000;
 /** The converter may make this many nodes, and the page may hold this many characters (text, styles, pictures). */
-export const NODES_MAX = 400_000;
-export const PAGE_MAX = 64 * 1024 * 1024;
-/** Pictures inlined into the page, each counted once: at most this many bytes before encoding. */
-export const PICTURES_MAX = 40 * 1024 * 1024;
+export const NODES_MAX = 80_000;
+export const PAGE_MAX = 24 * 1024 * 1024; // about a quarter second for the frame to read
+/** Pictures inlined into the page, each counted once: at most this many bytes before encoding, and this many pictures. */
+export const PICTURES_MAX = 16 * 1024 * 1024;
+export const PICTURE_COUNT_MAX = 500;
+/** The zip may hold this many entries (an ordinary document has a few dozen). */
+export const ENTRIES_MAX = 2000;
 
 /** Why a document is not shown: it unpacks past a limit, its output would be too large, or it cannot be read. */
 export class DocxError extends Error {
   constructor(
     readonly why: "unpacks-too-large" | "too-large" | "broken",
     message: string,
+    /** For "too-large": which limit, in words for the "cannot show" state. */
+    readonly what?: string,
   ) {
     super(message);
   }
@@ -52,7 +60,9 @@ export function zipDirectory(b: Uint8Array): ZipEntry[] {
   if (count === 0xffff || at === 0xffffffff || dirSize === 0xffffffff) throw broken("ZIP64 is not read");
   if (u16(b, end + 8) !== count || u16(b, end + 4) !== 0 || u16(b, end + 6) !== 0) throw broken("a split zip");
   if (at + dirSize !== end) throw broken("the zip directory is not where its end record says");
+  if (count > ENTRIES_MAX) throw new DocxError("too-large", `the zip holds ${count} entries`, `more than ${ENTRIES_MAX.toLocaleString("en-US")} parts`);
   const out: ZipEntry[] = [];
+  const names = new Set<string>();
   let p = at;
   for (let k = 0; k < count; k++) {
     if (p + 46 > end || u32(b, p) !== 0x02014b50) throw broken("a broken zip directory");
@@ -63,8 +73,15 @@ export function zipDirectory(b: Uint8Array): ZipEntry[] {
       csize: u32(b, p + 20),
       usize: u32(b, p + 24),
       offset: u32(b, p + 42),
-      name: new TextDecoder().decode(b.subarray(p + 46, p + 46 + nameLen)),
+      name: String.fromCharCode(...b.subarray(p + 46, p + 46 + nameLen)),
     };
+    // One reading of every name: the converter's zip reader (JSZip) takes the name from the local
+    // header, as UTF-8, or from a Unicode-path extra field; so names are plain ASCII, the same in
+    // both headers (entryData), unique, and no entry carries that field.
+    if (!/^[\x20-\x7e]+$/.test(e.name) || names.has(e.name)) throw broken("a zip entry name that can be read two ways");
+    names.add(e.name);
+    const extraEnd = p + 46 + nameLen + u16(b, p + 30);
+    for (let x = p + 46 + nameLen; x + 4 <= extraEnd; x += 4 + u16(b, x + 2)) if (u16(b, x) === 0x7075) throw broken("a zip entry name that can be read two ways");
     if (e.csize === 0xffffffff || e.usize === 0xffffffff || e.offset === 0xffffffff) throw broken("ZIP64 is not read");
     if (e.flags & 1) throw broken("an encrypted zip");
     if (e.method !== 0 && e.method !== 8) throw broken(`zip method ${e.method} is not read`);
@@ -75,6 +92,7 @@ export function zipDirectory(b: Uint8Array): ZipEntry[] {
   return out;
 }
 
+/** By name only, for the directory's early check; the unpacked check (checkEntry) goes by content. */
 const isBinaryPart = (name: string) => /(^|\/)(media|embeddings|fonts)\//i.test(name) || /\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp|bin|odttf|ttf|otf)$/i.test(name);
 
 /** Refuse a zip whose directory says it unpacks past the limits, before any unpacking. */
@@ -92,28 +110,45 @@ export function checkDirectory(entries: ZipEntry[], max = UNPACK_MAX, xmlMax = X
 /** The entry's stored bytes (after its local header), checked to lie inside the file. */
 function entryData(b: Uint8Array, e: ZipEntry): Uint8Array {
   if (e.offset + 30 > b.length || u32(b, e.offset) !== 0x04034b50) throw broken(`a broken zip entry ${e.name}`);
+  const nameLen = u16(b, e.offset + 26);
+  if (String.fromCharCode(...b.subarray(e.offset + 30, e.offset + 30 + nameLen)) !== e.name) throw broken("a zip entry name that can be read two ways");
   const start = e.offset + 30 + u16(b, e.offset + 26) + u16(b, e.offset + 28);
   const data = b.subarray(start, start + e.csize);
   if (data.length !== e.csize) throw broken(`a cut-off zip entry ${e.name}`);
   return data;
 }
 
+/** What the unpacked XML has cost so far, against XML_MAX bytes and the tag limit. */
+export type XmlBudget = { bytes: number; tags: number; tagsMax: number };
+
 /**
  * Unpack one entry only to count it: the stream is fed in steps of 4 KiB and stopped as soon as
- * its output passes the size the directory gives, so a lying entry is never unpacked whole.
+ * its output passes the size the directory gives, so a lying entry is never unpacked whole. Every
+ * entry whose content could be read as XML (it starts with "<", after a byte-order mark and
+ * spaces), whatever its name, counts its bytes and tags against the budget, and stops past it: a
+ * picture's or font's first byte is never "<", and XML that starts otherwise does not parse.
  */
-export async function checkEntry(b: Uint8Array, e: ZipEntry): Promise<number> {
+export async function checkEntry(b: Uint8Array, e: ZipEntry, budget: XmlBudget = { bytes: 0, tags: 0, tagsMax: TAGS_MAX }): Promise<void> {
   const data = entryData(b, e);
   const wrong = () => broken(`zip entry ${e.name} is not the size its directory says`);
-  const xml = !isBinaryPart(e.name);
-  let tags = 0;
-  const countTags = (c: Uint8Array) => {
-    for (let k = c.indexOf(60); k !== -1; k = c.indexOf(60, k + 1)) tags++;
+  let kind: "unknown" | "xml" | "binary" = "unknown";
+  let bom = 0; // bytes of a byte-order mark seen
+  const take = (c: Uint8Array) => {
+    for (let i = 0; kind === "unknown" && i < c.length; i++) {
+      const x = c[i]!;
+      if (bom < 3 && x === [0xef, 0xbb, 0xbf][bom]) bom++;
+      else if (x === 60) kind = "xml";
+      else if (x !== 32 && x !== 9 && x !== 10 && x !== 13) kind = "binary";
+    }
+    if (kind === "binary") return;
+    budget.bytes += c.length;
+    for (let k = c.indexOf(60); k !== -1; k = c.indexOf(60, k + 1)) budget.tags++;
+    if (budget.bytes > XML_MAX) throw new DocxError("too-large", `its XML unpacks past ${XML_MAX} bytes`);
+    if (budget.tags > budget.tagsMax) throw new DocxError("too-large", `its XML holds more than ${budget.tagsMax} tags`);
   };
   if (e.method === 0) {
     if (data.length !== e.usize) throw wrong();
-    if (xml) countTags(data);
-    return tags;
+    return take(data);
   }
   const STEP = 4096;
   let i = 0;
@@ -134,32 +169,27 @@ export async function checkEntry(b: Uint8Array, e: ZipEntry): Promise<number> {
       const r = await reader.read();
       if (r.done) break;
       n += r.value.length;
-      if (n > e.usize) {
-        void reader.cancel().catch(() => undefined);
-        throw wrong();
-      }
-      if (xml) countTags(r.value);
+      if (n > e.usize) throw wrong();
+      take(r.value);
     }
   } catch (err) {
+    void reader.cancel().catch(() => undefined);
     if (err instanceof DocxError) throw err;
     throw broken(`a broken zip entry ${e.name}`);
   }
   if (n !== e.usize) throw wrong();
-  return tags;
 }
 
 /**
- * The whole check before the converter sees the file: the directory, its sizes, every entry's real
- * size, and the number of tags in its XML (what parsing costs, however densely the bytes pack them).
+ * The whole check before the converter sees the file: the directory, its sizes and names, every
+ * entry's real size, and the bytes and tags of everything that could be read as XML (what parsing
+ * costs, however densely the bytes pack them).
  */
 export async function checkZip(b: Uint8Array, tagsMax = TAGS_MAX): Promise<ZipEntry[]> {
   const entries = zipDirectory(b);
   checkDirectory(entries);
-  let tags = 0;
-  for (const e of entries) {
-    tags += await checkEntry(b, e);
-    if (tags > tagsMax) throw new DocxError("too-large", `its XML holds more than ${tagsMax} tags`);
-  }
+  const budget: XmlBudget = { bytes: 0, tags: 0, tagsMax };
+  for (const e of entries) await checkEntry(b, e, budget);
   return entries;
 }
 

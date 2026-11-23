@@ -14,7 +14,7 @@ import { DOCX_MAX, DocxError, framePage, UNPACK_MAX } from "./docxModel";
 type State = { s: "loading" } | { s: "cannot"; c: CannotShow } | { s: "error"; text: string } | { s: "ready"; body: string };
 
 const why = (e: DocxError): CannotShow =>
-  e.why === "unpacks-too-large" ? { why: "unpacks-too-large", limit: UNPACK_MAX } : e.why === "broken" ? { why: "broken-file" } : { why: "page-too-large" };
+  e.why === "unpacks-too-large" ? { why: "unpacks-too-large", limit: UNPACK_MAX } : e.why === "broken" ? { why: "broken-file" } : { why: "page-too-large", what: e.what };
 
 export default function DocxViewer({ rel, name, size, download, onFail }: ViewerProps) {
   const { dark } = useShell();

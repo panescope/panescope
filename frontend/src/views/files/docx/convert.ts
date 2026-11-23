@@ -4,7 +4,7 @@
 // and inlined; then the nodes are cleaned and written into the frame's page. The converter's output
 // is bounded as it is made: past NODES_MAX nodes or PAGE_MAX characters it stops.
 import { parseAsync, renderDocument, type HElement } from "docx-preview";
-import { checkZip, cleanNodes, DocxError, NODES_MAX, PAGE_MAX, PICTURES_MAX, type ZipEntry } from "./docxModel";
+import { checkZip, cleanNodes, DocxError, NODES_MAX, PAGE_MAX, PICTURE_COUNT_MAX, PICTURES_MAX, type ZipEntry } from "./docxModel";
 
 const OPTIONS = {
   className: "docx",
@@ -71,20 +71,31 @@ type WordDoc = {
   getPathById: (part: unknown, id: string) => string | null;
 };
 
-/** Read each picture once (the same picture used many times is one string) within PICTURES_MAX bytes in all. */
+/**
+ * Read each picture once (the same picture used many times is one string), at most
+ * PICTURE_COUNT_MAX of them and PICTURES_MAX bytes in all: the size the zip gives before reading,
+ * and what was read after (a path the zip does not name as written is still counted).
+ */
 function guardPictures(wd: WordDoc, sizes: Map<string, number>, state: { over: boolean }): void {
   const seen = new Map<string, Promise<string | null>>();
   let bytes = 0;
+  const over = () => {
+    state.over = true;
+    return null;
+  };
   const once = (path: string | null, load: () => Promise<string | null>): Promise<string | null> => {
     if (!path || state.over) return Promise.resolve(null);
     const had = seen.get(path);
     if (had) return had;
-    bytes += sizes.get(path) ?? sizes.get(path.replace(/^\//, "")) ?? 0;
-    if (bytes > PICTURES_MAX) {
-      state.over = true;
-      return Promise.resolve(null);
-    }
-    const p = load().catch(() => null);
+    const known = sizes.get(path) ?? sizes.get(path.replace(/^\//, ""));
+    bytes += known ?? 0;
+    if (bytes > PICTURES_MAX || seen.size >= PICTURE_COUNT_MAX) return Promise.resolve(over());
+    const p = load()
+      .catch(() => null)
+      .then((url) => {
+        if (known == null) bytes += ((url?.length ?? 0) * 3) / 4;
+        return bytes > PICTURES_MAX || state.over ? over() : url;
+      });
     seen.set(path, p);
     return p;
   };
@@ -93,6 +104,9 @@ function guardPictures(wd: WordDoc, sizes: Map<string, number>, state: { over: b
   wd.loadDocumentImage = (id, part) => once(wd.getPathById(part ?? wd.documentPart, id), () => doc(id, part));
   wd.loadNumberingImage = (id) => once(wd.numberingPart ? wd.getPathById(wd.numberingPart, id) : null, () => num(id));
 }
+
+/** Let the page breathe between the converter's long steps (parse, build, clean), so no one step adds to another. */
+const breathe = () => new Promise((r) => setTimeout(r, 0));
 
 /** The cleaned document for the frame's page (framePage), or a DocxError saying why not. */
 export async function convertDocx(bytes: ArrayBuffer): Promise<string> {
@@ -110,12 +124,14 @@ export async function convertDocx(bytes: ArrayBuffer): Promise<string> {
   }
   const pictures = { over: false };
   guardPictures(wd, sizes, pictures);
+  await breathe();
   let nodes: Node[];
   try {
     nodes = await renderDocument(wd, { ...OPTIONS, h });
   } catch (e) {
     throw e instanceof DocxError ? e : new DocxError("broken", `cannot convert: ${(e as Error)?.message ?? e}`);
   }
-  if (pictures.over) throw new DocxError("too-large", "its pictures pass the limit");
+  await breathe();
+  if (pictures.over) throw new DocxError("too-large", "its pictures pass the limit", `more than ${PICTURE_COUNT_MAX.toLocaleString("en-US")} pictures or ${PICTURES_MAX / 1048576} MiB of them`);
   return cleanNodes(nodes).html;
 }

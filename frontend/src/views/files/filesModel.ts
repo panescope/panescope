@@ -192,7 +192,7 @@ export type CannotShow =
   | { why: "unpacks-too-large"; limit: number } // a zip (xlsx, docx) whose directory adds up past the limit
   | { why: "broken-file" } // a viewer could not read the file
   | { why: "stopped"; slow: boolean } // the page ended a viewer's worker: too slow, or its answer too large
-  | { why: "page-too-large" } // a document whose converted page would pass the viewer's limits
+  | { why: "page-too-large"; what?: string } // a document whose converted page would pass the viewer's limits (what: which one, in words)
   | { why: "binary" }
   | { why: "broken-image" }
   | { why: "media"; video: boolean }; // the browser reported an error on a video or a sound
@@ -221,7 +221,7 @@ export function cannotShowText(c: CannotShow): { title: string; text: string } {
           : "It holds more than the panel can show at once, so the panel stopped reading it. Download it to open it on your device.",
       };
     case "page-too-large":
-      return { title: "Too large to show", text: "This document holds more than the panel shows on one page. Download it to open it on your device." };
+      return { title: "Too large to show", text: `This document holds ${c.what ?? "more than the panel shows on one page"}. Download it to open it on your device.` };
     case "binary":
       return { title: "Binary file", text: "This file is not text, and the panel has no viewer for its kind. It can be downloaded." };
     case "broken-image":

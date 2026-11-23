@@ -2,8 +2,10 @@
 from a string with an empty sandbox and its own CSP; a document carrying a script, event handlers,
 a form field, an embedded HTML part and outside pictures and links shows none of them acting and
 causes no request; a zip that unpacks past 200 MiB, a file over 20 MiB and a broken file end in
-"cannot show" with the download; the "docx" chunk loads only for a .docx. run.sh drives it (third
-argument "docx").
+"cannot show" with the download; the "docx" chunk loads only for a .docx; XML hidden under a
+picture's, font's or embedded file's name or a second name, too many entries or pictures, and the
+densest documents under the limits end in "cannot show" or show, with no main-thread pause of
+PAUSE_MS or more. run.sh drives it (third argument "docx").
 
     docx.py samples ROOTS_DIR                     invented files under ROOTS_DIR/{projects,other}
     docx.py run BASE_URL DEV_ENV OUT_DIR ROOTS_DIR
@@ -29,6 +31,12 @@ W = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
      'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2004/wordprocessingDrawing"')
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 TRAP = "http://127.0.0.1:9/"  # nothing listens there; any request to it is a failure
+PICTURE_COUNT_MAX = 500  # (docxModel.ts PICTURE_COUNT_MAX)
+TAGS_MAX = 100_000  # the viewer's tag limit (frontend docx/docxModel.ts TAGS_MAX)
+PAUSE_MS = 300  # the longest main-thread pause a document may cause, shown or refused
+# ...except a page that carries about 20 MB of pictures: the frame reads them inline (data: URLs, the
+# only kind its CSP allows), which takes the page 0.5-0.9 s once; the page limit bounds it
+PICTURE_PAUSE_MS = {"reused.docx": 1000, "bigpic.docx": 1000}
 
 
 def png(w: int, h: int) -> bytes:
@@ -82,6 +90,86 @@ def docx(path: pathlib.Path, body: str, rels: list[tuple[str, str, str, bool]] =
             z.writestr(name, data)
 
 
+def raw_docx(path: pathlib.Path, parts: dict[str, bytes | str], main: str = "word/document.xml",
+             unicode_path: dict[str, str] = {}) -> None:
+    """A zip as an attacker writes it: the root relationship points the main document at `main`,
+    whatever its name; `unicode_path` gives an entry a Unicode-path extra field naming it otherwise."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   f'<Relationship Id="rId1" Type="{REL}officeDocument" Target="{main}"/></Relationships>')
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>')
+        for name, data in parts.items():
+            info = zipfile.ZipInfo(name)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if name in unicode_path:
+                u = unicode_path[name].encode()
+                info.extra = struct.pack("<HHBI", 0x7075, 5 + len(u), 1, zlib.crc32(name.encode())) + u
+            z.writestr(info, data)
+
+
+def doc_xml(body: str, sect: str = "") -> str:
+    return (f'<?xml version="1.0" encoding="UTF-8"?><w:document {W}><w:body>{body}<w:sectPr>{sect}<w:pgSz w:w="12240" w:h="15840"/>'
+            '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr></w:body></w:document>')
+
+
+def rels_xml(rels: list[tuple[str, str, str]]) -> str:
+    return ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            + "".join(f'<Relationship Id="{i}" Type="{REL}{t}" Target="{tg}"/>' for i, t, tg in rels) + "</Relationships>")
+
+
+# Attacks on the XML limits through names (each must end in "cannot show"), the entry and picture
+# caps, and the densest documents under the limits (each must show or end in "cannot show" with
+# the longest main-thread pause under PAUSE_MS).
+ATTACKS = {
+    "main-as-png.docx": "Too large to show", "main-as-png-5m.docx": "Too large to show",
+    "styles-as-png.docx": "Too large to show", "numbering-as-bin.docx": "Too large to show",
+    "header-as-png.docx": "Too large to show", "footnotes-as-font.docx": "Too large to show",
+    "unicode-path.docx": "Cannot show this file", "entries.docx": "more than 2,000 parts",
+    "pictures.docx": f"more than {PICTURE_COUNT_MAX:,} pictures",
+}
+EITHER = "shows|Too large to show"
+DENSE = {"dense.docx": EITHER, "dense-styles.docx": EITHER, "pictures-ok.docx": "shows", "headers.docx": EITHER,
+         "reused.docx": "shows", "reused-past.docx": "Too large to show", "bigpic.docx": "shows"}
+
+
+def make_attacks(d: pathlib.Path) -> None:
+    dense = lambda n: "<w:p/>" * n  # noqa: E731
+    raw_docx(d / "main-as-png.docx", {"word/media/document.png": doc_xml(dense(25_000_000))}, main="word/media/document.png")
+    raw_docx(d / "main-as-png-5m.docx", {"word/media/document.png": doc_xml(dense(5_000_000))}, main="word/media/document.png")
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    styles = f'<?xml version="1.0" encoding="UTF-8"?><w:styles {w}>' + '<w:style w:type="paragraph" w:styleId="S"><w:rPr>' + "<w:b/>" * 1_200_000 + "</w:rPr></w:style></w:styles>"
+    numbering = f'<?xml version="1.0" encoding="UTF-8"?><w:numbering {w}><w:abstractNum w:abstractNumId="0">' + "<w:lvl/>" * 1_200_000 + "</w:abstractNum></w:numbering>"
+    header = f'<?xml version="1.0" encoding="UTF-8"?><w:hdr {w}>' + dense(1_200_000) + "</w:hdr>"
+    notes = f'<?xml version="1.0" encoding="UTF-8"?><w:footnotes {w}><w:footnote w:id="1">' + dense(1_200_000) + "</w:footnote></w:footnotes>"
+    for name, typ, target, xml, sect in (("styles-as-png.docx", "styles", "media/styles.png", styles, ""),
+                                         ("numbering-as-bin.docx", "numbering", "embeddings/numbering.bin", numbering, ""),
+                                         ("header-as-png.docx", "header", "media/header.png", header, '<w:headerReference w:type="default" r:id="rIdX"/>'),
+                                         ("footnotes-as-font.docx", "footnotes", "fonts/notes.odttf", notes, "")):
+        raw_docx(d / name, {"word/document.xml": doc_xml(para("x"), sect), "word/_rels/document.xml.rels": rels_xml([("rIdX", typ, target)]),
+                            "word/" + target: xml})
+    raw_docx(d / "unicode-path.docx", {"word/media/x.png": doc_xml(dense(3_000_000))}, unicode_path={"word/media/x.png": "word/document.xml"})
+    raw_docx(d / "entries.docx", {"word/document.xml": doc_xml(para("x")), **{f"e/{i}": b"" for i in range(65_000)}})
+    for name, n in (("pictures.docx", PICTURE_COUNT_MAX + 500), ("pictures-ok.docx", PICTURE_COUNT_MAX - 50)):
+        pics = {f"word/media/p{i}.png": png(2, 2 + i % 7) + bytes(i.to_bytes(4, "big")) for i in range(n)}
+        raw_docx(d / name, {"word/document.xml": doc_xml("".join(picture(f"r{i}") for i in range(n))),
+                            "word/_rels/document.xml.rels": rels_xml([(f"r{i}", "image", f"media/p{i}.png") for i in range(n)]), **pics})
+    # the densest under the tag limit, in the document and in the styles
+    docx(d / "dense.docx", dense(TAGS_MAX - 1000))
+    raw_docx(d / "dense-styles.docx", {"word/document.xml": doc_xml(para("x")), "word/_rels/document.xml.rels": rels_xml([("rIdS", "styles", "styles.xml")]),
+                                       "word/styles.xml": styles.replace("<w:b/>" * 1_200_000, "<w:b/>" * (TAGS_MAX - 1000))})
+    # a header of 400 paragraphs repeated on 300 pages; one 48 KB picture shown 380 times (about 24 MB of page, just
+    # under its limit) and 400 times (past it); one picture of 15 MB
+    pages = "".join(para(f"page {i}") + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' for i in range(300))
+    raw_docx(d / "headers.docx", {"word/document.xml": doc_xml(pages, '<w:headerReference w:type="default" r:id="rIdH"/>'),
+                                  "word/_rels/document.xml.rels": rels_xml([("rIdH", "header", "header1.xml")]),
+                                  "word/header1.xml": f'<?xml version="1.0" encoding="UTF-8"?><w:hdr {w}>' + "".join(para(f"head {i}") for i in range(400)) + "</w:hdr>"})
+    pic = png(2, 2) + os.urandom(48_000)
+    for name, n, data in (("reused.docx", 380, pic), ("reused-past.docx", 400, pic), ("bigpic.docx", 1, png(2, 2) + os.urandom(15_000_000))):
+        raw_docx(d / name, {"word/document.xml": doc_xml(picture("rP") * n), "word/_rels/document.xml.rels": rels_xml([("rP", "image", "media/p.png")]),
+                            "word/media/p.png": data})
+
+
 def make_samples(roots: pathlib.Path) -> None:
     d = roots / DIR
     d.mkdir(parents=True, exist_ok=True)
@@ -111,15 +199,15 @@ def make_samples(roots: pathlib.Path) -> None:
     docx(d / "big.docx", para("x"), parts={"word/media/noise.bin": os.urandom(21 * 1024 * 1024)}, stored=True)
     (d / "broken.docx").write_bytes(os.urandom(40_000))
     # a long real document (about 300 pages); one past the tag limit (1.3 M paragraphs, 45 MB of XML), refused
-    # before parsing; and the densest one under it (990 000 empty paragraphs), refused at the node limit
+    # before parsing; the densest ones under it are in make_attacks
     long_text = "Every line of this invented chapter is filler text for the long document check, written once. "
     docx(d / "long.docx", "".join(para(f"{i}. {long_text * 3}", "Heading1" if i % 40 == 1 else "") for i in range(1, 6001)))
     docx(d / "many.docx", "<w:p><w:r><w:t>x</w:t></w:r></w:p>" * 1_300_000)
-    docx(d / "dense.docx", "<w:p/>" * 990_000)
+    make_attacks(d)
     (d / "notes.txt").write_text("just text\n")
     other = roots / "other/docs"
     other.mkdir(parents=True, exist_ok=True)
-    for n in ("report.docx", "hostile.docx", "bomb.docx", "big.docx", "broken.docx", "long.docx", "many.docx", "dense.docx", "notes.txt"):
+    for n in ("report.docx", "hostile.docx", "bomb.docx", "big.docx", "broken.docx", "long.docx", "many.docx", "notes.txt", *ATTACKS, *DENSE):
         shutil.copy(d / n, other / n)
 
 
@@ -165,8 +253,11 @@ async def run(width: int, height: int, how: str, p) -> None:
     browser = await p.chromium.launch(executable_path=CHROME)
     ctx = await browser.new_context(viewport={"width": width, "height": height},
                                     extra_http_headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "dev@localhost"})
+    # the longest pause: the longest long task, and the longest gap between two 10 ms timers
     await ctx.add_init_script("""window.__longest = 0; try { new PerformanceObserver(l => { for (const e of l.getEntries())
-        window.__longest = Math.max(window.__longest, e.duration); }).observe({ type: "longtask", buffered: true }); } catch {}""")
+        window.__longest = Math.max(window.__longest, e.duration); }).observe({ type: "longtask", buffered: true }); } catch {}
+        window.__gap = 0; let last = performance.now();
+        (function tick() { const n = performance.now(); window.__gap = Math.max(window.__gap, n - last); last = n; setTimeout(tick, 10); })();""")
     page = await ctx.new_page()
     js: list[str] = []
     reqs: list[str] = []
@@ -251,25 +342,39 @@ async def run(width: int, height: int, how: str, p) -> None:
         }
         return out; }""", srcdoc)
     ok(not acting and "javascript:" not in srcdoc, f"{tag}: the frame's page holds no script, form, frame, link target or handler ({acting[:5]})")
-    ok(not [m for m in console if "Content Security Policy" in m], f"{tag}: nothing even tried to load ({[m for m in console if 'Content Security Policy' in m][:2]})")
+    # A CSS url() kept in a style is not removed: the frame's CSP refuses it (and the console says so),
+    # so the line above, not this one, is the proof that nothing is fetched.
+    csp = [m for m in console if "Content Security Policy" in m]
+    ok(not csp, f"{tag}: the hostile sample gives the CSP nothing to refuse ({csp[:2]})")
     await page.screenshot(path=str(OUT / f"{tag}-2-hostile.png"))
     await back_to_list(page, wide)
 
-    # A long document shows; one past the node limit ends in "cannot show", both in bounded time.
-    for name in ("long.docx", "many.docx", "dense.docx"):
-        await page.evaluate("() => { window.__longest = 0; }")
+    # A long document shows; one past the tag limit, the attacks on the limits and the densest
+    # documents under them end in "cannot show" or show, each in bounded time and with short pauses.
+    for name in ("long.docx", "many.docx", *ATTACKS, *DENSE):
+        want = "shows" if name == "long.docx" else ATTACKS.get(name) or DENSE.get(name) or "Too large to show"
+        wanted = lambda done: any(w in done for w in want.split("|"))  # noqa: E731
+        await page.evaluate("() => { window.__longest = 0; window.__gap = 0; }")
         t0 = await page.evaluate("() => performance.now()")
         await open_file(page, name)
-        if name == "long.docx":
-            await frame_el.wait_for(timeout=60_000)
-            await fr.get_by_text("6000. Every line", exact=False).first.wait_for(timeout=60_000)
-            done = "shows"
-        else:
-            done = await state_text(page)
+        try:
+            if want == "shows":
+                await frame_el.wait_for(timeout=60_000)
+            elif want == EITHER:
+                await page.locator("iframe[data-viewer=docx], [data-viewer-state]").first.wait_for(timeout=60_000)
+            if want == "shows" or want == EITHER and await frame_el.count():
+                await fr.locator("section.docx").first.wait_for(timeout=60_000)
+                if name == "long.docx":
+                    await fr.get_by_text("6000. Every line", exact=False).first.wait_for(timeout=60_000)
+                done = "shows"
+            else:
+                done = await state_text(page)
+        except Exception as e:  # noqa: BLE001
+            done = f"neither shown nor refused ({str(e).splitlines()[0]})"
         secs = (await page.evaluate("() => performance.now()") - t0) / 1000
-        longest = await page.evaluate("() => window.__longest") / 1000
-        want = "shows" if name == "long.docx" else "Too large to show"
-        ok(want in done and secs < LIMIT_S, f"{tag}: {name} → {done.split(' / ')[0]} in {secs:.1f} s (longest pause {longest:.1f} s)")
+        await page.wait_for_timeout(1000)  # the frame's layout, after it is shown
+        longest = await page.evaluate("() => Math.max(window.__longest, window.__gap)")
+        ok(wanted(done) and secs < LIMIT_S and longest < PICTURE_PAUSE_MS.get(name, PAUSE_MS), f"{tag}: {name} → {done.split(' / ')[0]}{'' if wanted(done) else ' (want ' + want + ')'} in {secs:.1f} s, longest pause {longest:.0f} ms")
         await page.screenshot(path=str(OUT / f"{tag}-3-{name}.png"))
         await back_to_list(page, wide)
 

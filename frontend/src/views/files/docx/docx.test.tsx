@@ -6,8 +6,8 @@ import { cannotShowText } from "../filesModel";
 import { VIEWERS } from "../viewers";
 import { convertDocx } from "./convert";
 import DocxViewer from "./docx";
-import { checkDirectory, checkZip, cleanNodes, DocxError, DOCX_MAX, FRAME_CSP, framePage, UNPACK_MAX, zipDirectory } from "./docxModel";
-import { claimSize, makeDocx, para, picture, PNG } from "./testDocx";
+import { checkDirectory, checkZip, cleanNodes, DocxError, DOCX_MAX, ENTRIES_MAX, FRAME_CSP, framePage, PICTURE_COUNT_MAX, UNPACK_MAX, XML_MAX, zipDirectory } from "./docxModel";
+import { claimSize, makeDocx, NS, para, picture, PNG, rawZip, unicodePath } from "./testDocx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,6 +57,46 @@ describe("the zip check before parsing", () => {
     const z = await makeDocx("<w:p/>".repeat(3000));
     expect(await why(checkZip(z, 2000))).toBe("too-large");
     expect(await why(checkZip(z, 4000))).toBe("ok");
+  });
+  it.each(["word/media/document.png", "word/media/styles.png", "word/embeddings/numbering.bin", "word/media/header1.png", "word/fonts/notes.odttf", "x.ttf"])(
+    "counts the tags of XML named like a picture, font or embedded file (%s)",
+    async (name) => {
+      const JSZip = (await import("jszip")).default;
+      const xml = `<?xml version="1.0"?>\n<w:document ${NS}><w:body>${"<w:p/>".repeat(3000)}</w:body></w:document>`;
+      for (const bom of ["", "﻿  \n"]) {
+        const z = await new JSZip().file(name, bom + xml).generateAsync({ type: "uint8array", compression: "DEFLATE" });
+        expect(await why(checkZip(z, 2000))).toBe("too-large");
+        const stored = await new JSZip().file(name, bom + xml).generateAsync({ type: "uint8array" });
+        expect(await why(checkZip(stored, 2000))).toBe("too-large");
+      }
+    },
+  );
+  it("does not count a real picture's bytes as tags, whatever its name", async () => {
+    const JSZip = (await import("jszip")).default;
+    const pic = Uint8Array.from([...PNG, ...new Uint8Array(5000).fill(60)]);
+    const z = await new JSZip().file("word/document.xml", pic).file("word/media/a.png", pic).generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    expect(await why(checkZip(z, 2000))).toBe("ok");
+  });
+  it("refuses XML past its byte limit by content, whatever its name", async () => {
+    const JSZip = (await import("jszip")).default;
+    const z = await new JSZip().file("word/media/big.png", "<a>" + "x".repeat(XML_MAX)).generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    expect(await why(checkZip(z))).toBe("too-large");
+  }, 30_000);
+  it("refuses names that could be read two ways: a Unicode-path field, a local name unlike the directory's, non-ASCII, twice", async () => {
+    const xml = "<w:document/>";
+    expect(await why(checkZip(rawZip([{ name: "word/media/x.png", data: xml }])))).toBe("ok");
+    expect(await why(checkZip(rawZip([{ name: "word/media/x.png", data: xml, extra: unicodePath("word/document.xml") }])))).toBe("broken");
+    expect(await why(checkZip(rawZip([{ name: "word/media/x.png", data: xml, localName: "word/document.xm" }])))).toBe("broken");
+    expect(await why(checkZip(rawZip([{ name: "word/media/\xc3\xa9.png", data: xml }])))).toBe("broken");
+    expect(await why(checkZip(rawZip([{ name: "a.xml", data: xml }, { name: "a.xml", data: xml }])))).toBe("broken");
+  });
+  it("refuses a zip of more entries than the limit, before unpacking them", async () => {
+    const many = Array.from({ length: ENTRIES_MAX + 1 }, (_, i) => ({ name: `e/${i}`, data: "" }));
+    expect(await why(checkZip(rawZip(many.slice(0, ENTRIES_MAX))))).toBe("ok");
+    const e = await checkZip(rawZip(many)).catch((x: DocxError) => x);
+    expect(e).toBeInstanceOf(DocxError);
+    expect((e as DocxError).why).toBe("too-large");
+    expect(cannotShowText({ why: "page-too-large", what: (e as DocxError).what }).text).toContain("more than 2,000 parts");
   });
   it("refuses random bytes, a cut-off zip and a directory moved away from its end record", async () => {
     expect(await why(checkZip(crypto.getRandomValues(new Uint8Array(5000))))).toBe("broken");
@@ -160,6 +200,18 @@ describe("convertDocx", () => {
     expect(await why(convertDocx(z2.buffer as ArrayBuffer))).toBe("too-large");
     expect(performance.now() - t0).toBeLessThan(20_000);
   }, 30_000);
+  it("refuses more distinct pictures than the limit, and says so", async () => {
+    const n = PICTURE_COUNT_MAX + 1;
+    const rels = Array.from({ length: n }, (_, i) => ({ id: `r${i}`, type: "image", target: `media/p${i}.png` }));
+    const parts = Object.fromEntries(rels.map((_, i) => [`word/media/p${i}.png`, Uint8Array.from([...PNG, i & 0xff, i >> 8])]));
+    const z = await makeDocx(rels.map((r) => picture(r.id)).join(""), rels, parts);
+    const e = await convertDocx(z.buffer as ArrayBuffer).catch((x: DocxError) => x);
+    expect(e).toBeInstanceOf(DocxError);
+    expect((e as DocxError).why).toBe("too-large");
+    expect(cannotShowText({ why: "page-too-large", what: (e as DocxError).what }).text).toContain(`more than ${PICTURE_COUNT_MAX} pictures`);
+    const fewer = await makeDocx(rels.slice(0, 50).map((r) => picture(r.id)).join(""), rels.slice(0, 50), parts);
+    expect(await why(convertDocx(fewer.buffer as ArrayBuffer))).toBe("ok");
+  }, 60_000);
   it("reads a picture used many times once", async () => {
     const z = await makeDocx(Array.from({ length: 50 }, () => picture("rIdImg")).join(""), [{ id: "rIdImg", type: "image", target: "media/dot.png" }], { "word/media/dot.png": PNG });
     const read = vi.spyOn(FileReader.prototype, "readAsDataURL");
