@@ -17,6 +17,8 @@ export type Features = {
   libreoffice?: Feature & { bin?: string; formats?: string[]; note?: string };
   // poppler's pdftoppm and pdfinfo, which draw PDFs in the sandbox (absent from an older backend)
   poppler?: Feature & { bin?: string };
+  // ffmpeg and ffprobe, which stream videos the browser cannot play, in the sandbox (absent from an older backend)
+  ffmpeg?: Feature & { bin?: string; note?: string };
 };
 export type FeatureName = keyof Features;
 export type Instance = {

@@ -19,7 +19,7 @@ from panescope import sandbox
 from panescope.config import Settings
 from panescope.files import pdf
 from panescope.main import create_app
-from panescope.routers.files import SERVE_HEADERS
+from panescope.routers.files import PDF_HEADERS, SERVE_HEADERS
 from tests.conftest import ORIGIN, SECRET
 
 GOOD = {"X-Panescope-Secret": SECRET}
@@ -103,7 +103,10 @@ def page(c, path, n="1", size="1200", headers=GOOD, **params):
 
 
 def has_serve_headers(r):
-    return all(r.headers.get(k) == v for k, v in SERVE_HEADERS.items())
+    """The file routes' headers, but revalidated on every use (``PDF_HEADERS``)."""
+    assert {k: v for k, v in PDF_HEADERS.items() if k != "Cache-Control"} == \
+        {k: v for k, v in SERVE_HEADERS.items() if k != "Cache-Control"}
+    return all(r.headers.get(k) == v for k, v in PDF_HEADERS.items())
 
 
 def audits(caplog, action):
@@ -143,6 +146,35 @@ def test_a_page_is_a_bounded_png_with_a_fixed_argv(c, root, monkeypatch, caplog)
     assert len(audits(caplog, "files.pdf.page")) == 2 and len(audits(caplog, "files.pdf")) == 1
     (root / "report.pdf").write_bytes(b"%PDF-1.7 changed, longer")  # another size and time: read again
     assert page(c, "report.pdf", "2", "1600").status_code == 200 and len(fake.pages()) == 3
+
+
+def test_a_rewritten_pdf_never_shows_old_pages_from_the_browser(c, root, monkeypatch, caplog):
+    """Both answers are revalidated on every use (no-cache) and name the file's version as their ETag:
+    unchanged, the browser's copy is used (304, nothing drawn); rewritten, the page is drawn again."""
+    caplog.set_level(logging.INFO, logger="panescope.audit")
+    fake = Fake(monkeypatch)
+    (root / "r.pdf").write_bytes(b"%PDF-1.7 first")
+    gets = (lambda h: info(c, "r.pdf", headers=h), lambda h: page(c, "r.pdf", "1", "800", headers=h))
+    tags = []
+    for get in gets:
+        r = get(GOOD)
+        assert r.status_code == 200 and r.headers["cache-control"] == "private, no-cache"
+        tag = r.headers["etag"]
+        tags.append(tag)
+        same = get({**GOOD, "If-None-Match": tag})
+        assert same.status_code == 304 and same.headers["etag"] == tag and has_serve_headers(same)
+        assert get({**GOOD, "If-None-Match": '"other", W/' + tag}).status_code == 304
+        assert get({**GOOD, "If-None-Match": '"other"'}).status_code == 200
+    n = len(fake.jobs)
+    assert n == 2  # pdfinfo once, the page once: the 304s ran nothing
+    os.utime(root / "r.pdf", ns=(1, 1))  # rewritten (here: only its time changes)
+    for get, tag in zip(gets, tags):
+        r = get({**GOOD, "If-None-Match": tag})
+        assert r.status_code == 200 and r.headers["etag"] != tag
+    assert len(fake.jobs) == n + 2
+    # an error is never kept by the browser either
+    r = page(c, "r.pdf", "9", "800")
+    assert r.status_code == 416 and r.headers["cache-control"] == "private, no-cache"
 
 
 @pytest.mark.parametrize("name", ["--help.pdf", "-f.pdf", "-opw x.pdf", "a b;$(touch x).pdf", "-scale-to.pdf"])

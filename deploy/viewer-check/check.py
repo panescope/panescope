@@ -189,10 +189,11 @@ async def run(width: int, height: int, how: str, p) -> None:
     await a.evaluate("a => a.pause()")
     await back_to_list(page, wide)
 
-    # 7. Files that cannot be shown: plain words and the download.
-    cases = [("broken.webm", "Cannot play this video"), ("clip.mkv", "Browsers do not play .mkv files")]
+    # 7. Files that cannot be shown: plain words and the download. A broken video goes to the server's
+    # converter, which cannot read it either (mkv and avi that play: video.py).
+    cases = [("broken.webm", "ffmpeg could not read it")]
     if how == "projects":
-        cases += [("clip.avi", "Browsers do not play .avi files"), ("huge.png", "Files over 20 MiB"),
+        cases += [("huge.png", "Files over 20 MiB"),
                   ("data.bin", "Binary file"), ("paper.pdf", "The server could not read it"), ("big.txt", "Files over 2 MiB")]
     for name, want in cases:
         await open_file(page, name)

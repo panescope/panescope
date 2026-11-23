@@ -1,19 +1,30 @@
 // Video and audio on /raw: the browser's own player, which asks for ranges as it
-// plays and seeks. An error the browser reports ends in "cannot show"; silence is
-// not guessed at (a video whose sound format the browser lacks plays mute).
-import { useState } from "react";
+// plays and seeks. A video the browser reports an error on goes to the server's
+// converter (video/: ffmpeg in a sandbox); a sound it cannot play ends in "cannot
+// show". Silence is not guessed at (a video whose sound format the browser lacks
+// plays mute).
+import { lazy, Suspense, useState } from "react";
 import { Music } from "lucide-react";
 import { filesApi } from "../../api/files";
 import { fileKind } from "./filesModel";
 import { CannotShowPanel, type ViewerProps } from "./CannotShow";
 
-export default function MediaViewer({ rel, name, download, onFail }: ViewerProps) {
+const Streamed = lazy(() => import("./video/video"));
+
+export default function MediaViewer(props: ViewerProps) {
+  const { rel, name, download, onFail } = props;
   const video = fileKind(name) === "video";
   const [failed, setFailed] = useState(false);
   const fail = () => {
     setFailed(true);
-    onFail();
+    if (!video) onFail();
   };
+  if (failed && video)
+    return (
+      <Suspense fallback={<p className="p-4 text-sm text-slate-500">Loading player…</p>}>
+        <Streamed {...props} />
+      </Suspense>
+    );
   if (failed) return <CannotShowPanel c={{ why: "media", video }} download={download} />;
   const src = filesApi.rawUrl(rel);
   return video ? (

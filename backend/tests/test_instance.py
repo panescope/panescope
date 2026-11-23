@@ -164,7 +164,7 @@ def test_endpoint_shape(monkeypatch):
     assert d["roots"] == [{"name": os.path.basename(os.environ["PANESCOPE_PROJECTS_ROOT"]),
                            "path": os.environ["PANESCOPE_PROJECTS_ROOT"]}]
     assert set(d["features"]) == {"tmux", "netdata", "gpu", "docker", "vscode", "git", "bwrap", "libreoffice",
-                                 "poppler"}
+                                 "poppler", "ffmpeg"}
     assert c.get("/api/instance?recheck=1", headers=GOOD).status_code == 200
     assert c.get("/api/instance?recheck=maybe", headers=GOOD).status_code == 422
 

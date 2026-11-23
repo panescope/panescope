@@ -45,8 +45,9 @@ each of its processes is killed): everything in the scope ends, and the scope is
 
 The runner knows nothing about formats: a job is a fixed argv, a fixed input name, extra read-only
 system paths, a few environment values, files to place in ``/tmp`` before the start, and limits. The
-callers (``files/convert.py`` today) pick the program and read the output through
-:meth:`Run.read_output`, which never follows a link the program left.
+callers (``files/convert.py``, ``files/pdf.py``, ``files/video.py``) pick the program and read the
+output through :meth:`Run.read_output`, which never follows a link the program left, or, for a
+:class:`Stream`, from the program's standard output while it runs (the only other way out).
 """
 from __future__ import annotations
 
@@ -551,26 +552,107 @@ async def run(job: Job, input_fd: int, work_dir: str | os.PathLike) -> AsyncIter
         await asyncio.to_thread(_remove_tree, run_dir)
 
 
-async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str) -> Run:
+class Stream:
+    """A run whose program writes to standard output, read while it runs (a video stream): the same
+    sandbox, caps, watch and kills as :func:`run`. :meth:`start` launches it; :meth:`read` gives
+    the next bytes (``b""`` at the end); :meth:`close` kills it if it still runs, waits for it and
+    removes its folder; :meth:`result` raises :class:`Missing` or :class:`Failed` once it ended."""
+
+    def __init__(self, job: Job, input_fd: int, work_dir: str | os.PathLike) -> None:
+        self.job, self.input_fd, self.work_dir = job, input_fd, work_dir
+        self._task: asyncio.Future | None = None
+        self._reader: asyncio.StreamReader | None = None
+        self._transport: asyncio.BaseTransport | None = None
+        self._dir: str | None = None
+
+    async def start(self) -> None:
+        t = tools()
+        os.makedirs(self.work_dir, mode=0o700, exist_ok=True)
+        self._dir = tempfile.mkdtemp(prefix="stream-", dir=self.work_dir)
+        os.mkdir(os.path.join(self._dir, "tmp"), 0o700)
+        os.mkdir(os.path.join(self._dir, "out"), 0o700)
+        r, w = os.pipe()
+        try:
+            self._reader = asyncio.StreamReader(limit=1 << 20)
+            self._transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(self._reader), os.fdopen(r, "rb", buffering=0))
+        except BaseException:
+            os.close(w)
+            raise
+        # _execute owns w from here: it closes it once the program has it (or did not start).
+        self._task = asyncio.ensure_future(_execute(t, self.job, self.input_fd, self._dir, stdout_fd=w))
+
+    async def read(self, n: int = 1 << 16) -> bytes:
+        assert self._reader is not None
+        return await self._reader.read(n)
+
+    @property
+    def done(self) -> bool:
+        return self._task is not None and self._task.done()
+
+    async def result(self) -> None:
+        """Wait for the run's end; :class:`Missing` or :class:`Failed` as :func:`run` raises them."""
+        assert self._task is not None
+        await asyncio.shield(self._task)
+
+    async def close(self) -> None:
+        """Kill the run if it still runs (its whole scope), wait for that, remove its folder."""
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(task)
+            if not task.cancelled():
+                task.exception()  # retrieved: never logged as "never retrieved"
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
+        if self._dir is not None:
+            d, self._dir = self._dir, None
+            await asyncio.to_thread(_remove_tree, d)
+
+
+async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str, stdout_fd: int | None = None) -> Run:
+    """One run in ``run_dir``. ``stdout_fd``: the write end of a pipe for the program's standard
+    output (closed here once the program holds it); without it the output goes to ``/dev/null``."""
     lim = job.limits
     loop = asyncio.get_running_loop()
     deadline = loop.time() + lim.wall
-    filt = seccomp_filter()
-    seccomp_fd = os.memfd_create("panescope-seccomp", os.MFD_CLOEXEC)
-    os.write(seccomp_fd, filt)
-    os.lseek(seccomp_fd, 0, os.SEEK_SET)
-    r_status, w_status = os.pipe()
-    # The go pipe: the start step's standard input. Only this process holds its write end (close-on-exec),
-    # so a refusal, a cancel or the service's death all end in end-of-file, and nothing runs.
-    r_go, w_go = os.pipe()
-    dirs = [os.open(os.path.join(run_dir, d), os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            for d in ("tmp", "out")]
+    try:
+        filt = seccomp_filter()
+        seccomp_fd = os.memfd_create("panescope-seccomp", os.MFD_CLOEXEC)
+    except BaseException:
+        if stdout_fd is not None:
+            os.close(stdout_fd)
+        raise
+    opened = [seccomp_fd]
+    try:
+        os.write(seccomp_fd, filt)
+        os.lseek(seccomp_fd, 0, os.SEEK_SET)
+        r_status, w_status = os.pipe()
+        opened += [r_status, w_status]
+        # The go pipe: the start step's standard input. Only this process holds its write end
+        # (close-on-exec), so a refusal, a cancel or the service's death all end in end-of-file, and
+        # nothing runs.
+        r_go, w_go = os.pipe()
+        opened += [r_go, w_go]
+        dirs = []
+        for d in ("tmp", "out"):
+            dirs.append(os.open(os.path.join(run_dir, d), os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC))
+            opened.append(dirs[-1])
+    except BaseException:
+        for fd in opened:
+            os.close(fd)
+        if stdout_fd is not None:
+            os.close(stdout_fd)
+        raise
     proc: asyncio.subprocess.Process | None = None
     try:
         argv = build_argv(t, job, input_fd, w_status, *dirs, seccomp_fd)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, stdin=r_go, stdout=asyncio.subprocess.DEVNULL,
+                *argv, stdin=r_go, stdout=asyncio.subprocess.DEVNULL if stdout_fd is None else stdout_fd,
                 stderr=asyncio.subprocess.PIPE, env=_scope_env(),
                 pass_fds=(input_fd, w_status, *dirs, seccomp_fd), start_new_session=True)
         except OSError as e:
@@ -578,6 +660,8 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str) -> Run:
     finally:
         for fd in (w_status, *dirs, r_go, seccomp_fd):
             os.close(fd)
+        if stdout_fd is not None:  # the program holds its own copy now (or never started)
+            os.close(stdout_fd)
         if proc is None:
             os.close(r_status)
             os.close(w_go)

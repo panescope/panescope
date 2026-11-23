@@ -14,8 +14,8 @@ const shell = { dark: false, narrow: false, health: { recheck: () => undefined }
 const entry = (name: string, size: number): Entry => ({ name, type: "file", size, mtime: 0, mode: "rw-r--r--", hidden: false });
 
 describe("the viewer's kinds and texts", () => {
-  it("has a lazy viewer for images, TIFF, HEIC, video, audio, PDF, Excel, Word and the old Office files only, and text kinds go to the editor", () => {
-    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "doc", "docx", "heic", "image", "pdf", "sheet", "tiff", "video", "xls"]);
+  it("has a lazy viewer for images, TIFF, HEIC, video (also mkv and avi), audio, PDF, Excel, Word and the old Office files only, and text kinds go to the editor", () => {
+    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "doc", "docx", "heic", "image", "pdf", "sheet", "tiff", "transcode", "video", "xls"]);
     expect(VIEWERS.video).toBe(VIEWERS.audio);
     for (const n of ["a.txt", "README.md", "d.csv", "d.tsv", "Makefile"]) expect(isTextKind(fileKind(n))).toBe(true);
     for (const n of ["a.png", "a.webm", "a.opus", "a.pdf", "a.mkv", "a.xlsx", "a.heic"]) expect(isTextKind(fileKind(n))).toBe(false);
@@ -71,7 +71,7 @@ describe("FileViewer", () => {
   const state = () => host.querySelector("[data-viewer-state]");
   const download = () => host.querySelector<HTMLAnchorElement>("a[download]");
 
-  it("plays a video on /raw and ends an error in the cannot-show state with the download", async () => {
+  it("plays a video on /raw, and on an error asks the server's converter", async () => {
     await show("clips/run.webm");
     await vi.waitFor(() => expect(host.querySelector("video")).not.toBeNull());
     const v = host.querySelector("video")!;
@@ -79,9 +79,14 @@ describe("FileViewer", () => {
     expect(v.hasAttribute("controls")).toBe(true);
     expect(v.getAttribute("preload")).toBe("metadata");
     expect(calls).toEqual([]); // no text read for media
-    await act(async () => void v.dispatchEvent(new Event("error")));
-    expect(host.querySelector("video")).toBeNull();
-    expect(state()?.textContent).toContain("Cannot play this video");
+    await act(async () => {
+      v.dispatchEvent(new Event("error"));
+      await import("./video/video");
+    });
+    await vi.waitFor(() => expect(host.querySelector("[data-video-loading]")).not.toBeNull());
+    expect(host.querySelector('video[src^="/api/files/raw"]')).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(/^\/api\/files\/video\?path=clips%2Frun\.webm&start=0&can=/);
     expect(download()?.getAttribute("href")).toBe("/api/files/download?path=clips%2Frun.webm");
   });
 
@@ -92,13 +97,16 @@ describe("FileViewer", () => {
     expect(state()?.textContent).toContain("Cannot play this sound");
   });
 
-  it("shows mkv and avi, which have no viewer, as cannot-show, without reading the file", async () => {
-    for (const [rel, title] of [["film.mkv", "Cannot play this video"], ["old.avi", "Cannot play this video"]]) {
-      await show(rel!);
-      expect(state()?.textContent).toContain(title);
+  it("sends mkv and avi, which no browser plays, to the server's converter, never reading the file itself", async () => {
+    for (const rel of ["film.mkv", "old.avi"]) {
+      await act(async () => {
+        await show(rel);
+        await import("./video/video");
+      });
+      await vi.waitFor(() => expect(host.querySelector("[data-video-loading]")).not.toBeNull());
       expect(download()).not.toBeNull();
     }
-    expect(calls).toEqual([]);
+    expect(calls.map((c) => c.split("&")[0])).toEqual(["/api/files/video?path=film.mkv", "/api/files/video?path=old.avi"]);
   });
 
   it("sends an image over the /raw limit to cannot-show before loading it", async () => {

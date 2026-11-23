@@ -26,7 +26,7 @@ from typing import Awaitable, Callable
 import httpx
 
 from . import __version__, config, expiry, sandbox
-from .files import convert, pdf
+from .files import convert, pdf, video
 from .system import memory
 from .tmux import cli
 
@@ -165,6 +165,7 @@ PROBES: dict[str, Probe] = {
     "tmux": probe_tmux, "netdata": probe_netdata, "gpu": probe_gpu,
     "docker": probe_docker, "vscode": probe_vscode, "git": probe_git,
     "bwrap": sandbox.probe, "libreoffice": convert.probe, "poppler": pdf.probe,
+    "ffmpeg": video.probe,
 }
 
 

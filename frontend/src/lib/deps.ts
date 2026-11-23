@@ -82,4 +82,12 @@ export const DEPS: Record<FeatureName, DepInfo> = {
       { text: "They are looked for in /usr/local/bin, /usr/bin and /bin, and run only in the sandbox." },
     ],
   },
+  ffmpeg: {
+    title: "FFmpeg (ffmpeg, ffprobe)",
+    enables: "videos the browser cannot play (.mkv, .avi, other codecs) in the file viewer, converted as they play in the sandbox",
+    steps: [
+      { text: "Install FFmpeg with your package manager, e.g.", cmd: "sudo apt install ffmpeg" },
+      { text: "It needs the libx264 and aac encoders (most builds have them). It is looked for in /usr/local/bin, /usr/bin and /bin, runs only in the sandbox, and only on the CPU." },
+    ],
+  },
 };

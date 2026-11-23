@@ -387,6 +387,7 @@ export function mockInstance(degraded: boolean): Instance {
           bwrap: off("bwrap (bubblewrap) not found"),
           libreoffice: off("LibreOffice (soffice) not found"),
           poppler: off("pdftoppm and pdfinfo (poppler) not found in /usr/local/bin, /usr/bin or /bin"),
+          ffmpeg: off("ffmpeg and ffprobe not found in /usr/local/bin, /usr/bin or /bin"),
         }
       : {
           tmux: { ok: true, version: "3.8", need: "3.8", bin: "/usr/local/bin/tmux", active: true, detail: null },
@@ -398,6 +399,7 @@ export function mockInstance(degraded: boolean): Instance {
           bwrap: { ok: true, bin: "/usr/bin/bwrap" },
           libreoffice: { ok: true, bin: "/usr/lib/libreoffice/program/soffice", formats: [".doc", ".xls"] },
           poppler: { ok: true, bin: "/usr/bin/pdftoppm" },
+          ffmpeg: { ok: true, bin: "/usr/bin/ffmpeg" },
         },
     checked: Math.floor(Date.now() / 1000),
     timezone: "Etc/UTC",

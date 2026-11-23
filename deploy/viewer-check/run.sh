@@ -8,8 +8,10 @@
 # "functions" (the table's filters, search, statistics and large files; about 400 MB of samples),
 # "sheet" (Excel workbooks), "docx" (Word documents, a hostile one included),
 # "raster" (TIFF and HEIC, and hostile files of both), "convert" (old .doc and .xls through
-# LibreOffice in the sandbox; needs LibreOffice and bwrap here) or "pdf" (PDFs drawn by poppler in
-# the sandbox, hostile ones included; needs poppler and bwrap here).
+# LibreOffice in the sandbox; needs LibreOffice and bwrap here), "pdf" (PDFs drawn by poppler in
+# the sandbox, hostile ones included; needs poppler and bwrap here) or "video" (mkv, avi and codecs
+# the browser lacks, streamed through ffmpeg in the sandbox; needs ffmpeg and bwrap here, and Google
+# Chrome for H.264; it waits once for a paused stream's 60 s, so it takes several minutes).
 #
 # Env: PYTHON, a Python with Playwright (default python3; with Pillow for "raster"); Chromium from
 # ~/.cache/ms-playwright unless PANESCOPE_CHROME names one. Needs ffmpeg for the samples, and

@@ -19,7 +19,9 @@ Both answer Range requests (206, 416 when unsatisfiable) and carry ``SERVE_HEADE
 every answer. ``/convert`` sends an old Office file's converted copy (``files/convert.py``: LibreOffice
 in the sandbox of ``sandbox.py``), whole, as an attachment, with ``SERVE_HEADERS`` too. ``/pdf`` and
 ``/pdf/page`` give a PDF's page count and one page at a time as a picture (``files/pdf.py``: poppler
-in the same sandbox), with ``SERVE_HEADERS``.
+in the same sandbox), with ``SERVE_HEADERS``, revalidated on every use (``PDF_HEADERS``: a rewritten
+PDF never shows old pages). ``/video`` and ``/video/stream`` stream a video the browser cannot play
+through ``ffmpeg`` in the same sandbox (``files/video.py``), with ``SERVE_HEADERS`` and no caching.
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ from starlette.requests import ClientDisconnect
 from .. import sandbox
 from ..files import convert
 from ..files import pdf
+from ..files import video
 from ..files import ops
 from ..files import paths
 from ..files.paths import PathError, last_component
@@ -62,7 +65,7 @@ async def select_root(root: str | None = Query(None, max_length=255)) -> None:
 async def lifespan(app):
     """Merged into the app lifespan: the converters' folder is emptied at start, and every converter
     still running is killed at stop."""
-    for mod in (convert, pdf):
+    for mod in (convert, pdf, video):
         try:
             await asyncio.to_thread(mod.reset)
         except OSError as e:  # never stops the service; the folder is made again on first use
@@ -173,10 +176,10 @@ def _slots(app) -> sandbox.Slots:
     return s
 
 
-def _cross_site(request: Request) -> JSONResponse | None:
+def _cross_site(request: Request, headers: dict[str, str] = SERVE_HEADERS) -> JSONResponse | None:
     """Converters start only for the panel's own page (or a typed address), never for another site."""
     if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
-        return _error(ops.FileOpError(403, "cross-site request refused"), SERVE_HEADERS)
+        return _error(ops.FileOpError(403, "cross-site request refused"), headers)
     return None
 
 
@@ -246,20 +249,34 @@ def _pdf_slots(app) -> sandbox.Slots:
     return s
 
 
+# The PDF routes' answers name the file's version (root, path, inode, size and time) as their ETag and
+# are revalidated on every use: a page kept by the browser is shown again only while the file is
+# unchanged (304), never an old page of a rewritten file.
+PDF_HEADERS = {**SERVE_HEADERS, "Cache-Control": "private, no-cache"}
+
+
 def _pdf_error(e: pdf.PdfError) -> JSONResponse:
-    return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), SERVE_HEADERS)
+    return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), PDF_HEADERS)
+
+
+def _unchanged(request: Request, etag: str) -> Response | None:
+    """304 when the browser's copy names this version of the file."""
+    given = request.headers.get("if-none-match", "")
+    if etag in (t.strip().removeprefix("W/") for t in given.split(",")):
+        return Response(status_code=304, headers={**PDF_HEADERS, "ETag": etag})
+    return None
 
 
 async def _pdf_open(request: Request, path: str):
     """What both PDF routes check first: the same site, a ``.pdf`` name, then the file opened under the
     confinement of ``/download``. A response when refused, else ``(fd, stat, key)``."""
-    if (refused := _cross_site(request)) is not None:
+    if (refused := _cross_site(request, PDF_HEADERS)) is not None:
         return refused
     try:
         pdf.target(last_component(path) if path else "")
     except pdf.PdfError as e:
         return _pdf_error(e)
-    res = await _call(ops.open_input, path, pdf.INPUT_MAX, headers=SERVE_HEADERS)
+    res = await _call(ops.open_input, path, pdf.INPUT_MAX, headers=PDF_HEADERS)
     if isinstance(res, JSONResponse):
         return res
     fd, st = res
@@ -275,17 +292,20 @@ async def pdf_info(request: Request, path: str = PATH_Q):
     if isinstance(res, Response):
         return res
     fd, st, key = res
+    etag = f'"{key}"'
     try:
+        if (same := _unchanged(request, etag)) is not None:
+            return same
         data = await _while_connected(request, pdf.info(
             fd, key, _pdf_slots(request.app),
             lambda: audit(request, "files.pdf", path=path, bytes=st.st_size)), f"reading the PDF {path!r}")
     except _Gone:
-        return Response(status_code=499, headers=SERVE_HEADERS)
+        return Response(status_code=499, headers=PDF_HEADERS)
     except pdf.PdfError as e:
         return _pdf_error(e)
     finally:
         os.close(fd)
-    return JSONResponse(data, headers=SERVE_HEADERS)
+    return JSONResponse(data, headers={**PDF_HEADERS, "ETag": etag})
 
 
 @api.get("/pdf/page")
@@ -303,19 +323,198 @@ async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Quer
     if isinstance(res, Response):
         return res
     fd, st, key = res
+    etag = f'"{key}-{n}-{px}"'
     try:
+        if (same := _unchanged(request, etag)) is not None:
+            return same
         data = await _while_connected(request, pdf.picture(
             fd, key, n, px, _pdf_slots(request.app),
             lambda: audit(request, "files.pdf", path=path, bytes=st.st_size),
             lambda: audit(request, "files.pdf.page", path=path, page=n, size=px)),
             f"drawing page {n} of {path!r}")
     except _Gone:
-        return Response(status_code=499, headers=SERVE_HEADERS)
+        return Response(status_code=499, headers=PDF_HEADERS)
     except pdf.PdfError as e:
         return _pdf_error(e)
     finally:
         os.close(fd)
-    return Response(data, media_type="image/png", headers={**SERVE_HEADERS, "Content-Disposition": "inline"})
+    return Response(data, media_type="image/png",
+                    headers={**PDF_HEADERS, "ETag": etag, "Content-Disposition": "inline"})
+
+
+VIDEO_HEADERS = {**SERVE_HEADERS, "Cache-Control": "no-store"}
+VIDEO_INPUT_MAX = 1 << 62  # a player reads as it plays: no size limit
+IDLE_CHECK = 1.0           # seconds between checks of a stream's last sending
+
+
+def _video_slots(app) -> sandbox.Slots:
+    s = getattr(app.state, "video_slots", None)
+    if s is None:
+        s = app.state.video_slots = sandbox.Slots(video.PROBE_SLOTS, video.PROBE_QUEUE)
+    return s
+
+
+def _video_streams(app) -> video.Streams:
+    s = getattr(app.state, "video_streams", None)
+    if s is None:
+        s = app.state.video_streams = video.Streams(video.STREAMS)
+    return s
+
+
+def _video_error(e: video.VideoError) -> JSONResponse:
+    return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), VIDEO_HEADERS)
+
+
+async def _video_open(request: Request, path: str):
+    """What both video routes check first, as the PDF routes: a response when refused, else ``(fd, stat, key)``."""
+    if (refused := _cross_site(request, VIDEO_HEADERS)) is not None:
+        return refused
+    try:
+        video.target(last_component(path) if path else "")
+    except video.VideoError as e:
+        return _video_error(e)
+    res = await _call(ops.open_input, path, VIDEO_INPUT_MAX, headers=VIDEO_HEADERS)
+    if isinstance(res, JSONResponse):
+        return res
+    fd, st = res
+    return fd, st, video.file_key(paths.current_root_name(), path, st)
+
+
+@api.get("/video")
+async def video_plan(request: Request, path: str = PATH_Q, start: str | None = Query(None, max_length=32),
+                     can: str | None = Query(None, max_length=256)):
+    """How a video the browser cannot play will be streamed from ``start`` (seconds): its length, its
+    codecs, whether each stream is copied or encoded for a browser that plays the codecs named in
+    ``can``, and the time the stream really starts at (``ffprobe`` in the sandbox). Errors carry
+    ``why``: ``missing`` (``missing`` = ``bwrap`` or ``ffmpeg``), ``busy``, ``slow``, ``broken``,
+    ``start``, ``can``, ``kind``. Each start of ``ffprobe`` is audited."""
+    try:
+        s, cans = video.start_time(start), video.can_play(can)
+    except video.VideoError as e:
+        return _video_error(e)
+    res = await _video_open(request, path)
+    if isinstance(res, Response):
+        return res
+    fd, st, key = res
+    try:
+        data = await _while_connected(request, video.start_plan(
+            fd, key, s, cans, _video_slots(request.app),
+            lambda: audit(request, "files.video", path=path, bytes=st.st_size),
+            lambda: audit(request, "files.video.keyframe", path=path, start=s)), f"reading the video {path!r}")
+    except _Gone:
+        return Response(status_code=499, headers=VIDEO_HEADERS)
+    except video.VideoError as e:
+        return _video_error(e)
+    finally:
+        os.close(fd)
+    return JSONResponse(data, headers=VIDEO_HEADERS)
+
+
+class _VideoStream(Response):
+    """The stream's answer: the first bytes, then whatever ``ffmpeg`` makes. It ends, and ``ffmpeg``
+    with it, when ``ffmpeg`` ends, the request goes away, nothing was sent for ``video.IDLE`` seconds
+    (the browser stopped reading), or a newer start on the same id asks it to stop."""
+
+    def __init__(self, live: video.Live, done: "_Done") -> None:
+        # As Starlette's StreamingResponse: no body, so no Content-Length (the length is not known).
+        self.status_code, self.media_type, self.background, self.body = 200, "video/mp4", None, None
+        self.init_headers({**VIDEO_HEADERS, "Content-Disposition": "inline"})
+        self.live, self.done = live, done
+
+    async def __call__(self, scope, receive, send) -> None:
+        loop = asyncio.get_running_loop()
+        last = [loop.time()]
+
+        async def pump() -> None:
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            chunk = self.live.first
+            while chunk:
+                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                last[0] = loop.time()
+                chunk = await self.live.read()
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        async def gone() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        async def idle() -> None:
+            while loop.time() - last[0] < video.IDLE:
+                await asyncio.sleep(IDLE_CHECK)
+            log.info("a video stream sent nothing for %g s; ended", video.IDLE)
+
+        tasks = [asyncio.ensure_future(t) for t in (pump(), gone(), idle(), self.done.stop.wait())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            for t in tasks:
+                with contextlib.suppress(BaseException):
+                    await t
+            await self.live.close()
+            self.done.release()
+
+
+@api.get("/video/stream")
+async def video_stream(request: Request, path: str = PATH_Q, id: str | None = Query(None, max_length=64),
+                       start: str | None = Query(None, max_length=32), can: str | None = Query(None, max_length=256)):
+    """The video as fragmented MP4 made by ``ffmpeg`` in the sandbox from ``start`` (the time
+    ``/video`` answered), for player ``id``. At most ``video.STREAMS`` ids at once (503 ``busy``); a
+    new start on a running id replaces it (409 ``replaced`` to the request it replaced, if that had
+    not begun). Errors as ``/video``, and ``memory``, ``id``. Each start of ``ffmpeg`` is audited."""
+    try:
+        sid, s, cans = video.stream_id(id), video.start_time(start), video.can_play(can)
+    except video.VideoError as e:
+        return _video_error(e)
+    res = await _video_open(request, path)
+    if isinstance(res, Response):
+        return res
+    fd, st, key = res
+    streams = _video_streams(request.app)
+    entry = None
+    try:
+        inf = await _while_connected(request, video.info(
+            fd, key, _video_slots(request.app), lambda: audit(request, "files.video", path=path, bytes=st.st_size)),
+            f"reading the video {path!r}")
+        if inf.duration is not None and s >= inf.duration:
+            raise video.VideoError(416, "start", f"start is past the end ({inf.duration:g} s)", duration=inf.duration)
+        p = video.plan(inf, cans)
+        try:
+            entry = await streams.claim(sid)
+        except video.Busy:
+            raise video.VideoError(503, "busy", f"{video.STREAMS} videos are playing already; stop one, or try again shortly") from None
+        audit(request, "files.video.stream", path=path, start=s, video=p.video, audio=p.audio)
+        live = await _while_connected(request, video.open_stream(fd, inf, p, s, entry.stop), f"the video stream of {path!r}")
+    except video.Replaced:
+        if entry is not None:
+            streams.release(sid, entry)
+        return _video_error(video.VideoError(409, "replaced", "a newer start of this player replaced this one"))
+    except _Gone:
+        if entry is not None:
+            streams.release(sid, entry)
+        return Response(status_code=499, headers=VIDEO_HEADERS)
+    except video.VideoError as e:
+        if entry is not None:
+            streams.release(sid, entry)
+        return _video_error(e)
+    except BaseException:
+        if entry is not None:
+            streams.release(sid, entry)
+        raise
+    finally:
+        os.close(fd)  # ffmpeg holds its own copy (bound into the sandbox) while it runs
+    return _VideoStream(live, _Done(streams, sid, entry))
+
+
+class _Done:
+    """A stream's slot: ``stop`` set by a newer start on its id; ``release`` frees the slot."""
+
+    def __init__(self, streams: video.Streams, sid: str, entry: video.Entry) -> None:
+        self.streams, self.sid, self.entry, self.stop = streams, sid, entry, entry.stop
+
+    def release(self) -> None:
+        self.streams.release(self.sid, self.entry)
 
 
 @api.get("/raw")

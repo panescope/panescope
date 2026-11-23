@@ -364,6 +364,20 @@ esac
 as_demo 'pgrep -u demo -x "pdftoppm|pdfinfo|bwrap|systemd-run" >/dev/null' && bad "a poppler process runs in the guest" || ok "no poppler process in the guest"
 as_demo 'rm -f ~/Projects/paper.pdf'
 
+step "a video the browser cannot play, without the sandbox: \"missing\", never a plain run of ffmpeg"
+# The base has no bubblewrap (ffmpeg may or may not be there): both video routes name what is missing.
+as_demo 'printf "not really a film" > ~/Projects/film.mkv'
+vi_=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/video?path=film.mkv&start=0&can=h264,aac"' 2>/dev/null)
+vs=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/video/stream?path=film.mkv&id=vmcheck01&start=0&can=h264,aac"' 2>/dev/null)
+inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
+nv=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["ffmpeg"]["ok"], f["ffmpeg"].get("detail") or f["ffmpeg"].get("note", ""))' "$inst" 2>/dev/null)
+case "$vi_|$vs" in
+  *'"why":"missing"'*' 503|'*'"why":"missing"'*' 503') ok "video without the sandbox: 503 missing on both routes (${vi_:0:110}); instance bwrap/ffmpeg: $nv" ;;
+  *) bad "video without the sandbox: $vi_ | $vs (instance: $nv)" ;;
+esac
+as_demo 'pgrep -u demo -x "ffmpeg|ffprobe|bwrap|systemd-run" >/dev/null' && bad "an ffmpeg process runs in the guest" || ok "no ffmpeg process in the guest"
+as_demo 'rm -f ~/Projects/film.mkv'
+
 step "the memory helper: installed the documented way, the cache cleared, busy, too soon, the refusals, the removal"
 # memory_guest.sh runs as root in the guest (root is ours only here); its full output is kept in OUT_DIR.
 vssh debian 'sudo install -D -m 755 /dev/stdin /opt/harness/memory_guest.sh' < "$here/memory_guest.sh"

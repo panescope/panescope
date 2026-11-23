@@ -22,4 +22,6 @@ export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType
   // old Office files, converted on the server and shown in the Word or sheet viewer (convert/)
   doc: convert,
   xls: convert,
+  // videos no browser plays (mkv, avi), converted on the server as they play (video/)
+  transcode: lazy(() => import("./video/video")),
 };
