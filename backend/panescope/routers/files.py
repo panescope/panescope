@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 from functools import partial
@@ -345,6 +346,28 @@ async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Quer
 VIDEO_HEADERS = {**SERVE_HEADERS, "Cache-Control": "no-store"}
 VIDEO_INPUT_MAX = 1 << 62  # a player reads as it plays: no size limit
 IDLE_CHECK = 1.0           # seconds between checks of a stream's last sending
+END_WAIT = 5.0             # seconds an ended stream waits to send its last chunk
+
+
+# A stream ended by the server (a newer start on its id, or IDLE) closes its answer with the last
+# chunk, so the browser sees a stream that stops. A browser that stopped reading cannot take that
+# chunk (uvicorn sends nothing until the socket drains), so after END_WAIT the answer returns with
+# the connection dropped on purpose, and uvicorn's "returned without completing response" for that
+# one request is expected, not a fault: this filter drops that line for it alone (the flag lives in
+# the request's own context; every other request still logs it).
+_DROPPED_ON_PURPOSE: contextvars.ContextVar[bool] = contextvars.ContextVar("panescope_video_dropped", default=False)
+_UNCOMPLETED = "ASGI callable returned without completing response"
+
+
+class _QuietDroppedStream(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (_DROPPED_ON_PURPOSE.get() and record.getMessage().startswith(_UNCOMPLETED))
+
+
+def _quiet_dropped_streams() -> None:
+    lg = logging.getLogger("uvicorn.error")
+    if not any(isinstance(f, _QuietDroppedStream) for f in lg.filters):
+        lg.addFilter(_QuietDroppedStream())
 
 
 def _video_slots(app) -> sandbox.Slots:
@@ -424,15 +447,18 @@ class _VideoStream(Response):
     async def __call__(self, scope, receive, send) -> None:
         loop = asyncio.get_running_loop()
         last = [loop.time()]
+        sent = {"start": False, "end": False}  # the answer's first and last message went out
 
         async def pump() -> None:
             await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            sent["start"] = True
             chunk = self.live.first
             while chunk:
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})
                 last[0] = loop.time()
                 chunk = await self.live.read()
             await send({"type": "http.response.body", "body": b"", "more_body": False})
+            sent["end"] = True
 
         async def gone() -> None:
             while (await receive())["type"] != "http.disconnect":
@@ -454,6 +480,23 @@ class _VideoStream(Response):
                     await t
             await self.live.close()
             self.done.release()
+        if not sent["end"]:
+            # ffmpeg has ended and the slot is free: close the answer itself (a cancelled send wrote
+            # nothing: the server writes only after the socket drains). A request that went away
+            # takes it at once; END_WAIT bounds a browser that stopped reading.
+            async def end() -> None:
+                if not sent["start"]:
+                    await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+                sent["end"] = True
+            try:
+                await asyncio.wait_for(end(), END_WAIT)
+            except asyncio.TimeoutError:
+                _quiet_dropped_streams()
+                _DROPPED_ON_PURPOSE.set(True)
+                log.info("a video stream's browser stopped reading; its connection is dropped")
+            except OSError:
+                pass
 
 
 @api.get("/video/stream")
@@ -461,12 +504,15 @@ async def video_stream(request: Request, path: str = PATH_Q, id: str | None = Qu
                        start: str | None = Query(None, max_length=32), can: str | None = Query(None, max_length=256)):
     """The video as fragmented MP4 made by ``ffmpeg`` in the sandbox from ``start`` (the time
     ``/video`` answered), for player ``id``. At most ``video.STREAMS`` ids at once (503 ``busy``); a
-    new start on a running id replaces it (409 ``replaced`` to the request it replaced, if that had
-    not begun). Errors as ``/video``, and ``memory``, ``id``. Each start of ``ffmpeg`` is audited."""
+    new start on a running id of the same signed-in user replaces it (409 ``replaced`` to the request
+    it replaced, if that had not begun); the same id from another user is another stream. Errors as
+    ``/video``, and ``memory``, ``id``. Each start of ``ffmpeg`` is audited."""
     try:
         sid, s, cans = video.stream_id(id), video.start_time(start), video.can_play(can)
     except video.VideoError as e:
         return _video_error(e)
+    # The gate set the identity (D24); a stream is the user's own, so a guessed id cannot end another's.
+    slot = (getattr(request.state, "identity", None) or "unknown", sid)
     res = await _video_open(request, path)
     if isinstance(res, Response):
         return res
@@ -481,36 +527,36 @@ async def video_stream(request: Request, path: str = PATH_Q, id: str | None = Qu
             raise video.VideoError(416, "start", f"start is past the end ({inf.duration:g} s)", duration=inf.duration)
         p = video.plan(inf, cans)
         try:
-            entry = await streams.claim(sid)
+            entry = await streams.claim(slot)
         except video.Busy:
             raise video.VideoError(503, "busy", f"{video.STREAMS} videos are playing already; stop one, or try again shortly") from None
         audit(request, "files.video.stream", path=path, start=s, video=p.video, audio=p.audio)
         live = await _while_connected(request, video.open_stream(fd, inf, p, s, entry.stop), f"the video stream of {path!r}")
     except video.Replaced:
         if entry is not None:
-            streams.release(sid, entry)
+            streams.release(slot, entry)
         return _video_error(video.VideoError(409, "replaced", "a newer start of this player replaced this one"))
     except _Gone:
         if entry is not None:
-            streams.release(sid, entry)
+            streams.release(slot, entry)
         return Response(status_code=499, headers=VIDEO_HEADERS)
     except video.VideoError as e:
         if entry is not None:
-            streams.release(sid, entry)
+            streams.release(slot, entry)
         return _video_error(e)
     except BaseException:
         if entry is not None:
-            streams.release(sid, entry)
+            streams.release(slot, entry)
         raise
     finally:
         os.close(fd)  # ffmpeg holds its own copy (bound into the sandbox) while it runs
-    return _VideoStream(live, _Done(streams, sid, entry))
+    return _VideoStream(live, _Done(streams, slot, entry))
 
 
 class _Done:
     """A stream's slot: ``stop`` set by a newer start on its id; ``release`` frees the slot."""
 
-    def __init__(self, streams: video.Streams, sid: str, entry: video.Entry) -> None:
+    def __init__(self, streams: video.Streams, sid: tuple[str, str], entry: video.Entry) -> None:
         self.streams, self.sid, self.entry, self.stop = streams, sid, entry, entry.stop
 
     def release(self) -> None:

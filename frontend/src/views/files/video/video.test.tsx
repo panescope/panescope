@@ -185,6 +185,40 @@ describe("the streamed video player", () => {
     await vi.waitFor(() => expect(video().getAttribute("src")).not.toBeNull());
     await fire("error");
     expect(await state()).toContain("could not stream it");
+    expect(calls.filter((c) => c.startsWith("/api/files/video/stream"))).toHaveLength(1); // asked why, once
+  });
+
+  it("says plainly when two other videos hold the server's streams, and tries again on a click", async () => {
+    let streamsBusy = true;
+    answer = (p) =>
+      p.startsWith("/api/files/video/stream")
+        ? json(streamsBusy ? 503 : 200, { detail: "2 videos are playing already", why: "busy" })
+        : json(200, PLAN(0));
+    await show("a.mkv");
+    await vi.waitFor(() => expect(player()).not.toBeNull());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-video-start]")!.click());
+    await vi.waitFor(() => expect(video().getAttribute("src")).not.toBeNull());
+    await fire("error"); // the browser's player says only "error": the page asks the stream route why
+    await vi.waitFor(() => expect(host.querySelector("[data-video-note]")).not.toBeNull());
+    const note = host.querySelector("[data-video-note]")!.textContent ?? "";
+    expect(note).toContain("busy with two other videos");
+    expect(note).not.toMatch(/broken|file/);
+    expect(host.querySelector("[data-viewer-state]")).toBeNull(); // the player stays
+    streamsBusy = false;
+    const before = plans().length;
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-video-retry]")!.click());
+    await vi.waitFor(() => expect(plans()).toHaveLength(before + 1));
+    await vi.waitFor(() => expect(host.querySelector("[data-video-note]")).toBeNull());
+  });
+
+  it("names the stream route's own refusal when a stream never started", async () => {
+    answer = (p) => (p.startsWith("/api/files/video/stream") ? json(422, { detail: "x", why: "memory" }) : json(200, PLAN(0)));
+    await show("a.mkv");
+    await vi.waitFor(() => expect(player()).not.toBeNull());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-video-start]")!.click());
+    await vi.waitFor(() => expect(video().getAttribute("src")).not.toBeNull());
+    await fire("error");
+    expect(await state()).toContain("more memory than the server allows");
   });
 
   it.each([

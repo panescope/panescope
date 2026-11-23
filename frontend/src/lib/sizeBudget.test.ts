@@ -1,4 +1,4 @@
-import { checkBudgets, staticClosure, type Manifest } from "./sizeBudget";
+import { checkBudgets, checkViewerBudgets, staticClosure, type Manifest } from "./sizeBudget";
 
 const manifest = (extra: Manifest = {}): Manifest => ({
   "index.html": {
@@ -132,5 +132,43 @@ describe("size budget", () => {
     const e = manifest();
     delete e["_markdown.js"];
     expect(checkBudgets(e, size).lines[0]).toMatch(/FAIL manifest is missing markdown/);
+  });
+});
+
+describe("viewer budgets", () => {
+  const viewers = ["video", "pdf", "convert", "docx", "sheet", "table", "tiff", "heic"];
+  const withViewers = (): Manifest => {
+    const m = manifest();
+    for (const v of viewers) m[`src/views/files/${v}.tsx`] = { file: `assets/${v}-abc.js`, name: v, isDynamicEntry: true, imports: ["index.html", "_react.js", "_shared.js", "_extra.js"] };
+    m["_extra.js"] = { file: "assets/extra-abc.js", name: "extra" };
+    m["src/views/files/FilesView.tsx"]!.dynamicImports!.push(...viewers.map((v) => `src/views/files/${v}.tsx`));
+    return m;
+  };
+  const assets = ["assets/docx.worker-A1.js", "assets/sheet.worker-B2.js", "assets/table.worker-C3.js", "assets/tiff.worker-D4.js", "assets/heic.worker-E5.js", "assets/libheif-F6.wasm", "assets/index.css"];
+  const vsize = (f: string) => (f.endsWith("-abc.js") ? 2_000 : f.includes(".worker-") ? 5_000 : f.endsWith(".wasm") ? 1_000_000 : size(f));
+
+  it("passes, counting only what /files does not already fetch", () => {
+    const r = checkViewerBudgets(withViewers(), vsize, assets);
+    expect(r.ok).toBe(true);
+    expect(r.lines).toContain("ok   video viewer 4.00 kB ≤ 25.00 kB (2 files beyond /files)");
+    expect(r.lines.some((l) => l.startsWith("ok   libheif.wasm 1000.00 kB"))).toBe(true);
+    expect(r.lines).toHaveLength(14);
+  });
+  it("fails over budget, on a missing or doubled name, and on a missing or doubled worker", () => {
+    expect(checkViewerBudgets(withViewers(), (f) => (f === "assets/video-abc.js" ? 24_000 : vsize(f)), assets).lines).toContain("FAIL video viewer 26.00 kB ≤ 25.00 kB (2 files beyond /files)");
+    expect(checkViewerBudgets(withViewers(), (f) => (f === "assets/tiff.worker-D4.js" ? 156_000 : vsize(f)), assets).ok).toBe(false);
+    const a = withViewers();
+    delete a["src/views/files/pdf.tsx"];
+    expect(checkViewerBudgets(a, vsize, assets).lines).toContain('FAIL viewer chunk "pdf": no chunk carries the name');
+    const b = withViewers();
+    b["_other.js"] = { file: "assets/video-def.js", name: "video" };
+    expect(checkViewerBudgets(b, vsize, assets).lines).toContain('FAIL viewer chunk "video": 2 chunks carry the name');
+    expect(checkViewerBudgets(withViewers(), vsize, assets.filter((f) => !f.endsWith(".wasm"))).lines).toContain("FAIL libheif.wasm: no file matches in dist/assets");
+    expect(checkViewerBudgets(withViewers(), vsize, [...assets, "assets/table.worker-Z9.js"]).ok).toBe(false);
+  });
+  it("fails when /files would fetch a viewer before a file is opened", () => {
+    const m = withViewers();
+    m["src/views/files/FilesView.tsx"]!.imports!.push("src/views/files/sheet.tsx");
+    expect(checkViewerBudgets(m, vsize, assets).lines).toContain("FAIL /, /projects or /files fetches the sheet viewer before a file is opened");
   });
 });

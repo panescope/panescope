@@ -2,9 +2,9 @@
 .mp4 whose codec the browser lacks (encoded to H.264 and AAC), all through ffmpeg in the sandbox, played
 and seeked with the page's own bar; a broken file and a playlist naming another file end in "cannot
 show" with the download; the video chunk loads only for these files; a new start on a player replaces
-its stream, a third player is refused while two play, a paused player's stream is ended after 60 s and
-asked again on play, and leaving a file leaves no ffmpeg running. run.sh drives it (third argument
-"video").
+its stream, a third player while two play gets a plain "busy" note and plays on "Try again" once a slot
+is free, a paused player's stream is ended after 60 s and asked again on play, leaving a file leaves no
+ffmpeg running, and the backend logs no ERROR line meanwhile. run.sh drives it (third argument "video").
 
     video.py samples ROOTS_DIR                     invented files under ROOTS_DIR/{projects,other}
     video.py run BASE_URL DEV_ENV OUT_DIR ROOTS_DIR
@@ -270,11 +270,23 @@ async def limits(p, exe: str | None) -> None:
     await start(pages[0])
     await start(pages[1])
     await pages[2].locator("[data-video-start]").click()
-    s = await cannot(pages[2])
-    ok("two other videos" in s, f"limits: a third player while two play → \"{s}\"")
+    note = pages[2].locator("[data-video-note]")
+    await note.wait_for(timeout=60_000)
+    s = (await note.inner_text()).replace("\n", " / ")
+    ok("busy with two other videos" in s and "broken" not in s and "file" not in s
+       and await pages[2].locator("[data-video-retry]").count() == 1
+       and await pages[2].locator("[data-viewer-state]").count() == 0,
+       f"limits: a third player while two play → a note with Try again, the player kept: \"{s}\"")
     ok(len(converters()) == 2, f"limits: two ffmpeg run ({len(converters())})")
     await pages[1].close()
     ok(await wait_until(lambda: len(converters()) == 1, 10), f"limits: a closed tab ends its ffmpeg ({len(converters())} left)")
+    await pages[2].locator("[data-video-retry]").click()  # a slot is free now: Try again plays
+    await pages[2].wait_for_function("""() => { const v = document.querySelector('[data-viewer=video-stream] video');
+        return v && v.currentTime > 1 && v.videoWidth > 0; }""", timeout=60_000)
+    ok(await pages[2].locator("[data-video-note]").count() == 0 and len(converters()) == 2,
+       f"limits: Try again after a slot freed plays, the note gone ({len(converters())} ffmpeg)")
+    await pages[2].close()
+    ok(await wait_until(lambda: len(converters()) == 1, 10), f"limits: that tab closed ends its ffmpeg ({len(converters())} left)")
     pg = pages[0]
     await pg.locator("[data-video-play]").click()  # pause
     before = (await player(pg))["pos"]
@@ -309,6 +321,9 @@ async def main() -> int:
             await run(1440, 900, "projects", p, CHROME, True)
         await limits(p, CHROMIUM)
     ok(unsandboxed() == [], f"no ffmpeg or ffprobe ran outside a sandbox ({unsandboxed()})")
+    log = OUT / "backend.log"  # run.sh sends the dev backend's output there
+    errors = [l for l in log.read_text(errors="replace").splitlines() if l.startswith("ERROR")] if log.exists() else ["no backend.log"]
+    ok(not errors, f"the backend logged no ERROR line over replaced, closed and idle-ended streams ({errors[:3]})")
     bad = [w for good, w in results if not good]
     print(f"\n{len(results) - len(bad)} of {len(results)} passed")
     return 1 if bad else 0

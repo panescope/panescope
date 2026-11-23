@@ -14,7 +14,8 @@ the routes say "missing" and nothing runs. Both read the file only through the d
 before anything is read.
 
 Each player names its stream with an id. At most ``STREAMS`` ids run at once; a new start on a
-running id replaces that id's ``ffmpeg``, so dragging the seek bar never runs into the limit. A
+running id of the same signed-in user replaces that id's ``ffmpeg``, so dragging the seek bar never
+runs into the limit. A
 stream has no total time limit: it is ended when it has sent nothing for ``IDLE`` seconds (a paused
 tab frees its slot, and the page asks again on play), when its request goes away, or at service stop.
 
@@ -32,8 +33,8 @@ import os
 import re
 import shutil
 from collections import OrderedDict
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import Callable
 
 from .. import config, sandbox
 
@@ -429,16 +430,18 @@ class Entry:
 
 
 class Streams:
-    """At most ``n`` stream ids at once; a new start on a running id replaces its run."""
+    """At most ``n`` stream ids at once; a new start on a running id replaces its run. The route keys
+    a stream by (signed-in identity, id), so a start can only replace a stream of the same user: a
+    guessed id of another user's player gets a slot of its own (or ``Busy``), never theirs."""
 
     def __init__(self, n: int = STREAMS) -> None:
         self.n = n
-        self._live: dict[str, Entry] = {}
+        self._live: dict[Hashable, Entry] = {}
 
     def __len__(self) -> int:
         return len(self._live)
 
-    async def claim(self, sid: str, wait: float = 10.0) -> Entry:
+    async def claim(self, sid: Hashable, wait: float = 10.0) -> Entry:
         old = self._live.get(sid)
         if old is None and len(self._live) >= self.n:
             raise Busy()
@@ -452,7 +455,7 @@ class Streams:
             raise Replaced()
         return entry
 
-    def release(self, sid: str, entry: Entry) -> None:
+    def release(self, sid: Hashable, entry: Entry) -> None:
         if self._live.get(sid) is entry:
             del self._live[sid]
         entry.ended.set()

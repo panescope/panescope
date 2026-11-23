@@ -526,14 +526,61 @@ def test_a_stream_that_sends_nothing_for_a_while_is_ended(root, monkeypatch):
     monkeypatch.setattr(video, "IDLE", 0.3)
     monkeypatch.setattr(files_routes, "IDLE_CHECK", 0.05)
 
+    monkeypatch.setattr(files_routes, "END_WAIT", 0.5)
+    quiet = files_routes._QuietDroppedStream()
+    line = logging.LogRecord("uvicorn.error", logging.ERROR, "", 0, "ASGI callable returned without completing response.", None, None)
+    other = logging.LogRecord("uvicorn.error", logging.ERROR, "", 0, "Exception in ASGI application\n", None, None)
+
     async def go():
         files_routes.paths._ROOT.set(None)
         state = type("S", (), {})()
         resp = await files_routes.video_stream(Req(state), path="film.mkv", id="aaaaaaaa", start="0", can="")
         sent = []
         t0 = time.monotonic()
-        await asyncio.wait_for(_serve(resp, sent, slow=asyncio.Event()), 3)  # the browser never reads
-        assert 0.25 < time.monotonic() - t0 < 2 and lives[0].closed.is_set() and len(state.video_streams) == 0
+
+        async def server_task():  # as uvicorn: the app, then its log line, in the request's own task
+            await _serve(resp, sent, slow=asyncio.Event())  # the browser never reads
+            assert quiet.filter(other)  # only that one line
+            return files_routes._DROPPED_ON_PURPOSE.get(), quiet.filter(line)
+        t = asyncio.ensure_future(server_task())
+        while not lives[0].closed.is_set():
+            await asyncio.sleep(0.01)
+        # ffmpeg and the slot are freed at IDLE, before the answer gives up on its last chunk
+        assert 0.25 < time.monotonic() - t0 < 1 and len(state.video_streams) == 0 and not t.done()
+        assert await asyncio.wait_for(t, 3) == (True, False)  # dropped on purpose: the line is not logged
+        assert time.monotonic() - t0 > 0.7
+        assert not files_routes._DROPPED_ON_PURPOSE.get() and quiet.filter(line)  # any other request still logs it
+    asyncio.run(go())
+
+
+def test_the_same_id_of_another_user_is_its_own_stream(root, monkeypatch):
+    lives = []
+    _route(monkeypatch, root, lives)
+
+    def req(state, who):
+        r = Req(state)
+        r.state.identity = who
+        return r
+
+    async def go():
+        files_routes.paths._ROOT.set(None)
+        state = type("S", (), {})()
+        call = lambda who: files_routes.video_stream(  # noqa: E731
+            req(state, who), path="film.mkv", id="aaaaaaaa", start="0", can="h264,aac")
+        a = await call("a@example.com")
+        sent_a = []
+        ta = asyncio.ensure_future(_serve(a, sent_a))
+        await asyncio.sleep(0.05)
+        b = await call("b@example.com")  # another user who guessed the id: a slot of its own
+        assert isinstance(b, files_routes._VideoStream) and len(state.video_streams) == 2
+        await asyncio.sleep(0.05)
+        assert not lives[0].closed.is_set() and not ta.done() and not a.done.stop.is_set()
+        c = await call("c@example.com")  # a third user: busy, and still nothing of a's ended
+        assert c.status_code == 503 and json.loads(c.body)["why"] == "busy" and not lives[0].closed.is_set()
+        a2 = await call("a@example.com")  # the same user and id: replaces a's stream
+        await asyncio.wait_for(ta, 2)
+        assert lives[0].closed.is_set() and isinstance(a2, files_routes._VideoStream) and not lives[1].closed.is_set()
+        assert sent_a[-1] == {"type": "http.response.body", "body": b"", "more_body": False}  # ended, not dropped
     asyncio.run(go())
 
 

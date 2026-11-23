@@ -152,3 +152,80 @@ export function checkBudgets(m: Manifest, size: (file: string) => number): Budge
   (sizes.markdown <= BUDGETS.markdown ? pass : fail)(`markdown chunk ${kb(sizes.markdown)} ≤ ${kb(BUDGETS.markdown)} (${m[markdown]!.file})`);
   return { ok, lines, sizes };
 }
+
+// The file viewers: each is a lazy chunk the browser fetches only when a file of its kind is
+// opened, and some run their parser in a worker (and HEIC a wasm build of libheif). Budgets in raw
+// bytes. A viewer's line is what opening it fetches beyond /files (its chunk and the static imports
+// /files does not already hold); a worker's line is its one file (a worker is bundled whole). Set at
+// about a quarter over the size of the first build that had them, rounded up to 5 kB (2 kB under
+// 10 kB); the libheif wasm at about a tenth over, since it changes only with a library upgrade.
+export const VIEWER_BUDGETS: Record<string, number> = {
+  video: 25_000, // 18.2 kB
+  pdf: 30_000, // 21.4 kB
+  convert: 15_000, // 11.1 kB
+  docx: 15_000, // 10.9 kB
+  sheet: 8_000, // 6.4 kB
+  table: 40_000, // 30.5 kB
+  tiff: 8_000, // 4.9 kB
+  heic: 8_000, // 4.9 kB
+};
+export const WORKER_BUDGETS: Record<string, number> = {
+  "docx.worker": 100_000, // 78.5 kB
+  "sheet.worker": 125_000, // 97.0 kB
+  "table.worker": 12_000, // 8.2 kB
+  "tiff.worker": 155_000, // 123.5 kB
+  "heic.worker": 120_000, // 92.8 kB
+  "libheif.wasm": 1_610_000, // 1 463.5 kB
+};
+
+/** `assets/<name>-<hash>.<ext>` → the files among `assetFiles` (paths relative to dist) for a budget key. */
+function assetsFor(assetFiles: string[], key: string): string[] {
+  const dot = key.lastIndexOf(".");
+  const [stem, ext] = key.endsWith(".wasm") ? [key.slice(0, dot), "wasm"] : [key, "js"];
+  const re = new RegExp(`^assets/${stem.replace(/\./g, "\\.")}-[A-Za-z0-9_-]+\\.${ext}$`);
+  return assetFiles.filter((f) => re.test(f));
+}
+
+/** Check the viewer and worker budgets; `assetFiles` lists every file under dist (relative paths). */
+export function checkViewerBudgets(m: Manifest, size: (file: string) => number, assetFiles: string[]): { ok: boolean; lines: string[] } {
+  const lines: string[] = [];
+  let ok = true;
+  const fail = (msg: string) => {
+    ok = false;
+    lines.push(`FAIL ${msg}`);
+  };
+  const pass = (msg: string) => lines.push(`ok   ${msg}`);
+  const kb = (n: number) => `${(n / 1000).toFixed(2)} kB`;
+
+  const entry = findKey(m, (c) => !!c.isEntry);
+  const files = findKey(m, (c) => c.name === "FilesView");
+  const projects = findKey(m, (c) => c.name === "ProjectsView");
+  if (!entry || !files || !projects) {
+    fail("manifest is missing the entry, FilesView or ProjectsView");
+    return { ok, lines };
+  }
+  const base = new Set([...staticClosure(m, entry), ...staticClosure(m, files)]);
+  const upFront = new Set([...base, ...staticClosure(m, projects)]);
+  for (const [name, budget] of Object.entries(VIEWER_BUDGETS)) {
+    const keys = Object.keys(m).filter((k) => m[k]!.name === name);
+    if (keys.length !== 1) {
+      fail(`viewer chunk "${name}": ${keys.length ? `${keys.length} chunks carry the name` : "no chunk carries the name"}`);
+      continue;
+    }
+    const k = keys[0]!;
+    if (upFront.has(k)) fail(`/, /projects or /files fetches the ${name} viewer before a file is opened`);
+    const own = [...staticClosure(m, k)].filter((x) => !base.has(x)).map((x) => m[x]!.file).filter(isJs);
+    const n = own.reduce((a, f) => a + size(f), 0);
+    (n <= budget ? pass : fail)(`${name} viewer ${kb(n)} ≤ ${kb(budget)} (${own.length} files beyond /files)`);
+  }
+  for (const [name, budget] of Object.entries(WORKER_BUDGETS)) {
+    const found = assetsFor(assetFiles, name);
+    if (found.length !== 1) {
+      fail(`${name}: ${found.length ? `${found.length} files match` : "no file matches"} in dist/assets`);
+      continue;
+    }
+    const n = size(found[0]!);
+    (n <= budget ? pass : fail)(`${name} ${kb(n)} ≤ ${kb(budget)} (${found[0]})`);
+  }
+  return { ok, lines };
+}

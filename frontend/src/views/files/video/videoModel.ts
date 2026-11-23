@@ -95,7 +95,10 @@ export function startParam(t: number, duration: number | null): string {
  * nothing for 60 s; a paused browser stops reading). */
 export const RESUME_AFTER_MS = 45_000;
 
-export type VideoWhy = "missing" | "busy" | "slow" | "broken" | "memory" | "start" | "kind" | "can" | "id" | "replaced" | "too-large";
+/** A player's stream refused because two other videos are streaming (the stream route's 503 "busy"). */
+export const STREAMS_BUSY = "The server is busy with two other videos. Stop one of them, then try again.";
+
+export type VideoWhy ="missing" | "busy" | "slow" | "broken" | "memory" | "start" | "kind" | "can" | "id" | "replaced" | "too-large";
 
 /** Plain words for a refusal of the server's plan. */
 export function videoFailText(why: VideoWhy | "stream" | "browser", extra?: string): { title: string; text: string } {
@@ -110,7 +113,7 @@ export function videoFailText(why: VideoWhy | "stream" | "browser", extra?: stri
     case "browser":
       return { title: "Cannot play this video here", text: `The server converts this file to ${extra ?? "H.264 video"}, which this browser does not play.${then}` };
     case "stream":
-      return { title: "Cannot play this video", text: `The server could not stream it: the file may be broken, or the server is busy with two other videos.${then}` };
+      return { title: "Cannot play this video", text: `The server could not stream it: the file may be broken.${then}` };
     default:
       return { title: "Cannot play this video", text: `ffmpeg could not read it: the file may be broken, or not what its name says.${then}` };
   }

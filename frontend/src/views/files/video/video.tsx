@@ -1,4 +1,4 @@
-// Videos the browser cannot play (.mkv, .avi, or a codec it lacks), its own lazy chunk. The server
+// Videos the browser cannot play (.mkv, .avi, or a codec it lacks), its own lazy chunk "video". The server
 // converts them as they play with ffmpeg in a sandbox (GET /api/files/video/stream: fragmented MP4,
 // each stream copied when this browser plays its codec, else H.264 and AAC). A stream cannot be
 // seeked by the browser, so the page keeps its own seek bar: a seek asks the server where a stream
@@ -15,7 +15,7 @@ import { MissingDep } from "../../../components/MissingDep";
 import { urlRoot } from "../../../lib/roots";
 import { Info, type ViewerProps } from "../CannotShow";
 import {
-  browserCodecs, clock, endedEarly, lacks, newStreamId, parsePlan, RESUME_AFTER_MS, startParam, videoFailText,
+  browserCodecs, clock, endedEarly, lacks, newStreamId, parsePlan, RESUME_AFTER_MS, startParam, STREAMS_BUSY, videoFailText,
   type VideoPlan, type VideoWhy,
 } from "./videoModel";
 
@@ -53,9 +53,30 @@ async function getPlan(rel: string, start: string, can: string, signal: AbortSig
   throw new ApiError(`HTTP ${r.status}`, r.status, "http");
 }
 
+function streamPath(rel: string, id: string, start: number, can: string): string {
+  return "/api/files/video/stream" + query({ path: rel, id, start: String(start), can });
+}
+
 function streamUrl(rel: string, id: string, start: number, can: string): string {
-  const path = "/api/files/video/stream" + query({ path: rel, id, start: String(start), can });
+  const path = streamPath(rel, id, start, can);
   return transport().fileUrl?.(path) ?? path;
+}
+
+// The player reports only "error", not the answer: ask the stream route once more and read its
+// refusal (`why`). A stream that does start is ended at once (the request is aborted after the
+// headers, and the server ends ffmpeg when its request goes away); null when nothing says why.
+async function streamRefusal(path: string): Promise<VideoWhy | null> {
+  const ctl = new AbortController();
+  try {
+    const r = await transport().fetch(path, { signal: ctl.signal });
+    if (r.ok || !(r.headers.get("content-type") ?? "").includes("json")) return null;
+    const b = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+    return b && typeof b.why === "string" ? (b.why as VideoWhy) : null;
+  } catch {
+    return null;
+  } finally {
+    ctl.abort();
+  }
 }
 
 type State =
@@ -134,6 +155,9 @@ function Player({ rel, can, first, onFail }: {
   const [muted, setMuted] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [retry, setRetry] = useState(false); // the note offers "Try again" (the server was busy)
+  const srcRef = useRef<string | null>(null);
+  srcRef.current = src;
   const progressed = useRef(false); // the current stream has shown a frame
   const dropped = useRef(false); // the current stream ended before the file's end
   const pausedAt = useRef<number | null>(null);
@@ -149,6 +173,7 @@ function Player({ rel, can, first, onFail }: {
       const ctl = (asking.current = new AbortController());
       setBusy(true);
       setNote(null);
+      setRetry(false);
       getPlan(rel, startParam(t, duration), can, ctl.signal).then(
         (r) => {
           if (ctl.signal.aborted) return;
@@ -225,8 +250,23 @@ function Player({ rel, can, first, onFail }: {
     if (!src) return;
     setBusy(false);
     setPlaying(false);
-    if (!progressed.current) return onFail(videoFailText("stream"));
-    dropped.current = true; // played, then the server ended it: play asks again from here
+    dropped.current = true; // play asks again from here
+    if (progressed.current) return; // played, then the server ended it
+    // No frame yet: the stream was refused or broken. Busy (two other videos streaming) is a note
+    // with "Try again"; another refusal or none says so in plain words.
+    const failed = src;
+    setBusy(true);
+    void streamRefusal(streamPath(rel, id, base, can)).then((why) => {
+      if (srcRef.current !== failed) return; // a newer start took over meanwhile
+      setBusy(false);
+      if (why === "busy") {
+        setNote(STREAMS_BUSY);
+        setRetry(true);
+        return;
+      }
+      if (why === "replaced") return;
+      onFail(why ? videoFailText(why === "missing" ? "broken" : why) : videoFailText("stream"));
+    });
   };
   const onEnded = () => {
     setPlaying(false);
@@ -273,8 +313,13 @@ function Player({ rel, can, first, onFail }: {
         {busy && <span className="pointer-events-none absolute rounded bg-black/60 px-2 py-1 text-xs text-white">Loading…</span>}
       </div>
       {note && (
-        <p className="bg-amber-50 px-3 py-1 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" role="status">
-          {note}
+        <p className="flex items-center gap-3 bg-amber-50 px-3 py-1 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-100" role="status" data-video-note>
+          <span>{note}</span>
+          {retry && (
+            <button type="button" onClick={() => startAt(positionRef.current, true)} className="rounded border border-amber-700/40 px-2 py-0.5 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/40" data-video-retry>
+              Try again
+            </button>
+          )}
         </p>
       )}
       <div className="flex items-center gap-2 bg-slate-900 px-2 py-1.5 text-xs text-slate-100">
