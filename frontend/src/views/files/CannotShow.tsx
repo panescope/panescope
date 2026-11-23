@@ -18,6 +18,10 @@ export function CannotShowPanel({ c, download }: { c: CannotShow; download: Reac
   return <Info title={title} text={text} action={download} />;
 }
 
+/** The checkered backdrop behind a picture (shows its transparent parts). */
+export const TILES =
+  "bg-[length:16px_16px] [background-image:linear-gradient(45deg,rgba(148,163,184,.15)_25%,transparent_25%,transparent_75%,rgba(148,163,184,.15)_75%),linear-gradient(45deg,rgba(148,163,184,.15)_25%,transparent_25%,transparent_75%,rgba(148,163,184,.15)_75%)] [background-position:0_0,8px_8px]";
+
 /** What every lazy viewer gets from the frame. */
 export type ViewerProps = {
   rel: string;

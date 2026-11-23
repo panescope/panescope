@@ -5,11 +5,13 @@
 #   deploy/viewer-check/run.sh OUT_DIR [PORT] [CHECK]   (build first: cd frontend && npm run build)
 #
 # CHECK: "check" (the default: images, video, audio, "cannot show"), "table" (CSV and TSV),
-# "functions" (the table's filters, search, statistics and large files; about 400 MB of samples)
-# "sheet" (Excel workbooks) or "docx" (Word documents, a hostile one included).
+# "functions" (the table's filters, search, statistics and large files; about 400 MB of samples),
+# "sheet" (Excel workbooks), "docx" (Word documents, a hostile one included) or
+# "raster" (TIFF and HEIC, and hostile files of both).
 #
-# Env: PYTHON, a Python with Playwright (default python3); Chromium from ~/.cache/ms-playwright
-# unless PANESCOPE_CHROME names one. Needs ffmpeg for the samples.
+# Env: PYTHON, a Python with Playwright (default python3; with Pillow for "raster"); Chromium from
+# ~/.cache/ms-playwright unless PANESCOPE_CHROME names one. Needs ffmpeg for the samples, and
+# ImageMagick with HEIC for "raster".
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$(mkdir -p "$1" && cd "$1" && pwd)"

@@ -14,8 +14,8 @@ const shell = { dark: false, narrow: false, health: { recheck: () => undefined }
 const entry = (name: string, size: number): Entry => ({ name, type: "file", size, mtime: 0, mode: "rw-r--r--", hidden: false });
 
 describe("the viewer's kinds and texts", () => {
-  it("has a lazy viewer for images, video, audio, Excel and Word only, and text kinds go to the editor", () => {
-    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "docx", "image", "sheet", "video"]);
+  it("has a lazy viewer for images, TIFF, HEIC, video, audio, Excel and Word only, and text kinds go to the editor", () => {
+    expect(Object.keys(VIEWERS).sort()).toEqual(["audio", "docx", "heic", "image", "sheet", "tiff", "video"]);
     expect(VIEWERS.video).toBe(VIEWERS.audio);
     for (const n of ["a.txt", "README.md", "d.csv", "d.tsv", "Makefile"]) expect(isTextKind(fileKind(n))).toBe(true);
     for (const n of ["a.png", "a.webm", "a.opus", "a.pdf", "a.mkv", "a.xlsx", "a.heic"]) expect(isTextKind(fileKind(n))).toBe(false);
@@ -31,6 +31,10 @@ describe("the viewer's kinds and texts", () => {
     expect(cannotShowText({ why: "media", video: false }).title).toBe("Cannot play this sound");
     expect(cannotShowText({ why: "broken-image" }).title).toBe("Cannot show this image");
     expect(cannotShowText({ why: "binary" }).title).toBe("Binary file");
+    expect(cannotShowText({ why: "picture", format: "TIFF", fail: { why: "pixels", w: 100000, h: 100000 } }).text).toContain("100,000 × 100,000 pixels; the panel draws images up to 50 megapixels.");
+    expect(cannotShowText({ why: "picture", format: "TIFF", fail: { why: "pages", n: 5000 } }).title).toBe("Too many pages");
+    expect(cannotShowText({ why: "picture", format: "HEIC", fail: { why: "broken" } }).text).toContain("could not read it as a HEIC image");
+    expect(cannotShowText({ why: "picture", format: "HEIC", fail: { why: "slow" } }).text).toContain("longer than 30 seconds");
   });
 });
 

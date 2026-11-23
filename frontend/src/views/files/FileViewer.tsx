@@ -1,7 +1,7 @@
 // The viewer / editor pane (D51–D53, D56, D60, D62). Text opens read-only
 // (Edit button → &edit=1), markdown renders with a Rendered / Source toggle,
 // other kinds open in their own lazy viewer (viewers.ts: images with fit / actual
-// size, video and audio on /raw), CSV and TSV open as a table with a Table / Text
+// size, video and audio on /raw, TIFF and HEIC on a canvas), CSV and TSV open as a table with a Table / Text
 // switch (table/), and a file nothing shows (no viewer, too large,
 // binary, broken) says why in plain words and offers the download. Saves carry
 // base = the loaded version; a 409 opens the ConflictDialog and the user's text
@@ -190,7 +190,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
     };
   }, [isTable, showEditor, rainbowDelim, fallback, dark]);
   const imageTooLarge = kind === "image" && size != null && size > RAW_IMAGE_MAX;
-  const showFit = kind === "image" && !imageTooLarge && !viewFailed;
+  const showFit = ((kind === "image" && !imageTooLarge) || kind === "tiff" || kind === "heic") && !viewFailed;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-white dark:bg-slate-900">

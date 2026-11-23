@@ -1,0 +1,71 @@
+// One TIFF page to RGBA with UTIF (utif2), after scanTiff has bounded the file. UTIF inflates a
+// deflate strip whole with pako; here that strip is inflated into at most its own size instead
+// (inflateCapped) and handed back to UTIF as uncompressed bytes, so its after-steps (byte order,
+// predictor) run unchanged. Runs in the TIFF worker.
+import { Inflate } from "fflate";
+import * as utif from "utif2";
+import { PictureError, type TiffPage } from "./rasterModel";
+
+type Ifd = Record<string, unknown> & { data?: Uint8Array; width?: number; height?: number };
+type Decompress = (img: Ifd, ifds: Ifd[], data: Uint8Array, off: number, len: number, cmpr: number, tgt: Uint8Array, toff: number, ...rest: unknown[]) => void;
+type Internals = {
+  _binLE: unknown;
+  _binBE: unknown;
+  _readIFD(bin: unknown, data: Uint8Array, offset: number, ifds: Ifd[], depth: number, prm: { parseMN: boolean; debug: boolean }): void;
+  decode: { _decompress: Decompress };
+  decodeImage(buf: ArrayBuffer, img: Ifd, ifds: Ifd[]): void;
+  toRGBA8(img: Ifd): Uint8Array;
+};
+// CommonJS: the object is the default export once bundled, the namespace itself elsewhere.
+const U = ((utif as { default?: unknown }).default ?? utif) as Internals;
+
+/**
+ * Inflate a zlib (or raw deflate) stream into at most `cap` bytes; stops as soon as the output
+ * would pass it (a stream that unpacks to more is cut, never held whole). 4 KiB in per step, so
+ * no step makes more than about 4 MiB.
+ */
+export function inflateCapped(src: Uint8Array, cap: number): Uint8Array {
+  const out = new Uint8Array(cap);
+  let n = 0;
+  let full = false;
+  const zlib = src.length >= 2 && (src[0]! & 0x0f) === 8 && ((src[0]! << 8) | src[1]!) % 31 === 0;
+  const inf = new Inflate((chunk) => {
+    const k = Math.min(chunk.length, cap - n);
+    out.set(chunk.subarray(0, k), n);
+    n += k;
+    if (k < chunk.length) full = true;
+  });
+  const body = zlib ? src.subarray(2) : src;
+  for (let i = 0; i < body.length && !full; i += 4096) {
+    try {
+      inf.push(body.subarray(i, i + 4096), i + 4096 >= body.length);
+    } catch {
+      break; // a broken stream keeps what it gave so far, as UTIF's own decoders do
+    }
+  }
+  return out.subarray(0, n);
+}
+
+let stripCap = 0;
+const plain = U.decode._decompress;
+U.decode._decompress = function (img, ifds, data, off, len, cmpr, tgt, toff, ...rest) {
+  if (cmpr !== 8 && cmpr !== 32946) return plain.call(this, img, ifds, data, off, len, cmpr, tgt, toff, ...rest);
+  const raw = inflateCapped(data.subarray(off, off + len), Math.max(0, Math.min(stripCap, tgt.length - toff)));
+  return plain.call(this, img, ifds, raw, 0, raw.length, 1, tgt, toff, ...rest);
+};
+
+/** Decode one page found by scanTiff: RGBA, page.w × page.h. */
+export function decodeTiffPage(buf: ArrayBuffer, page: TiffPage): Uint8Array {
+  const data = new Uint8Array(buf);
+  const list: Ifd[] = [];
+  U._readIFD(data[0] === 0x49 ? U._binLE : U._binBE, data, page.offset, list, 0, { parseMN: false, debug: false });
+  const ifd = list[0];
+  if (!ifd) throw new PictureError({ why: "broken" });
+  delete ifd.t271; // the camera maker steers UTIF to its raw-camera decoders
+  stripCap = page.cap;
+  U.decodeImage(buf, ifd, list);
+  if (!ifd.data || ifd.width !== page.w || ifd.height !== page.h) throw new PictureError({ why: "broken" });
+  const rgba = U.toRGBA8(ifd);
+  if (rgba.length !== page.w * page.h * 4) throw new PictureError({ why: "broken" });
+  return rgba;
+}

@@ -13,4 +13,7 @@ export const VIEWERS: Partial<Record<FileKind, LazyExoticComponent<ComponentType
   audio: media,
   sheet: lazy(() => import("./sheet/sheet")),
   docx: lazy(() => import("./docx/docx")),
+  // decoded in a worker and drawn on a canvas (raster/)
+  tiff: lazy(() => import("./raster/tiff")),
+  heic: lazy(() => import("./raster/heic")),
 };

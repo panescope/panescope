@@ -2,10 +2,7 @@
 // (scrolls both ways, never cut off at the top or left).
 import { useState } from "react";
 import { filesApi } from "../../api/files";
-import { CannotShowPanel, type ViewerProps } from "./CannotShow";
-
-const TILES =
-  "bg-[length:16px_16px] [background-image:linear-gradient(45deg,rgba(148,163,184,.15)_25%,transparent_25%,transparent_75%,rgba(148,163,184,.15)_75%),linear-gradient(45deg,rgba(148,163,184,.15)_25%,transparent_25%,transparent_75%,rgba(148,163,184,.15)_75%)] [background-position:0_0,8px_8px]";
+import { CannotShowPanel, TILES, type ViewerProps } from "./CannotShow";
 
 export default function ImageViewer({ rel, name, download, fit, onFail }: ViewerProps) {
   const [failed, setFailed] = useState(false);

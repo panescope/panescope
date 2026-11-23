@@ -5,6 +5,7 @@ import type { Entry } from "../../api/files";
 import { formatBytes } from "../../lib/format";
 import { rootParam, urlRoot } from "../../lib/roots";
 import { stickyQuery, withQuery } from "../../router";
+import type { Fail } from "./raster/rasterModel";
 
 const enc = new TextEncoder();
 const bytes = (s: string) => enc.encode(s).length;
@@ -195,7 +196,8 @@ export type CannotShow =
   | { why: "page-too-large"; what?: string } // a document whose converted page would pass the viewer's limits (what: which one, in words)
   | { why: "binary" }
   | { why: "broken-image" }
-  | { why: "media"; video: boolean }; // the browser reported an error on a video or a sound
+  | { why: "media"; video: boolean } // the browser reported an error on a video or a sound
+  | { why: "picture"; fail: Fail; format: "TIFF" | "HEIC" }; // the TIFF or HEIC decoder stopped
 
 /** The plain-words title and text of the "cannot show" state (the page always offers the download). */
 export function cannotShowText(c: CannotShow): { title: string; text: string } {
@@ -231,6 +233,16 @@ export function cannotShowText(c: CannotShow): { title: string; text: string } {
         title: c.video ? "Cannot play this video" : "Cannot play this sound",
         text: "The browser could not play it: the file may be broken, or use a format or codec this browser does not read. Download it to open it on your device.",
       };
+    case "picture": {
+      const f = c.fail;
+      const then = " Download it to open it on your device.";
+      if (f.why === "pixels")
+        return { title: "Too large to show", text: `This image is ${f.w.toLocaleString("en-US")} × ${f.h.toLocaleString("en-US")} pixels; the panel draws images up to 50 megapixels.${then}` };
+      if (f.why === "pages") return { title: "Too many pages", text: `This file has more than 1,000 pages; the panel shows files up to 1,000 pages.${then}` };
+      if (f.why === "slow") return { title: "Cannot show this image", text: `Reading it took longer than 30 seconds, so the panel stopped.${then}` };
+      if (f.why === "format") return { title: "Cannot show this image", text: `It uses a kind of ${c.format} the panel does not read (a camera's raw format, BigTIFF or an unusual compression).${then}` };
+      return { title: "Cannot show this image", text: `The panel could not read it as a ${c.format} image: the file may be broken.${then}` };
+    }
   }
 }
 
