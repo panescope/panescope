@@ -4,221 +4,251 @@ import { setTransport, transport, type Transport } from "../../../api/transport"
 import { Shell, type ShellCtx } from "../../../shell";
 import { cannotShowText } from "../filesModel";
 import { VIEWERS } from "../viewers";
-import { convertDocx } from "./convert";
 import DocxViewer from "./docx";
-import { checkDirectory, checkZip, cleanNodes, DocxError, DOCX_MAX, ENTRIES_MAX, FRAME_CSP, framePage, PICTURE_COUNT_MAX, UNPACK_MAX, XML_MAX, zipDirectory } from "./docxModel";
-import { claimSize, makeDocx, NS, para, picture, PNG, rawZip, unicodePath } from "./testDocx";
+import { CELLS_MAX, DOCX_MAX, DocxError, ENTRIES_MAX, FRAME_CSP, framePage, NODES_MAX, PARA_MAX, PICTURE_COUNT_MAX, renderDoc, TABLE_DEPTH, TEXT_MAX, UNPACK_MAX, weight, XML_MAX, type Doc, type Page, type Para, type Table } from "./docxModel";
+import { imageInfo, readDocx } from "./read";
+import { claimSize, docXml, makeDocx, para, picture, PNG, pngOf, relsXml, table, zip } from "./testDocx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const why = async (p: Promise<unknown>) => {
-  try {
-    await p;
-  } catch (e) {
-    if (e instanceof DocxError) return e.why;
-    throw e;
-  }
-  return "ok";
+const read = (z: Uint8Array) => readDocx(z.slice().buffer as ArrayBuffer);
+const docOf = (z: Uint8Array): Doc => {
+  const a = read(z);
+  if (!a.ok) throw new Error(`not read: ${a.why} ${a.what ?? ""}`);
+  return a.doc;
 };
+const textOf = (d: Doc) => JSON.stringify(d.blocks).match(/"t":"((?:[^"\\]|\\.)*)"/g)?.map((m) => JSON.parse(m.slice(4)) as string).join("") ?? "";
 
 /** What in the frame's page, parsed again as the frame parses it, could run, submit, navigate or fetch. */
-function acting(body: string): string[] {
-  const d = new DOMParser().parseFromString(framePage(body, false), "text/html");
+function acting(page: Page): string[] {
+  const d = new DOMParser().parseFromString(framePage(page, false), "text/html");
   const out: string[] = [];
   for (const el of d.querySelectorAll("*")) {
     const tag = el.localName.toLowerCase();
-    if (["script", "form", "input", "button", "iframe", "object", "embed", "link", "base", "frame", "textarea", "select"].includes(tag)) out.push(`<${tag}>`);
+    if (["script", "form", "input", "button", "iframe", "object", "embed", "link", "base", "frame", "textarea", "select", "svg", "math"].includes(tag)) out.push(`<${tag}>`);
     if (tag === "meta" && !d.head.contains(el)) out.push("<meta> in the body");
+    if (tag === "style" && !d.head.contains(el)) out.push("<style> in the body");
     for (const a of el.attributes) {
       const n = a.name.toLowerCase();
-      const picture = (n === "src" && tag === "img") || (n === "href" && tag === "image");
-      if (picture ? !a.value.startsWith("data:image/") : /^on|href$|^(src|action|formaction|srcset|background|poster|data)$/.test(n)) out.push(`${tag}[${n}=${a.value.slice(0, 40)}]`);
+      if (n === "src" && tag === "img" ? !/^data:image\/(png|jpeg|gif|webp);base64,/.test(a.value) : /^on|href$|^(src|action|formaction|srcset|background|poster|data)$/.test(n)) out.push(`${tag}[${n}=${a.value.slice(0, 40)}]`);
     }
   }
   return out;
 }
 
-describe("the zip check before parsing", () => {
-  it("passes a real document and reads its directory", async () => {
-    const z = await makeDocx(para("Hello"));
-    const names = (await checkZip(z)).map((e) => e.name);
-    expect(names).toContain("word/document.xml");
+describe("reading a .docx in the worker", () => {
+  it("reads text, headings, lists, a table, a link's address and a picture", () => {
+    const styles = `<?xml version="1.0"?><w:styles ${"xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""}><w:style w:styleId="H1"><w:name w:val="heading 1"/></w:style></w:styles>`;
+    const numbering = `<?xml version="1.0"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="7"/></w:num></w:numbering>`;
+    const item = (t: string) => para(t, "", '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>');
+    const z = makeDocx(
+      para("Report", "", '<w:pStyle w:val="H1"/>') +
+        para("bold red", '<w:b/><w:color w:val="C00000"/><w:sz w:val="28"/>') +
+        item("first") +
+        item("second") +
+        table([["north", "42"]], '<w:gridCol w:w="3000"/><w:gridCol w:w="1500"/>') +
+        `<w:p><w:hyperlink r:id="rW"><w:r><w:t>web</w:t></w:r></w:hyperlink></w:p>` +
+        picture("rImg"),
+      [
+        { id: "rS", type: "styles", target: "styles.xml" },
+        { id: "rN", type: "numbering", target: "numbering.xml" },
+        { id: "rW", type: "hyperlink", target: "https://example.invalid/", external: true },
+        { id: "rImg", type: "image", target: "media/dot.png" },
+      ],
+      { "word/styles.xml": styles, "word/numbering.xml": numbering, "word/media/dot.png": PNG },
+    );
+    const d = docOf(z);
+    expect(d.cut).toBe(false);
+    const [h, b, i1, i2, t, l, pic] = d.blocks as [Para, Para, Para, Para, Table, Para, Para];
+    expect(h).toMatchObject({ h: 1, r: [{ t: "Report" }] });
+    expect(d.fmts[(b.r[0] as { f: number }).f]).toEqual({ b: 1, c: "c00000", sz: 14 });
+    expect([i1.m, i2.m]).toEqual(["3.", "4."]);
+    expect(t).toMatchObject({ k: "t", cols: [200, 100], rows: [[{ b: [{ r: [{ t: "north" }] }] }, { b: [{ r: [{ t: "42" }] }] }]] });
+    expect(d.fmts[(l.r[0] as { f: number }).f]).toEqual({ a: "https://example.invalid/" });
+    expect(pic.r[0]).toEqual({ img: 0, w: 100, h: 100 });
+    expect(d.imgs[0]).toMatch(/^data:image\/png;base64,iVBOR/);
   });
-  it("refuses a directory that adds up past 200 MiB, before unpacking anything", async () => {
-    const z = claimSize(await makeDocx(para("Hello")), "word/document.xml", UNPACK_MAX + 1);
-    expect(() => checkDirectory(zipDirectory(z))).toThrow(DocxError);
-    expect(await why(checkZip(z))).toBe("unpacks-too-large");
+
+  it("refuses a zip that unpacks past 200 MiB before unpacking, a lying entry, random bytes and a zip without a document", () => {
+    expect(read(claimSize(makeDocx(para("x")), "word/document.xml", UNPACK_MAX + 1))).toEqual({ ok: false, why: "unpacks-too-large" });
+    expect(read(claimSize(makeDocx(para("x".repeat(200_000))), "word/document.xml", 1000))).toEqual({ ok: false, why: "broken" });
+    expect(read(crypto.getRandomValues(new Uint8Array(3000)))).toEqual({ ok: false, why: "broken" });
+    expect(read(zip({ "a.txt": "hello" }))).toEqual({ ok: false, why: "broken" });
   });
-  it("stops an entry that unpacks past the size its directory gives", async () => {
-    const z = claimSize(await makeDocx(para("x".repeat(200_000))), "word/document.xml", 1000);
-    expect(await why(checkZip(z))).toBe("broken");
-  });
-  it("refuses XML with more tags than the limit, however densely packed, before parsing", async () => {
-    const z = await makeDocx("<w:p/>".repeat(3000));
-    expect(await why(checkZip(z, 2000))).toBe("too-large");
-    expect(await why(checkZip(z, 4000))).toBe("ok");
-  });
-  it.each(["word/media/document.png", "word/media/styles.png", "word/embeddings/numbering.bin", "word/media/header1.png", "word/fonts/notes.odttf", "x.ttf"])(
-    "counts the tags of XML named like a picture, font or embedded file (%s)",
-    async (name) => {
-      const JSZip = (await import("jszip")).default;
-      const xml = `<?xml version="1.0"?>\n<w:document ${NS}><w:body>${"<w:p/>".repeat(3000)}</w:body></w:document>`;
-      for (const bom of ["", "﻿  \n"]) {
-        const z = await new JSZip().file(name, bom + xml).generateAsync({ type: "uint8array", compression: "DEFLATE" });
-        expect(await why(checkZip(z, 2000))).toBe("too-large");
-        const stored = await new JSZip().file(name, bom + xml).generateAsync({ type: "uint8array" });
-        expect(await why(checkZip(stored, 2000))).toBe("too-large");
-      }
-    },
-  );
-  it("does not count a real picture's bytes as tags, whatever its name", async () => {
-    const JSZip = (await import("jszip")).default;
-    const pic = Uint8Array.from([...PNG, ...new Uint8Array(5000).fill(60)]);
-    const z = await new JSZip().file("word/document.xml", pic).file("word/media/a.png", pic).generateAsync({ type: "uint8array", compression: "DEFLATE" });
-    expect(await why(checkZip(z, 2000))).toBe("ok");
-  });
-  it("refuses XML past its byte limit by content, whatever its name", async () => {
-    const JSZip = (await import("jszip")).default;
-    const z = await new JSZip().file("word/media/big.png", "<a>" + "x".repeat(XML_MAX)).generateAsync({ type: "uint8array", compression: "DEFLATE" });
-    expect(await why(checkZip(z))).toBe("too-large");
+
+  it("refuses too many parts, and more XML than the limit by size, whatever the parts are named", () => {
+    const many = Object.fromEntries(Array.from({ length: ENTRIES_MAX + 1 }, (_, i) => [`e/${i}`, ""]));
+    const a = read(zip({ "word/document.xml": docXml(para("x")), ...many }));
+    expect(a).toMatchObject({ ok: false, why: "too-large" });
+    expect(cannotShowText({ why: "page-too-large", what: (a as { what: string }).what }).text).toContain("more than 2,000 parts");
+    // the styles named like a picture are read as the styles, and counted
+    const big = "<w:b/>".repeat(Math.ceil(XML_MAX / 6));
+    const z = zip({ "_rels/.rels": relsXml([{ id: "r", type: "officeDocument", target: "word/media/doc.png" }]), "word/media/doc.png": docXml(para("x")), "word/media/_rels/doc.png.rels": relsXml([{ id: "s", type: "styles", target: "../fonts/s.odttf" }]), "word/fonts/s.odttf": `<w:styles>${big}</w:styles>` });
+    expect(read(z)).toMatchObject({ ok: false, why: "too-large" });
   }, 30_000);
-  it("refuses names that could be read two ways: a Unicode-path field, a local name unlike the directory's, non-ASCII, twice", async () => {
-    const xml = "<w:document/>";
-    expect(await why(checkZip(rawZip([{ name: "word/media/x.png", data: xml }])))).toBe("ok");
-    expect(await why(checkZip(rawZip([{ name: "word/media/x.png", data: xml, extra: unicodePath("word/document.xml") }])))).toBe("broken");
-    expect(await why(checkZip(rawZip([{ name: "word/media/x.png", data: xml, localName: "word/document.xm" }])))).toBe("broken");
-    expect(await why(checkZip(rawZip([{ name: "word/media/\xc3\xa9.png", data: xml }])))).toBe("broken");
-    expect(await why(checkZip(rawZip([{ name: "a.xml", data: xml }, { name: "a.xml", data: xml }])))).toBe("broken");
+
+  it("never runs or expands what XML could carry: a DOCTYPE with entities stays text-free", () => {
+    const evil = `<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "AAAAAAAAAA"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]><w:document ${"xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""}><w:body><w:p><w:r><w:t>&b;&b;&lt;x&gt;</w:t></w:r></w:p></w:body></w:document>`;
+    const a = read(zip({ "word/document.xml": evil }));
+    if (a.ok) expect(textOf(a.doc)).not.toContain("AAAA");
   });
-  it("refuses a zip of more entries than the limit, before unpacking them", async () => {
-    const many = Array.from({ length: ENTRIES_MAX + 1 }, (_, i) => ({ name: `e/${i}`, data: "" }));
-    expect(await why(checkZip(rawZip(many.slice(0, ENTRIES_MAX))))).toBe("ok");
-    const e = await checkZip(rawZip(many)).catch((x: DocxError) => x);
-    expect(e).toBeInstanceOf(DocxError);
-    expect((e as DocxError).why).toBe("too-large");
-    expect(cannotShowText({ why: "page-too-large", what: (e as DocxError).what }).text).toContain("more than 2,000 parts");
+
+  it("stops at the node limit and says only part is shown", () => {
+    const d = docOf(makeDocx("<w:p/>".repeat(NODES_MAX + 10)));
+    expect(d.cut).toBe(true);
+    expect(d.blocks.length).toBeLessThanOrEqual(NODES_MAX);
   });
-  it("refuses random bytes, a cut-off zip and a directory moved away from its end record", async () => {
-    expect(await why(checkZip(crypto.getRandomValues(new Uint8Array(5000))))).toBe("broken");
-    const z = await makeDocx(para("Hello"));
-    expect(await why(checkZip(z.slice(0, z.length - 30)))).toBe("broken");
-    expect(await why(checkZip(Uint8Array.from([...new Uint8Array(64), ...z])))).toBe("broken"); // bytes in front shift every offset
+
+  it("stops at the text limit, splits a long paragraph and never cuts an emoji in two", () => {
+    const d = docOf(makeDocx(para("x".repeat(TEXT_MAX + 50_000))));
+    expect(d.cut).toBe(true);
+    expect(d.blocks.length).toBeGreaterThan(TEXT_MAX / PARA_MAX - 2);
+    for (const b of d.blocks) expect(weight(textOf({ ...d, blocks: [b] }))).toBeLessThanOrEqual(PARA_MAX);
+    const e = docOf(makeDocx(para("😀".repeat(PARA_MAX))));
+    for (const b of e.blocks) expect(/^(?:😀)+$/.test(textOf({ ...e, blocks: [b] }))).toBe(true);
+    // combining marks weigh more
+    expect(weight("é")).toBe(1);
+    expect(weight("é")).toBe(8);
+    expect(weight("مر")).toBe(6);
+  });
+
+  it("flattens tables nested deeper than the limit, slices long tables, caps columns and cells", () => {
+    let t = para("core");
+    for (let i = 0; i < TABLE_DEPTH + 3; i++) t = table([[t, "side"]]);
+    const d = docOf(makeDocx(t));
+    let depth = 0;
+    let b: unknown = d.blocks[0];
+    while (b && (b as Table).k === "t") {
+      depth++;
+      b = (b as Table).rows[0]![0]!.b.find((x) => x.k === "t");
+    }
+    expect(depth).toBe(TABLE_DEPTH);
+    expect(textOf(d)).toContain("core");
+    expect(renderDoc(d).body).toContain("core");
+
+    const long = docOf(makeDocx(table(Array.from({ length: 100 }, (_, i) => [`r${i}`, "x"]))));
+    expect(long.blocks.length).toBe(3); // slices of 40 rows
+    const wide = docOf(makeDocx(table([Array.from({ length: 100 }, (_, i) => `c${i}`)])));
+    expect((wide.blocks[0] as Table).rows[0]!.length).toBe(63);
+    expect(wide.cut).toBe(true);
+    const cells = docOf(makeDocx(table(Array.from({ length: CELLS_MAX / 10 + 5 }, () => Array<string>(10).fill("<w:p/>")))));
+    expect(cells.cut).toBe(true);
+  });
+
+  it("shows a one-column table as its text, and keeps a cell's text out of the body when its row is full", () => {
+    const one = docOf(makeDocx(table([["only"]], '<w:gridCol w:w="9000"/>')));
+    expect(one.blocks).toEqual([{ k: "p", r: [{ t: "only" }] }]);
+    const heavy = docOf(makeDocx(table([[Array.from({ length: 10 }, () => para("y".repeat(5000))).join(""), "b"]])));
+    expect(heavy.cut).toBe(true);
+    expect(heavy.blocks.length).toBe(1);
+  });
+
+  it("reads each picture once, refuses kinds the page does not draw, and keeps to the picture limits", () => {
+    const one = makeDocx(picture("r") + picture("r"), [{ id: "r", type: "image", target: "media/a.png" }], { "word/media/a.png": PNG });
+    expect(docOf(one).imgs.length).toBe(1);
+    const svg = makeDocx(picture("r"), [{ id: "r", type: "image", target: "media/a.svg" }], { "word/media/a.svg": "<svg onload='x()'/>" });
+    expect(docOf(svg).blocks[0]).toEqual({ k: "p", r: [{ pic: 1 }] });
+    const huge = makeDocx(picture("r"), [{ id: "r", type: "image", target: "media/a.png" }], { "word/media/a.png": pngOf(20_000, 20_000) });
+    expect(docOf(huge).imgs).toEqual([]);
+    const ext = makeDocx(picture("r", "link"), [{ id: "r", type: "image", target: "http://example.invalid/t.png", external: true }]);
+    expect(docOf(ext).imgs).toEqual([]);
+    const n = PICTURE_COUNT_MAX + 5;
+    const rels = Array.from({ length: n }, (_, i) => ({ id: `r${i}`, type: "image", target: `media/p${i}.png` }));
+    const many = docOf(makeDocx(rels.map((r) => picture(r.id)).join(""), rels, Object.fromEntries(rels.map((_, i) => [`word/media/p${i}.png`, PNG]))));
+    expect(many.imgs.length).toBe(PICTURE_COUNT_MAX);
+    expect(many.cut).toBe(true);
+  });
+
+  it("reads picture sizes from their headers", () => {
+    expect(imageInfo(pngOf(30, 40))).toEqual({ mime: "image/png", w: 30, h: 40 });
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 50, 0, 60, 1, 1, 0x11, 0, 0xff, 0xda]);
+    expect(imageInfo(jpeg)).toEqual({ mime: "image/jpeg", w: 60, h: 50 });
+    const twoFrames = Uint8Array.from([...jpeg.slice(0, -2), 0xff, 0xc2, 0, 11, 8, 0x40, 0, 0x40, 0, 1, 1, 0x11, 0, 0xff, 0xda]);
+    expect(imageInfo(twoFrames)).toBeNull();
+    const gif = Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 10, 0, 10, 0, 0, 0, 0, 0x2c, 0, 0, 0, 0, 0x10, 0x27, 0x10, 0x27, 0, 2, 0, 0x3b]);
+    expect(imageInfo(gif)).toEqual({ mime: "image/gif", w: 10000, h: 10000 }); // a frame past the screen counts with its size
+    expect(imageInfo(new TextEncoder().encode("<svg/>"))).toBeNull();
   });
 });
 
-describe("cleaning the converted nodes", () => {
-  const doc = () => document.implementation.createHTMLDocument("");
-  it("keeps text, tables and inlined pictures and drops scripts, handlers, forms, frames and outside addresses", () => {
-    const d = doc();
-    const root = d.createElement("div");
-    root.innerHTML =
-      '<p class="x" onclick="parent.pwned=1" style="color:red">Hello <b>there</b></p><script>parent.pwned=1</script>' +
-      '<form action="http://example.invalid/f"><input name="q"></form><iframe srcdoc="<script>parent.pwned=1</script>"></iframe>' +
-      '<img src="http://example.invalid/i.png" onerror="parent.pwned=1"><img src="data:image/png;base64,iVBORw0KGgo=">' +
-      '<a href="javascript:parent.pwned=1">bad</a><a href="https://example.invalid/page">good</a><a href="#bm">inside</a>' +
-      '<table><tr><td colspan="2">cell</td></tr></table><meta http-equiv="refresh" content="0;url=http://example.invalid"><link rel="dns-prefetch" href="//example.invalid">' +
-      '<svg onload="parent.pwned=1"><image href="http://example.invalid/i.png"></image><script>parent.pwned=1</script></svg>' +
-      "<!-- note --><style>p{color:blue}</style>";
-    const style = d.createElement("style");
-    style.textContent = "p{font-family:'x</style><img src=x onerror=parent.pwned=1>'}";
-    const { html } = cleanNodes([root, style]);
-    expect(html).toContain("Hello <b>there</b>");
-    expect(html).toContain('<td colspan="2">cell</td>');
-    expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
-    expect(html).toContain('title="https://example.invalid/page"');
-    expect(acting(html)).toEqual([]);
-    expect(html).not.toContain("<!--");
-    expect(html).toContain("<style>p{color:blue}</style>");
-    expect(html).toContain("<style>p{font-family:'x/style>img src=x onerror=parent.pwned=1>'}</style>"); // no "<" left in CSS
-    const back = new DOMParser().parseFromString(framePage(html, false), "text/html");
-    expect(back.querySelectorAll("script, img[onerror], [onclick], form, iframe").length).toBe(0);
+describe("the page's side", () => {
+  const p = (t: string, f?: number): Para => ({ k: "p", r: [f === undefined ? { t } : { t, f }] });
+  it("writes text as text and keeps only checked looks, a checked picture and a link's address on hover", () => {
+    const doc: Doc = {
+      blocks: [
+        p('<script>parent.pwned=1</script><img src=x onerror="parent.pwned=1">', 0),
+        { k: "p", r: [{ img: 0, w: 50, h: 50 }, { img: 1, w: 5, h: 5 }] },
+        p("link", 1),
+        { k: "t", cols: [100], rows: [[{ b: [p("cell")], sp: 2 }]] },
+        { k: "pb" },
+        p("after"),
+      ],
+      fmts: [{ c: "ff0000;background:url(http://example.invalid/x)", sz: 9999, b: 1 }, { a: 'https://example.invalid/" onmouseover="parent.pwned=1' }],
+      imgs: ["data:image/png;base64,iVBORw0KGgo=", "http://example.invalid/t.png"],
+      cut: false,
+    };
+    const page = renderDoc(doc);
+    const html = page.body;
+    expect(html).toContain("&lt;script&gt;parent.pwned=1&lt;/script&gt;");
+    expect(html).toContain("font-size:72pt");
+    expect(html).not.toContain("example.invalid/x");
+    expect(html).toContain('title="https://example.invalid/&quot; onmouseover=&quot;parent.pwned=1"');
+    expect(html.match(/class="im /g)?.length).toBe(1);
+    expect(page.css).toBe('.i0{background-image:url("data:image/png;base64,iVBORw0KGgo=")}');
+    expect(html.match(/<section class="docx">/g)?.length).toBe(2);
+    expect(html).toContain('colspan="2"');
+    expect(acting(page)).toEqual([]);
   });
-  it("stops past the page's limit", () => {
-    const d = doc();
-    const p = d.createElement("p");
-    p.textContent = "x".repeat(1000);
-    expect(() => cleanNodes([p], 999)).toThrow(DocxError);
+  it("writes a picture used many times once", () => {
+    const page = renderDoc({ blocks: [{ k: "p", r: Array.from({ length: 500 }, () => ({ img: 0, w: 10, h: 10 })) }], fmts: [], imgs: ["data:image/png;base64,iVBORw0KGgo="], cut: false });
+    expect(page.body.match(/class="im i0"/g)?.length).toBe(500);
+    expect(framePage(page, false).match(/data:image/g)?.length).toBe(1);
+  });
+  it("refuses a document past its limits even if the worker sent one", () => {
+    const many: Doc = { blocks: Array.from({ length: NODES_MAX + 2000 }, () => p("x")), fmts: [], imgs: [], cut: false };
+    expect(() => renderDoc(many)).toThrow(DocxError);
+    let t: Table = { k: "t", cols: [], rows: [[{ b: [p("x")] }]] };
+    for (let i = 0; i < TABLE_DEPTH; i++) t = { k: "t", cols: [], rows: [[{ b: [t] }]] };
+    expect(() => renderDoc({ blocks: [t], fmts: [], imgs: [], cut: false })).toThrow(DocxError);
+  });
+  it("cuts the page into pieces the browser lays out only in view", () => {
+    const html = renderDoc({ blocks: Array.from({ length: 200 }, () => p("y".repeat(1000))), fmts: [], imgs: [], cut: false });
+    expect(html.body.match(/<div class="ck"/g)!.length).toBeGreaterThan(10);
+    expect(framePage(html, false)).toContain(".ck{content-visibility:auto}");
   });
   it("writes the frame's CSP before anything else", () => {
-    const page = framePage("<p>hi</p>", false);
+    const page = framePage({ body: "<p>hi</p>", css: "" }, false);
     expect(page.indexOf(`<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">`)).toBeLessThan(page.indexOf("<style>"));
     expect(FRAME_CSP).toBe("default-src 'none'; img-src data:; style-src 'unsafe-inline'");
   });
-});
-
-describe("convertDocx", () => {
-  it("shows text, a table and an inlined picture, and leaves out what a document carries to act or fetch", async () => {
+  it("a document carrying a script, handlers, a form, an embedded page and outside pictures shows none of them acting", () => {
     const body =
-      para("Quarterly notes") +
-      para("&lt;script&gt;parent.pwned=1&lt;/script&gt; &lt;img src=x onerror=parent.pwned=1&gt;", '<w:rFonts w:ascii="x&lt;/style&gt;&lt;img src=http://example.invalid/f onerror=parent.pwned=1&gt;"/>') +
-      `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>north</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
-      picture("rIdImg") +
-      picture("rIdExt", "link") +
-      `<w:p><w:hyperlink r:id="rIdJs"><w:r><w:t>run me</w:t></w:r></w:hyperlink><w:hyperlink r:id="rIdWeb"><w:r><w:t>web</w:t></w:r></w:hyperlink></w:p>` +
-      `<w:altChunk r:id="rIdHtml"/>` +
-      `<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Text1"/><w:textInput/></w:ffData></w:fldChar></w:r><w:r><w:instrText>FORMTEXT</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`;
-    const z = await makeDocx(
+      para("&lt;script&gt;parent.pwned=1&lt;/script&gt;", '<w:rFonts w:ascii="x&lt;/style&gt;&lt;img src=http://example.invalid/f onerror=parent.pwned=1&gt;"/>') +
+      picture("rExt", "link") +
+      picture("rExt") +
+      `<w:p><w:hyperlink r:id="rJs"><w:r><w:t>run me</w:t></w:r></w:hyperlink></w:p><w:altChunk r:id="rHtml"/>` +
+      `<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput/></w:ffData></w:fldChar></w:r><w:r><w:instrText>FORMTEXT</w:instrText></w:r><w:r><w:t>field</w:t></w:r></w:p>` +
+      `<mc:AlternateContent><mc:Choice Requires="x"><w:p><w:r><w:t>choice</w:t></w:r></w:p></mc:Choice><mc:Fallback><w:p><w:r><w:t>fallback</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>`;
+    const z = makeDocx(
       body,
       [
-        { id: "rIdImg", type: "image", target: "media/dot.png" },
-        { id: "rIdExt", type: "image", target: "http://example.invalid/tracker.png", external: true },
-        { id: "rIdJs", type: "hyperlink", target: "javascript:parent.pwned=1", external: true },
-        { id: "rIdWeb", type: "hyperlink", target: "https://example.invalid/", external: true },
-        { id: "rIdHtml", type: "aFChunk", target: "chunk.html" },
+        { id: "rExt", type: "image", target: "http://example.invalid/tracker.png", external: true },
+        { id: "rJs", type: "hyperlink", target: "javascript:parent.pwned=1", external: true },
+        { id: "rHtml", type: "aFChunk", target: "chunk.html" },
       ],
-      { "word/media/dot.png": PNG, "word/chunk.html": "<html><body><script>parent.pwned=1</script><img src=http://example.invalid/a.png></body></html>" },
+      { "word/chunk.html": "<script>parent.pwned=1</script>" },
     );
-    const html = await convertDocx(z.buffer as ArrayBuffer);
-    expect(html).toContain("Quarterly notes");
-    expect(html).toContain("north");
-    expect(html).toContain("&lt;script&gt;parent.pwned=1&lt;/script&gt;"); // as text
-    expect(html).toMatch(/<img[^>]+src="data:image\/png;base64,/);
-    expect(acting(html)).toEqual([]);
+    const d = docOf(z);
+    const page = renderDoc(d);
+    const html = page.body + page.css;
+    expect(textOf(d)).toContain("<script>parent.pwned=1</script>");
+    expect(textOf(d)).toContain("choice");
+    expect(textOf(d)).not.toContain("fallback");
+    expect(textOf(d)).not.toContain("FORMTEXT");
     expect(html).not.toContain("javascript:");
-    expect(html).toContain('title="https://example.invalid/"');
+    expect(html).not.toContain("example.invalid");
+    expect(acting(page)).toEqual([]);
     expect((globalThis as { pwned?: unknown }).pwned).toBeUndefined();
-  });
-  it("refuses a file that is not a Word document, and one that is not a zip", async () => {
-    const notWord = await makeDocx(para("x"));
-    expect(await why(convertDocx(crypto.getRandomValues(new Uint8Array(3000)).buffer as ArrayBuffer))).toBe("broken");
-    const JSZip = (await import("jszip")).default;
-    const other = await new JSZip().file("a.txt", "hello").generateAsync({ type: "uint8array" });
-    expect(await why(convertDocx(other.buffer as ArrayBuffer))).toBe("broken");
-    expect(await why(convertDocx(notWord.buffer as ArrayBuffer))).toBe("ok");
-  });
-  it("stops a document whose header repeats on many pages past the node limit, instead of building it", async () => {
-    const pages = Array.from({ length: 300 }, (_, i) => para(`page ${i}`) + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>').join("");
-    const header = `<?xml version="1.0" encoding="UTF-8"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${Array.from({ length: 2000 }, () => para("head")).join("")}</w:hdr>`;
-    const z = await makeDocx(pages, [{ id: "rIdH", type: "header", target: "header1.xml" }], { "word/header1.xml": header });
-    // the section points at the header
-    const JSZip = (await import("jszip")).default;
-    const zip = await JSZip.loadAsync(z);
-    const xml = (await zip.file("word/document.xml")!.async("string")).replace("<w:sectPr>", '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/>');
-    zip.file("word/document.xml", xml);
-    const z2 = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
-    const t0 = performance.now();
-    expect(await why(convertDocx(z2.buffer as ArrayBuffer))).toBe("too-large");
-    expect(performance.now() - t0).toBeLessThan(20_000);
-  }, 30_000);
-  it("refuses more distinct pictures than the limit, and says so", async () => {
-    const n = PICTURE_COUNT_MAX + 1;
-    const rels = Array.from({ length: n }, (_, i) => ({ id: `r${i}`, type: "image", target: `media/p${i}.png` }));
-    const parts = Object.fromEntries(rels.map((_, i) => [`word/media/p${i}.png`, Uint8Array.from([...PNG, i & 0xff, i >> 8])]));
-    const z = await makeDocx(rels.map((r) => picture(r.id)).join(""), rels, parts);
-    const e = await convertDocx(z.buffer as ArrayBuffer).catch((x: DocxError) => x);
-    expect(e).toBeInstanceOf(DocxError);
-    expect((e as DocxError).why).toBe("too-large");
-    expect(cannotShowText({ why: "page-too-large", what: (e as DocxError).what }).text).toContain(`more than ${PICTURE_COUNT_MAX} pictures`);
-    const fewer = await makeDocx(rels.slice(0, 50).map((r) => picture(r.id)).join(""), rels.slice(0, 50), parts);
-    expect(await why(convertDocx(fewer.buffer as ArrayBuffer))).toBe("ok");
-  }, 60_000);
-  it("reads a picture used many times once", async () => {
-    const z = await makeDocx(Array.from({ length: 50 }, () => picture("rIdImg")).join(""), [{ id: "rIdImg", type: "image", target: "media/dot.png" }], { "word/media/dot.png": PNG });
-    const read = vi.spyOn(FileReader.prototype, "readAsDataURL");
-    const html = await convertDocx(z.buffer as ArrayBuffer);
-    expect(html.match(/data:image\/png/g)?.length).toBe(50);
-    expect(read).toHaveBeenCalledTimes(1);
-    read.mockRestore();
   });
 });
 
@@ -242,6 +272,7 @@ describe("the Word viewer", () => {
     host.remove();
     setTransport(prev);
   });
+  const serve = (z: Uint8Array) => () => new Response(z.slice(), { status: 206, headers: { "content-range": `bytes 0-${z.length - 1}/${z.length}` } });
   const show = async (size: number | null) => {
     const failed = vi.fn();
     await act(async () => {
@@ -259,8 +290,8 @@ describe("the Word viewer", () => {
     expect(VIEWERS.docx).toBeDefined();
   });
   it("shows the document in a frame built from a string, with an empty sandbox and its own CSP", async () => {
-    const z = await makeDocx(para("Hello from Word"));
-    reply = () => new Response(z, { status: 206, headers: { "content-range": `bytes 0-${z.length - 1}/${z.length}` } });
+    const z = makeDocx(para("Hello from Word"));
+    reply = serve(z);
     await show(z.length);
     await vi.waitFor(() => expect(host.querySelector("iframe")).not.toBeNull(), { timeout: 5000 });
     const f = host.querySelector("iframe")!;
@@ -269,32 +300,34 @@ describe("the Word viewer", () => {
     const page = f.getAttribute("srcdoc")!;
     expect(page).toContain(FRAME_CSP);
     expect(page).toContain("Hello from Word");
+    expect(host.querySelector("[data-docx-cut]")).toBeNull();
     expect(calls).toEqual(["/api/files/download?path=notes%2Freport.docx"]);
+  });
+  it("says when only part of a document is shown, with the download", async () => {
+    const z = makeDocx("<w:p/>".repeat(NODES_MAX + 10));
+    reply = serve(z);
+    await show(z.length);
+    await vi.waitFor(() => expect(host.querySelector("[data-docx-cut]")).not.toBeNull(), { timeout: 10_000 });
+    expect(host.querySelector("[data-docx-cut] a[download]")).not.toBeNull();
   });
   it("says a file over 20 MiB is too large without reading it", async () => {
     reply = () => new Response("");
     const failed = await show(DOCX_MAX + 1);
-    expect(state()).toContain("Too large to show");
     expect(state()).toContain("Files over 20 MiB");
     expect(host.querySelector("a[download]")).not.toBeNull();
     expect(failed).toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
-  it("says a broken file cannot be shown, with the download", async () => {
-    const junk = crypto.getRandomValues(new Uint8Array(4000));
-    reply = () => new Response(junk, { status: 206, headers: { "content-range": `bytes 0-3999/4000` } });
+  it("says a broken file cannot be shown, and one that unpacks past 200 MiB is too large", async () => {
+    reply = serve(crypto.getRandomValues(new Uint8Array(4000)));
     await show(4000);
     await vi.waitFor(() => expect(state()).toContain("Cannot show this file"));
     expect(host.querySelector("a[download]")).not.toBeNull();
-  });
-  it("says a file that unpacks past 200 MiB is too large", async () => {
-    const z = claimSize(await makeDocx(para("x")), "word/document.xml", UNPACK_MAX + 1);
-    reply = () => new Response(z, { status: 206, headers: { "content-range": `bytes 0-${z.length - 1}/${z.length}` } });
+    act(() => root.unmount());
+    root = createRoot(host);
+    const z = claimSize(makeDocx(para("x")), "word/document.xml", UNPACK_MAX + 1);
+    reply = serve(z);
     await show(z.length);
     await vi.waitFor(() => expect(state()).toContain("unpacks to more than 200 MiB"));
-  });
-  it("has plain words for each reason", () => {
-    expect(cannotShowText({ why: "page-too-large" }).title).toBe("Too large to show");
-    expect(cannotShowText({ why: "broken-file" }).title).toBe("Cannot show this file");
   });
 });

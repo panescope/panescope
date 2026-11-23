@@ -1,10 +1,10 @@
-// The page's side of the sheet worker, with its budgets. The workbook is untrusted, so the page
-// never waits on the worker without a limit: when the worker has an unanswered request and sends
-// nothing for WORK_MS, or sends an answer larger than ANSWER_MAX, the page ends the worker and
-// the viewer says it cannot show the file (`onStop`). Answers come as UTF-8 JSON in a transferred
-// buffer (sheet.worker.ts), so the page reads an answer's size before it decodes any of it.
-// The worker bounds what it sends by itself (xlsx.ts, the table engine's pages); this is the
-// page's own check of that. Without Worker support (tests) the reader runs on this thread.
+// The page's side of a worker that reads an untrusted file, with its budgets: when the worker
+// has an unanswered request and sends nothing for `ms`, or sends an answer larger than `bytes`,
+// the page ends the worker and the viewer says it cannot show the file (`onStop`). Answers come
+// as UTF-8 JSON in a transferred buffer (serve, below), so the page reads an answer's size before
+// it decodes any of it. The worker bounds what it sends by itself; this is the page's own check of
+// that. Without Worker support (tests) the reader runs on this thread. Used by the sheet worker
+// (guardedClient, the table engine's requests) and the Word worker (docx/).
 import type { TableClient } from "../table/client";
 import type { Req } from "../table/protocol";
 
@@ -12,7 +12,9 @@ export const WORK_MS = 30_000;
 export const ANSWER_MAX = 8 * 1024 * 1024;
 /** Why the page ended the worker: no answer in time, or an answer past the size budget. */
 export type Stop = "slow" | "large";
-type Handler = (req: Req) => unknown;
+export type Limits = { ms: number; bytes: number };
+export type Guarded<Q> = { ask: (q: Q) => Promise<unknown>; close: () => void };
+type Handler<Q> = (q: Q) => unknown;
 
 /** A statistic that is not a finite number travels as text (JSON has no Infinity). */
 export const encodeAnswer = (req: Req, v: unknown): string =>
@@ -23,19 +25,43 @@ const decodeAnswer = (req: Req, text: string): unknown => {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? Number(x) : x]));
 };
 
-export function guardedClient(spawn: () => Worker, local: () => Promise<Handler>, onStop: (why: Stop) => void, limits = { ms: WORK_MS, bytes: ANSWER_MAX }): TableClient {
+/**
+ * The worker's side: answer each request `{ id, req }` with `{ id, buf }` (the encoded answer in a
+ * transferred buffer) or `{ id, err }` (a short text).
+ */
+export function serve<Q>(h: Handler<Q>, encode: (q: Q, v: unknown) => string = (_q, v) => JSON.stringify(v ?? null)): void {
+  const enc = new TextEncoder();
+  self.onmessage = (e: MessageEvent) => {
+    const { id, req } = e.data as { id: number; req: Q };
+    try {
+      const buf = enc.encode(encode(req, h(req))).buffer;
+      self.postMessage({ id, buf }, { transfer: [buf] });
+    } catch (err) {
+      self.postMessage({ id, err: String((err as Error)?.message ?? err).slice(0, 200) });
+    }
+  };
+}
+
+export function guarded<Q>(
+  spawn: () => Worker,
+  local: () => Promise<Handler<Q>>,
+  onStop: (why: Stop) => void,
+  limits: Limits,
+  opts: { transfer?: (q: Q) => Transferable[]; decode?: (q: Q, text: string) => unknown } = {},
+): Guarded<Q> {
   if (typeof Worker === "undefined") {
-    let h: Promise<Handler> | null = null;
+    let h: Promise<Handler<Q>> | null = null;
     return {
-      ask: async (req) => {
+      ask: async (q) => {
         h ??= local();
-        return (await h)(req) as never;
+        return (await h)(q);
       },
       close: () => undefined,
     };
   }
+  const decode = opts.decode ?? ((_q: Q, text: string) => JSON.parse(text) as unknown);
   const w = spawn();
-  const waiting = new Map<number, { req: Req; ok: (v: never) => void; bad: (e: Error) => void }>();
+  const waiting = new Map<number, { q: Q; ok: (v: unknown) => void; bad: (e: Error) => void }>();
   let next = 1;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let dead = false;
@@ -51,7 +77,7 @@ export function guardedClient(spawn: () => Worker, local: () => Promise<Handler>
   // The clock runs while a request is unanswered and starts again with each answer.
   const arm = () => {
     if (timer) clearTimeout(timer);
-    timer = waiting.size ? setTimeout(() => end("slow", "the workbook took too long to read"), limits.ms) : null;
+    timer = waiting.size ? setTimeout(() => end("slow", "the file took too long to read"), limits.ms) : null;
   };
   w.onmessage = (e: MessageEvent) => {
     const { id, buf, err } = (e.data ?? {}) as { id?: number; buf?: unknown; err?: unknown };
@@ -62,27 +88,32 @@ export function guardedClient(spawn: () => Worker, local: () => Promise<Handler>
       arm();
       return p.bad(new Error(err.slice(0, 200)));
     }
-    if (Object.prototype.toString.call(buf) !== "[object ArrayBuffer]" || (buf as ArrayBuffer).byteLength > limits.bytes) return end("large", "the workbook's answer is too large");
+    if (Object.prototype.toString.call(buf) !== "[object ArrayBuffer]" || (buf as ArrayBuffer).byteLength > limits.bytes) return end("large", "the reader's answer is too large");
     let v: unknown;
     try {
-      v = decodeAnswer(p.req, new TextDecoder().decode(buf as ArrayBuffer));
+      v = decode(p.q, new TextDecoder().decode(buf as ArrayBuffer));
     } catch {
-      return end("large", "the workbook's answer could not be read");
+      return end("large", "the reader's answer could not be read");
     }
     waiting.delete(id!);
     arm();
-    p.ok(v as never);
+    p.ok(v);
   };
-  w.onerror = (e) => end(null, e.message || "the sheet worker failed");
+  w.onerror = (e) => end(null, e.message || "the reader's worker failed");
   return {
-    ask: (req) =>
+    ask: (q) =>
       new Promise((ok, bad) => {
-        if (dead) return bad(new Error("the sheet worker was ended"));
+        if (dead) return bad(new Error("the reader's worker was ended"));
         const id = next++;
-        waiting.set(id, { req, ok: ok as (v: never) => void, bad });
+        waiting.set(id, { q, ok, bad });
         arm();
-        w.postMessage({ id, req }, req.t === "book" ? [req.bytes] : []);
+        w.postMessage({ id, req: q }, opts.transfer?.(q) ?? []);
       }),
     close: () => end(null, "closed"),
   };
+}
+
+/** The sheet worker's client: the table engine's requests, a workbook's bytes transferred. */
+export function guardedClient(spawn: () => Worker, local: () => Promise<Handler<Req>>, onStop: (why: Stop) => void, limits: Limits = { ms: WORK_MS, bytes: ANSWER_MAX }): TableClient {
+  return guarded<Req>(spawn, local, onStop, limits, { transfer: (req) => (req.t === "book" ? [req.bytes] : []), decode: decodeAnswer }) as unknown as TableClient;
 }
