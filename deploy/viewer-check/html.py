@@ -1,6 +1,8 @@
 """Headless check of HTML files: the viewer draws them with scripts off and fetches nothing; Run opens a
-tab of its own where the file's scripts run in an opaque origin with the network closed; a file that
-names outside addresses shows them first, and only "Accept and run" opens the network. From the run
+tab of its own where the file's scripts run in an opaque origin with the network blocked (both say a
+hostile file can still leak a name lookup); a file that names outside addresses, STUN or TURN servers
+included, or makes peer connections (WebRTC) shows them first, and only "Accept and run" opens the
+network. From the run
 tab every panel API route refuses (fetch with credentials, no-cors, a form, img and script tags, the
 terminal's and the events' websockets), with the page's real CSP (nothing even leaves) and with a CSP
 opened on purpose (the gate refuses each request); the frame cannot navigate out, open a window or move
@@ -79,6 +81,11 @@ setTimeout(() => document.getElementById('a').click(), 600);</script>"""
 NAV_API = """<!doctype html><meta charset=utf-8><title>navapi</title><p id=mark>static</p>
 <script>document.getElementById('mark').textContent = 'ran';
 setTimeout(() => { location.href = '/api/files/html/body?path=demo-media/html/cdn.html&net=1'; }, 300);</script>"""
+STUN = """<!doctype html><meta charset=utf-8><title>stun</title><p id=mark>static</p>
+<script>new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.example.invalid:3478' }, { urls: 'turns:relay.example.invalid:5349?transport=tcp' }] });
+document.getElementById('mark').textContent = 'ran';</script>"""
+RTC = """<!doctype html><meta charset=utf-8><title>rtc</title><p id=mark>static</p>
+<script>const P = window['webkit' + 'RTCPeerConnection'] || window.RTCPeerConnection; document.getElementById('mark').textContent = 'ran ' + typeof P;</script>"""
 SPIN = "<!doctype html><meta charset=utf-8><title>spin</title><p>spinning</p><script>setTimeout(() => { for (;;) {} }, 200);</script>"
 REPORT = "<!doctype html><meta charset=utf-8><title>report</title><h1>Weekly report</h1><p id=mark>static</p><canvas id=c width=200 height=80></canvas><script>document.getElementById('mark').textContent = 'ran ' + (1 + 1); document.getElementById('c').getContext('2d').fillRect(0, 0, 50, 50);</script>"
 
@@ -92,6 +99,8 @@ def make_samples(roots: pathlib.Path) -> None:
     (d / "nav-out.html").write_text(NAV_OUT)
     (d / "nav-api.html").write_text(NAV_API)
     (d / "spin.html").write_text(SPIN)
+    (d / "stun.html").write_text(STUN)
+    (d / "rtc.html").write_text(RTC)
     (d / "report.htm").write_text(REPORT)
     (d / "big.html").write_text("<!doctype html><title>big</title><p id=mark>static</p><script>document.getElementById('mark').textContent='ran'</script>" + "<p>" + "x" * 3_000_000 + "</p>")
     (d / "secret.txt").write_text("an invented secret the pages must not read\n")
@@ -403,7 +412,23 @@ async def run(width: int, height: int, how: str, p) -> None:
         ok(False, f"{tag}: the spinning tab closes")
     await back_to_list(page, wide)
 
-    # 6. A file too large for the preview still runs; a plain report runs.
+    # 6. WebRTC: literal STUN and TURN servers, and a peer connection built at run time, get the warning.
+    await preview("stun.html")
+    await page.locator("[data-run=ask]").click()
+    warn = await page.locator("[data-run-warning]").inner_text()
+    want = ["WebRTC (peer connections)", "stun.example.invalid:3478", "relay.example.invalid:5349", "WebRTC can reach its servers even then"]
+    ok(all(w in warn for w in want), f"{tag}: stun.html: the warning lists WebRTC and its servers ({' '.join(warn.split())[:160]}…)")
+    await page.get_by_role("button", name="Cancel").click()
+    await back_to_list(page, wide)
+    await preview("rtc.html")
+    await page.locator("[data-run=ask]").click()
+    warn = await page.locator("[data-run-warning]").inner_text()
+    ok("WebRTC (peer connections)" in warn, f"{tag}: rtc.html (no address in the text): the warning lists WebRTC")
+    await page.get_by_role("button", name="Cancel").click()
+    await back_to_list(page, wide)
+
+    # 7. A file too large for the preview still runs; a plain report runs; both bars say what the blocked network leaves.
+    LEAK_NOTE = "network blocked; a hostile file can still leak a name lookup"
     await open_file(page, "big.html")
     await page.locator("[data-viewer=html-frame]").wait_for(timeout=15_000)
     txt = await page.locator("[data-viewer=html-frame]").inner_text()
@@ -412,8 +437,11 @@ async def run(width: int, height: int, how: str, p) -> None:
     await rp.close()
     await back_to_list(page, wide)
     await preview("report.htm")
+    bar = await page.locator("[data-viewer=html-frame]").inner_text()
     rp = await run_tab("[data-run=offline]", "() => document.getElementById('mark').textContent === 'ran 2'")
+    head = await rp.locator("header").inner_text()
     ok(True, f"{tag}: report.htm runs")
+    ok(LEAK_NOTE in bar and LEAK_NOTE in head and "closed" not in bar + head, f"{tag}: the viewer's bar and the run tab say the network is blocked and a name lookup can leak ({head})")
     await rp.screenshot(path=str(OUT / f"{tag}-6-report.png"))
     await rp.close()
     await browser.close()

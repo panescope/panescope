@@ -10,17 +10,25 @@ no storage of the panel's, and every request it makes to the panel arrives with 
 the file routes included, so it cannot read its own folder or any other. The frame cannot navigate
 the tab (no ``allow-top-navigation``), open a window (no ``allow-popups``) or send a form
 (no ``allow-forms``, ``form-action 'none'``); when it navigates itself the outer page's
-``frame-src`` allows only the panel, whose API refuses it. Its own CSP closes the network by
+``frame-src`` allows only the panel, whose API refuses it. Its own CSP blocks the network by
 default: inline code, ``data:`` and ``blob:`` only. ``net=1`` opens it to any ``https:`` and
 ``wss:`` address; the page asks for that only after the user accepted the warning that lists the
 outside addresses the file names (:func:`hosts`, a scan of the text: what a script builds at run
-time is not listed, and the closed network is what holds then). The outer page asks for a browsing
-context of its own (``Cross-Origin-Opener-Policy``), so a script that never ends stalls that tab,
-not the panel's.
+time is not listed, and the blocked network is what holds then). The host list is a hint, not a
+gate: obfuscated forms (a newline inside the address, HTML entities, ``%2E``) slip past it. The
+outer page asks for a browsing context of its own (``Cross-Origin-Opener-Policy``), so a script
+that never ends stalls that tab, not the panel's.
 
-Not covered by a CSP in Chrome, and so not closed by this: WebRTC (a script can reach a STUN or
-TURN server it names) and DNS lookups for prefetch hints (``X-DNS-Prefetch-Control: off`` asks the
-browser not to).
+Not closed by this, because a CSP does not cover it in Chrome:
+
+- WebRTC: a script can reach a STUN or TURN server, even one it builds at run time. The scan lists
+  ``stun:`` and ``turn:`` addresses, and a file that names ``RTCPeerConnection`` gets the warning
+  ("WebRTC (peer connections)") whether or not an address is found.
+- A name lookup and a TCP connect: when the file tries to load a frame from an outside address
+  (``<iframe src>``, a frame that sets its location, a meta refresh, a scripted link click), Chrome
+  resolves the name and connects before ``frame-src`` blocks the load; no HTTP request is sent. So
+  with the network blocked a hostile file can still leak a name lookup.
+- DNS lookups for prefetch hints (``X-DNS-Prefetch-Control: off`` asks the browser not to).
 """
 from __future__ import annotations
 
@@ -75,8 +83,14 @@ _NAMESPACES = re.compile(
     re.I)
 # An address with a scheme anywhere in the text (attributes, CSS url() and @import, srcset, scripts'
 # strings, JSON), and a protocol-relative one ("//host/…") after a quote, "(", "=", "," or a space.
-# Browsers read a backslash as a slash in these schemes.
-_ABSOLUTE = re.compile(r"(?<![a-z0-9+.-])(?:https?|wss?|ftp):[/\\]{2}([^\s/\\?#\"'<>`(),;]+)", re.I)
+# Browsers read a backslash as a slash in these schemes, and take any number of slashes, none
+# included, when the scheme differs from the page's ("http:host", "wss:host"). WebRTC's ICE servers
+# ("stun:host:port", "turns:host?transport=tcp") have no slashes at all.
+_ABSOLUTE = re.compile(r"(?<![a-z0-9+.-])(?:https?|wss?|ftp|stuns?|turns?):[/\\]*([^\s/\\?#\"'<>`(),;]+)", re.I)
+# A script that makes peer connections can reach any STUN or TURN server, one it builds at run time
+# included (webkitRTCPeerConnection and mozRTCPeerConnection contain the name).
+_WEBRTC = re.compile(r"RTCPeerConnection")
+WEBRTC = "WebRTC (peer connections)"   # the warning's line for it, first in the list
 _RELATIVE = re.compile(r"(?:^|[\s\"'(=,`])[/\\]{2}([a-z0-9-]+(?:\.[a-z0-9-]+)+(?::[0-9]{1,5})?)(?![a-z0-9.-])", re.I)
 _HOST = re.compile(r"(?:\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.?)(?::[0-9]{1,5})?", re.I)
 
@@ -92,7 +106,8 @@ def _host(raw: str) -> str | None:
 
 def hosts(data: bytes) -> tuple[list[str], int]:
     """The outside hosts an HTML file names, sorted (at most :data:`HOSTS_SHOWN`), and their count.
-    Read as Latin-1 (addresses are ASCII), with JSON's ``\\/`` taken as ``/``."""
+    :data:`WEBRTC` comes first when the file names ``RTCPeerConnection``. Read as Latin-1 (addresses
+    are ASCII), with JSON's ``\\/`` taken as ``/``. A hint for the warning, not a gate."""
     text = _NAMESPACES.sub(" ", data.decode("latin-1").replace("\\/", "/"))
     found: set[str] = set()
     for rx in (_ABSOLUTE, _RELATIVE):
@@ -100,6 +115,8 @@ def hosts(data: bytes) -> tuple[list[str], int]:
             if (h := _host(m.group(1))) is not None:
                 found.add(h)
     out = sorted(found)
+    if _WEBRTC.search(text):
+        out.insert(0, WEBRTC)
     return out[:HOSTS_SHOWN], len(out)
 
 
@@ -161,7 +178,7 @@ def run_page(name: str, root: str | None, rel: str, net: bool) -> bytes:
         q = {"root": root, **q}
     src = "body?" + urlencode(q)
     state = ("scripts on · network open to outside addresses (accepted)" if net
-             else "scripts on · network closed")
+             else "scripts on · network blocked; a hostile file can still leak a name lookup")
     n = _html.escape(name)
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"

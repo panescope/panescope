@@ -1,7 +1,7 @@
 """``GET /api/files/html/hosts``, ``/html/run`` and ``/html/body``: an HTML file run in a tab of its own.
 
 The scan of outside hosts, the two pages' headers (the run page frames only the panel, the file runs
-sandboxed with the network closed unless asked), the frame-only rule of ``/body``, the confinement and
+sandboxed with the network blocked unless asked), the frame-only rule of ``/body``, the confinement and
 size limit shared with ``/download``, the audit line, and the gate's cross-site refusal on these routes.
 """
 import json
@@ -64,6 +64,14 @@ def H(text: str) -> tuple[list[str], int]:
     ('<img src="http://[2001:db8::1]:8443/x">', ["[2001:db8::1]:8443"]),
     ('<img src="http://10.0.0.7/x">', ["10.0.0.7"]),
     ('<base href="https://base.example.com/">', ["base.example.com"]),
+    ("<script>s = {urls: 'stun:127.0.0.1:8871'}</script>", ["127.0.0.1:8871"]),
+    ("<script>s = {urls: 'stuns:ice.example.com:5349'}</script>", ["ice.example.com:5349"]),
+    ('<script>s = {urls: "turn:relay.example.com:3478?transport=udp"}</script>', ["relay.example.com:3478"]),
+    ('<script>s = {urls: "TURNS:[2001:db8::2]:443?transport=tcp"}</script>', ["[2001:db8::2]:443"]),
+    ("<script>s = {urls: ['stun:a.example.com', 'turn:u@b.example.com']}</script>", ["a.example.com", "b.example.com"]),
+    ("<script>new WebSocket('wss:noslash.example.com/s')</script>", ["noslash.example.com"]),
+    ('<img src="http:/one.example.com/x">', ["one.example.com"]),
+    ('<img src="https:///three.example.com/x">', ["three.example.com"]),
 ])
 def test_the_scan_finds_each_kind_of_address(text, want):
     assert H(text) == (want, len(want))
@@ -78,6 +86,24 @@ def test_the_scan_finds_each_kind_of_address(text, want):
 ])
 def test_the_scan_ignores_what_is_not_an_outside_address(text):
     assert H(text) == ([], 0)
+
+
+@pytest.mark.parametrize("text", [
+    "<script>new RTCPeerConnection({iceServers: [{urls: 'stun:' + ip}]})</script>",
+    "<script>new webkitRTCPeerConnection({})</script>",
+    "<script>new mozRTCPeerConnection({})</script>",
+    "<script>const P = window.RTCPeerConnection; new P()</script>",
+])
+def test_a_file_that_makes_peer_connections_gets_the_warning(text):
+    assert H(text) == ([html.WEBRTC], 1)
+
+
+def test_webrtc_comes_first_and_counts():
+    shown, count = H("<script>new RTCPeerConnection({iceServers: [{urls: 'turn:a.example.com:3478'}]})</script>")
+    assert (shown, count) == ([html.WEBRTC, "a.example.com:3478"], 2)
+    text = "".join(f'<img src="https://h{i:03d}.example.com/x">' for i in range(html.HOSTS_SHOWN + 3))
+    shown, count = H(text + "<script>RTCPeerConnection</script>")
+    assert shown[0] == html.WEBRTC and len(shown) == html.HOSTS_SHOWN and count == html.HOSTS_SHOWN + 4
 
 
 def test_the_scan_keeps_a_namespace_lookalike():
@@ -121,7 +147,8 @@ def test_run_page_frames_the_body_and_nothing_else(c, root):
     assert "<script" not in text.lower() and text.count("<iframe") == 1
     assert 'sandbox="allow-scripts"' in text and "allow-same-origin" not in text
     assert 'src="body?path=d%2Fr+%26+%3Cb%3E.htm&amp;net=0"' in text
-    assert "<title>r &amp; &lt;b&gt;.htm</title>" in text and "network closed" in text
+    assert "<title>r &amp; &lt;b&gt;.htm</title>" in text
+    assert "network blocked; a hostile file can still leak a name lookup" in text and "network closed" not in text
 
 
 def test_run_page_carries_the_root_and_net(c, root, tmp_path, monkeypatch):

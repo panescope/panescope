@@ -40,6 +40,9 @@ const q = (params: Record<string, string>) => {
 export const runHref = (rel: string, net: boolean) => "/api/files/html/run" + q({ path: rel, net: net ? "1" : "0" });
 export const hostsPath = (rel: string) => "/api/files/html/hosts" + q({ path: rel });
 
+/** The line the hosts answer puts first when the file makes peer connections (files/html.py WEBRTC). */
+export const WEBRTC = "WebRTC (peer connections)";
+
 export type Hosts = { hosts: string[]; count: number; size: number };
 
 /** The answer of /html/hosts, checked; null when it is not one. */

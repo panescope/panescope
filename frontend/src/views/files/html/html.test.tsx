@@ -5,7 +5,7 @@ import { setTransport, transport, type Transport } from "../../../api/transport"
 import { Shell, type ShellCtx } from "../../../shell";
 import { FileViewer } from "../FileViewer";
 import { fileKind, isTextKind } from "../filesModel";
-import { PREVIEW_CSP, previewDoc, readHosts, RUN_MAX, runHref } from "./htmlModel";
+import { PREVIEW_CSP, previewDoc, readHosts, RUN_MAX, runHref, WEBRTC } from "./htmlModel";
 
 // HTML files: a preview with scripts off (a frame with an empty sandbox and its own CSP, a document
 // stripped of what loads or moves anything) and Run, which opens a tab of its own; when the file names
@@ -133,6 +133,18 @@ describe("the HTML viewer", () => {
     expect(a.getAttribute("rel")).toBe("noopener noreferrer");
     expect(host.querySelector("[data-run=net]")).toBeNull();
     expect(calls.filter((c) => c.startsWith("/api/files/html/hosts?path=r.html"))).toHaveLength(1);
+    expect(host.textContent).toContain("network blocked; a hostile file can still leak a name lookup");
+    expect(host.textContent).not.toContain("network closed");
+  });
+
+  it("a file that makes peer connections gets the warning, which says WebRTC reaches out even offline", async () => {
+    answer = (p) => (p.startsWith("/api/files/text") ? json(200, text("<p>x</p>")) : json(200, { hosts: [WEBRTC], count: 1, size: 8 }));
+    await show("r.html");
+    await vi.waitFor(() => expect(host.querySelector("[data-run=ask]")).not.toBeNull());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-run=ask]")!.click());
+    const w = document.querySelector("[data-run-warning]")!;
+    expect(w.textContent).toContain("WebRTC (peer connections)");
+    expect(w.querySelector("[data-run-offline-note]")!.textContent).toBe("Run offline blocks the network, but a hostile file can still leak a name lookup, and WebRTC can reach its servers even then.");
   });
 
   it("lists the outside hosts before running, and only Accept opens the network", async () => {
@@ -148,6 +160,7 @@ describe("the HTML viewer", () => {
     expect(w.textContent).toContain("and 58 more");
     expect(document.querySelector<HTMLAnchorElement>("[data-run=net]")!.getAttribute("href")).toBe("/api/files/html/run?path=r.html&net=1");
     expect(document.querySelector<HTMLAnchorElement>("[data-run=offline]")!.getAttribute("href")).toBe("/api/files/html/run?path=r.html&net=0");
+    expect(w.querySelector("[data-run-offline-note]")!.textContent).toBe("Run offline blocks the network, but a hostile file can still leak a name lookup.");
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-run-warning] button")].find((b) => b.textContent === "Cancel")!.click());
     expect(document.querySelector("[data-run-warning]")).toBeNull();
   });

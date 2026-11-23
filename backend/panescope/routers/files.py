@@ -23,7 +23,7 @@ in the same sandbox), with ``SERVE_HEADERS``, revalidated on every use (``PDF_HE
 PDF never shows old pages). ``/video`` and ``/video/stream`` stream a video the browser cannot play
 through ``ffmpeg`` in the same sandbox (``files/video.py``), with ``SERVE_HEADERS`` and no caching.
 ``/html/hosts``, ``/html/run`` and ``/html/body`` run an HTML file's scripts in a tab of its own, in
-an opaque origin the API refuses, with the network closed unless asked (``files/html.py``).
+an opaque origin the API refuses, with the network blocked unless asked (``files/html.py``).
 """
 from __future__ import annotations
 
