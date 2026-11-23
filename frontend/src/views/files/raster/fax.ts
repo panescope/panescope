@@ -20,7 +20,20 @@ const MODES = new Map<number, string | number>([
   [0b11, 0], [0b1011, 1], [0b1010, -1], [0b1001, "H"], [0b10001, "P"],
   [0b1000011, 2], [0b1000010, -2], [0b10000011, 3], [0b10000010, -3],
 ]);
+// The two rows of change positions, kept between the strips of one page (see decodeFax). They
+// weigh 8 bytes a pixel of width, so a very wide page would hold hundreds of megabytes after it
+// ended: the page's decoder calls releaseFax when the page is done.
 let rowsOf: [Int32Array, Int32Array] | undefined;
+
+/** Drop the rows decodeFax keeps between the strips of a page. */
+export function releaseFax(): void {
+  rowsOf = undefined;
+}
+
+/** Bytes decodeFax holds between calls (for tests). */
+export function faxBytesHeld(): number {
+  return rowsOf ? rowsOf[0].byteLength + rowsOf[1].byteLength : 0;
+}
 
 /**
  * Decode one strip (or tile) of `w` pixels per row, at most `rows` rows, into `tgt` from byte
@@ -41,7 +54,8 @@ export function decodeFax(cmp: 2 | 3 | 4, data: Uint8Array, off: number, len: nu
     return r;
   };
   // Change positions of the row above (ref) and of this row (cur), each followed by w, w, w. The
-  // two rows are kept between calls of one width, so a page of many strips allocates them once.
+  // two rows are kept between calls of one width, so a page of many strips allocates them once;
+  // releaseFax drops them when the page is done.
   if (rowsOf?.[0].length !== w + 4) rowsOf = [new Int32Array(w + 4), new Int32Array(w + 4)];
   let ref = rowsOf[0].fill(w);
   let cur = rowsOf[1];

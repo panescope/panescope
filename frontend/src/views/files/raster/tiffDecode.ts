@@ -5,7 +5,7 @@
 // conversion reads `window`, which a worker lacks). Runs in the TIFF worker.
 import { Inflate } from "fflate";
 import * as utif from "utif2";
-import { decodeFax } from "./fax";
+import { decodeFax, releaseFax } from "./fax";
 import { PictureError, type TiffPage } from "./rasterModel";
 
 type Ifd = Record<string, unknown> & { data?: Uint8Array; width?: number; height?: number };
@@ -100,6 +100,7 @@ export function decodeTiffPage(buf: ArrayBuffer, page: TiffPage): Uint8Array {
     U.decodeImage(buf, ifd, list);
   } finally {
     cmykPage = false;
+    releaseFax(); // a wide fax page's rows are not held past it
   }
   if (!ifd.data || ifd.width !== page.w || ifd.height !== page.h) throw new PictureError({ why: "broken" });
   const rgba = isCmyk ? cmyk(ifd) : U.toRGBA8(ifd);

@@ -1,5 +1,5 @@
 import { zlibSync } from "fflate";
-import { decodeFax } from "./fax";
+import { decodeFax, faxBytesHeld, releaseFax } from "./fax";
 import { checkJpeg, drawSize, heifPages, MAX_PAGES, orient, PictureError, scanTiff, type Fail } from "./rasterModel";
 import { decodeTiffPage, inflateCapped } from "./tiffDecode";
 
@@ -192,6 +192,18 @@ describe("fax pages", () => {
     const small = new Uint8Array(10);
     decodeFax(3, new Uint8Array(1000).fill(0xff), 0, 1000, small, 0, 16, 1000, false, false); // more rows than room
     expect(small.length).toBe(10);
+  });
+
+  it("holds no rows once a page is done, so a wide page's rows are not kept", () => {
+    decodeFax(4, new Uint8Array(64), 0, 64, new Uint8Array(1 << 16), 0, 400_000, 1, false, false);
+    expect(faxBytesHeld()).toBeGreaterThanOrEqual(8 * 400_000);
+    releaseFax();
+    expect(faxBytesHeld()).toBe(0);
+    for (const text of Object.values(FAX)) {
+      const b = b64(text);
+      decodeTiffPage(b.buffer as ArrayBuffer, scanTiff(b)[0]!);
+      expect(faxBytesHeld()).toBe(0);
+    }
   });
 });
 
