@@ -25,6 +25,21 @@ export function apngOf(w: number, h: number, frames: number): Uint8Array {
   return Uint8Array.from([...b.slice(0, 33), ...actl, ...b.slice(33)]); // after IHDR (8 + 25 bytes)
 }
 
+/** A PNG of this size whose chunks after IHDR are these, then IEND (the reader does not check CRCs). */
+export function pngChunks(w: number, h: number, chunks: [string, Uint8Array][]): Uint8Array {
+  const out: number[] = [...pngOf(w, h).slice(0, 33)]; // the signature and IHDR
+  for (const [type, data] of [...chunks, ["IEND", new Uint8Array(0)] as [string, Uint8Array]]) {
+    out.push(...u32(data.length).slice(0, 4), ...[...type].map((c) => c.charCodeAt(0)), ...data, 0, 0, 0, 0);
+  }
+  return Uint8Array.from(out);
+}
+/** A big-endian number in the first four of eight bytes (an acTL's frame count, then its play count). */
+export function u32(v: number): Uint8Array {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setUint32(0, v);
+  return b;
+}
+
 export const para =(text: string, rpr = "", ppr = "") => `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ""}<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ""}<w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 export const picture = (rel: string, how: "embed" | "link" = "embed") =>
   `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:${how}="${rel}"/></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;

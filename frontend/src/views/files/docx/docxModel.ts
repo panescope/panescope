@@ -4,7 +4,8 @@
 // page writes is made here from fixed markup, escaped text, numbers it clamps and colours it
 // checks; nothing of the file is written as markup. Drawing stays cheap by construction: every
 // paragraph and table slice is small (the reader splits them), and the page is cut into pieces
-// the browser lays out only when they come into view (content-visibility).
+// the browser lays out only when they come into view (content-visibility), ended by weight
+// (text, cells, rows, columns) or by a count of blocks.
 
 /** The largest .docx the viewer reads, and the most its zip may unpack to (all entries). */
 export const DOCX_MAX = 20 * 1024 * 1024;
@@ -31,6 +32,15 @@ export const ROW_MAX = 24_000;
 /** A table goes on in a new slice after this many rows or this much weight; the page lays out pieces of this weight. */
 export const SLICE_ROWS = 40;
 export const CHUNK = 12_000;
+/**
+ * Columns: every table slice writes its columns again (a `<col>` each, about 1.3 KB of the frame's
+ * memory), so all slices together write at most COLS_TOTAL columns (the reader stops there), and
+ * each weighs COL_WEIGHT toward a piece. A piece also ends after PIECE_BLOCKS blocks, whatever
+ * they weigh.
+ */
+export const COLS_TOTAL = 20_000;
+export const COL_WEIGHT = 16;
+export const PIECE_BLOCKS = 200;
 /** Pictures: this many, this many bytes in all, this many pixels each and in all (what the browser decodes). */
 export const PICTURE_COUNT_MAX = 200;
 export const PICTURES_MAX = 8 * 1024 * 1024;
@@ -112,7 +122,8 @@ export function renderDoc(doc: Doc): Page {
   let nodes = 0;
   let text = 0;
   let cells = 0;
-  const over = (what: string) => new DocxError("too-large", `the document passes the page's ${what} limit`);
+  let columns = 0;
+  const over =(what: string) => new DocxError("too-large", `the document passes the page's ${what} limit`);
   const spend = (n: number, w: number) => {
     nodes += n;
     text += w;
@@ -166,13 +177,15 @@ export function renderDoc(doc: Doc): Page {
     if (b.k === "t") {
       if (depth >= TABLE_DEPTH) throw over("table depth");
       const cols = (Array.isArray(b.cols) ? b.cols : []).slice(0, COLS_MAX).map((c) => int(c, 8, 2000, 100));
+      if ((columns += cols.length) > COLS_TOTAL) throw over("column");
       const width = cols.reduce((a, c) => a + c, 0);
       out.push(`<div class="tw"><table class="tb"${width ? ` style="width:${width}px"` : ""}>`);
       if (cols.length) out.push(`<colgroup>${cols.map((c) => `<col style="width:${c}px">`).join("")}</colgroup>`);
-      let w = 0;
+      let w = 20 + cols.length * COL_WEIGHT;
       for (const row of Array.isArray(b.rows) ? b.rows : []) {
         out.push("<tr>");
         spend(1, 0);
+        w += 2;
         for (const c of (Array.isArray(row) ? row : []).slice(0, COLS_MAX)) {
           if (++cells > CELLS_MAX) throw over("cell");
           spend(1, 0);
@@ -194,6 +207,7 @@ export function renderDoc(doc: Doc): Page {
   const out: string[] = [];
   let piece: string[] = [];
   let pieceWeight = 0;
+  let pieceBlocks = 0;
   let open = false;
   const flush = () => {
     if (!piece.length) return;
@@ -201,6 +215,7 @@ export function renderDoc(doc: Doc): Page {
     out.push(`<div class="ck" style="contain-intrinsic-size:auto ${Math.max(60, Math.round(pieceWeight / 4))}px">`, ...piece, "</div>");
     piece = [];
     pieceWeight = 0;
+    pieceBlocks = 0;
   };
   const section = () => {
     flush();
@@ -216,7 +231,7 @@ export function renderDoc(doc: Doc): Page {
       continue;
     }
     pieceWeight += block(b, piece, 0);
-    if (pieceWeight >= CHUNK) flush();
+    if (pieceWeight >= CHUNK || ++pieceBlocks >= PIECE_BLOCKS) flush();
   }
   flush();
   out.push("</section>");

@@ -4,7 +4,7 @@
 // (saxen: no entities beyond XML's five, no DOCTYPE, nothing fetched): the relationships, the
 // styles (heading levels and lists), the numbering, and the document's body. What it makes is a
 // plain tree (docxModel.ts Doc) bounded as it is made: past NODES_MAX nodes, TEXT_MAX of text,
-// TAGS_MAX tags or CELLS_MAX cells it stops, and the page shows what was made with a notice.
+// TAGS_MAX tags, CELLS_MAX cells or COLS_TOTAL columns of table slices it stops, and the page shows what was made with a notice.
 // Pictures are PNG, JPEG, GIF or WebP whose size the reader reads from their headers, within
 // the picture limits; any other picture shows as "picture not shown". Headers, footers, notes,
 // comments, embedded objects and other documents are not read.
@@ -24,6 +24,8 @@ import {
   ROW_MAX,
   SLICE_ROWS,
   CHUNK,
+  COL_WEIGHT,
+  COLS_TOTAL,
   TABLE_DEPTH,
   TAGS_MAX,
   TEXT_MAX,
@@ -103,22 +105,25 @@ export const FRAMES_MAX = 100;
 export function imageInfo(b: Uint8Array): { mime: string; w: number; h: number; frames: number } | null {
   const n = b.length;
   if (n >= 24 && u32be(b, 0) === 0x89504e47 && u32be(b, 4) === 0x0d0a1a0a && u32be(b, 12) === 0x49484452) {
-    // An animated PNG says its frame count in an acTL chunk before the first IDAT.
+    // An animated PNG says its frame count in an acTL chunk, and each frame has an fcTL chunk: the
+    // whole file is walked and the larger count is taken (an acTL may lie, come twice or come late).
     let frames = 1;
+    let fctl = 0;
     for (let i = 8; i + 8 <= n; ) {
       const len = u32be(b, i);
       const type = u32be(b, i + 4);
-      if (type === 0x49444154) break; // "IDAT"
+      if (type === 0x49454e44) break; // "IEND"
       if (type === 0x6163544c) {
         // "acTL"
         if (len < 8 || i + 12 > n) return null;
-        frames = u32be(b, i + 8);
-        if (frames < 1 || frames > FRAMES_MAX) return null;
-        break;
-      }
+        const said = u32be(b, i + 8);
+        if (said < 1) return null;
+        frames = Math.max(frames, said);
+      } else if (type === 0x6663544c) fctl++; // "fcTL"
+      if (Math.max(frames, fctl) > FRAMES_MAX) return null;
       i += 12 + len;
     }
-    return { mime: "image/png", w: u32be(b, 16), h: u32be(b, 20), frames };
+    return { mime: "image/png", w: u32be(b, 16), h: u32be(b, 20), frames: Math.max(frames, fctl) };
   }
   if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
     let found: { w: number; h: number } | null = null;
@@ -381,8 +386,11 @@ function read(b: Uint8Array): Doc {
   let nodes = 0;
   let text = 0;
   let cells = 0;
-  type Tbl = { t: Table | null; row: Cell[] | null; cell: Cell | null; rows: number; w: number; top: boolean; into: Block[] };
+  let columns = 0; // written by all table slices together (each slice writes its columns again)
+  /** An open table; `up` is the innermost drawn table at or below it on the stack (itself, if drawn). */
+  type Tbl = { t: Table | null; row: Cell[] | null; cell: Cell | null; rows: number; w: number; top: boolean; into: Block[]; up: Tbl | null };
   const tables: Tbl[] = [];
+  const innermost = (): Tbl | null => tables[tables.length - 1]?.up ?? null;
   let live = 0; // tables on the stack drawn as tables (not flattened)
   const depth = () => live;
   let topT: Tbl | null = null; // the open top-level table: at most one, the outermost drawn one
@@ -407,11 +415,8 @@ function read(b: Uint8Array): Doc {
   };
   /** Where a paragraph goes: the open cell, else the body; inside a table but outside a cell (a row or cell left out), nowhere. */
   const target = (): Block[] => {
-    for (let i = tables.length - 1; i >= 0; i--) {
-      const t = tables[i]!;
-      if (t.t) return t.cell ? t.cell.b : [];
-    }
-    return body;
+    const t = innermost();
+    return t ? (t.cell ? t.cell.b : []) : body;
   };
 
   let para: Para | null = null;
@@ -637,7 +642,8 @@ function read(b: Uint8Array): Doc {
             }
             case "tbl": {
               const flat = !!para || depth() >= TABLE_DEPTH;
-              const t: Tbl = { t: flat ? null : { k: "t", cols: [], rows: [] }, row: null, cell: null, rows: 0, w: 0, top: !flat && depth() === 0, into: target() };
+              const t: Tbl = { t: flat ? null : { k: "t", cols: [], rows: [] }, row: null, cell: null, rows: 0, w: 0, top: !flat && depth() === 0, into: target(), up: null };
+              t.up = t.t ? t : innermost();
               tables.push(t);
               if (t.t) live++;
               if (t.top) topT = t;
@@ -654,6 +660,7 @@ function read(b: Uint8Array): Doc {
               // A table of one column is a frame around text: its text is shown as text.
               if (t.top && !t.rows && t.t.cols.length === 1) {
                 t.t = null;
+                t.up = tables[tables.length - 2]?.up ?? null; // t is the top of the stack
                 t.top = false;
                 live--;
                 topT = null;
@@ -661,7 +668,13 @@ function read(b: Uint8Array): Doc {
               }
               if (!t.rows || t.t.rows.length >= SLICE_ROWS || (t.top && t.w >= CHUNK)) {
                 if (t.t.rows.length) t.t = { k: "t", cols: t.t.cols, rows: [] };
-                if (!spend(1, t.t.cols.length)) return; // each slice repeats the columns
+                // Each slice writes its columns again: they weigh (also toward a full top-level row) and count toward COLS_TOTAL.
+                if (columns + t.t.cols.length > COLS_TOTAL) {
+                  cut = true;
+                  throw STOP;
+                }
+                if (!spend(1, t.t.cols.length * COL_WEIGHT)) return;
+                columns += t.t.cols.length;
                 t.into.push(t.t);
                 t.w = 0;
               }

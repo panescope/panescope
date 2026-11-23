@@ -5,9 +5,9 @@ import { Shell, type ShellCtx } from "../../../shell";
 import { cannotShowText } from "../filesModel";
 import { VIEWERS } from "../viewers";
 import DocxViewer from "./docx";
-import { ANSWER_BYTES, CELLS_MAX, DOCX_MAX, DocxError, ENTRIES_MAX, FRAME_CSP, framePage, NODES_MAX, PARA_MAX, PICTURE_COUNT_MAX, renderDoc, ROW_MAX, TABLE_DEPTH, TEXT_MAX, UNPACK_MAX, weight, XML_MAX, type Doc, type Page, type Para, type Table } from "./docxModel";
+import { ANSWER_BYTES, CELLS_MAX, CHUNK, COL_WEIGHT, COLS_MAX, COLS_TOTAL, DOCX_MAX, DocxError, ENTRIES_MAX, FRAME_CSP, framePage, NODES_MAX, PARA_MAX, PICTURE_COUNT_MAX, PIECE_BLOCKS, renderDoc, ROW_MAX, TABLE_DEPTH, TEXT_MAX, UNPACK_MAX, weight, XML_MAX, type Doc, type Page, type Para, type Table } from "./docxModel";
 import { FRAMES_MAX, imageInfo, readDocx } from "./read";
-import { apngOf, claimSize, docXml, makeDocx, para, picture, PNG, pngOf, relsXml, table, zip } from "./testDocx";
+import { apngOf, claimSize, docXml, makeDocx, para, picture, PNG, pngChunks, pngOf, relsXml, table, u32, zip } from "./testDocx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -184,6 +184,51 @@ describe("reading a .docx in the worker", () => {
     expect(docOfPic(apngOf(2000, 2000, 50)).imgs).toEqual([]);
   });
 
+  it("counts an animated PNG's frames by its frame chunks too, so a lying, doubled or late acTL passes nothing", () => {
+    const fctl = (n: number): [string, Uint8Array][] => Array.from({ length: n }, () => ["fcTL", new Uint8Array(26)]);
+    const idat: [string, Uint8Array] = ["IDAT", new Uint8Array(16)];
+    expect(imageInfo(pngChunks(30, 40, [["acTL", u32(1)], ...fctl(7), idat]))).toMatchObject({ frames: 7 });
+    expect(imageInfo(pngChunks(30, 40, [["acTL", u32(1)], idat, ...fctl(FRAMES_MAX + 1)]))).toBeNull();
+    expect(imageInfo(pngChunks(30, 40, [idat, ["acTL", u32(40)], ...fctl(1)]))).toMatchObject({ frames: 40 }); // after IDAT
+    expect(imageInfo(pngChunks(30, 40, [["acTL", u32(1)], ["acTL", u32(40)], idat]))).toMatchObject({ frames: 40 }); // two
+    expect(imageInfo(pngChunks(30, 40, [idat, ["acTL", u32(FRAMES_MAX + 1)]]))).toBeNull();
+    expect(imageInfo(pngChunks(30, 40, [idat]))).toMatchObject({ frames: 1 });
+  });
+
+  it("counts the columns every table slice writes: they weigh, and all slices together stop at COLS_TOTAL", () => {
+    const grid = '<w:gridCol w:w="30000"/>'.repeat(COLS_MAX);
+    const d = docOf(makeDocx(`<w:tbl><w:tblGrid>${grid}</w:tblGrid><w:tr/></w:tbl>`.repeat(1000)));
+    expect(d.cut).toBe(true);
+    const written = d.blocks.reduce((n, b) => n + (b.k === "t" ? b.cols.length : 0), 0);
+    expect(written).toBeLessThanOrEqual(COLS_TOTAL);
+    expect(written).toBeGreaterThan(COLS_TOTAL - COLS_MAX);
+    const page = renderDoc(d);
+    expect(page.body.match(/<col /g)!.length).toBe(written);
+    // pieces end by the columns' weight: none holds more than a CHUNK's worth of columns
+    for (const ck of page.body.split('<div class="ck"').slice(1)) expect(ck.match(/<col /g)?.length ?? 0).toBeLessThanOrEqual(CHUNK / COL_WEIGHT + COLS_MAX);
+    // one long table: its slices repeat the columns and stop there too
+    const long = docOf(makeDocx(`<w:tbl><w:tblGrid>${grid}</w:tblGrid>${"<w:tr/>".repeat(40_000)}</w:tbl>`));
+    expect(long.blocks.reduce((n, b) => n + (b.k === "t" ? b.cols.length : 0), 0)).toBeLessThanOrEqual(COLS_TOTAL);
+    // inside one top-level row, nested slices' columns weigh toward the row's limit
+    const inner = `<w:tbl><w:tblGrid>${grid}</w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>`;
+    const row = docOf(makeDocx(`<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc>${inner.repeat(300)}</w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>`));
+    expect(row.cut).toBe(true);
+    expect(JSON.stringify(row).match(/"cols":\[\d/g)!.length).toBeLessThanOrEqual(ROW_MAX / (COL_WEIGHT * COLS_MAX) + 2);
+  }, 30_000);
+
+  it("finds where a paragraph goes in constant time, however many flattened tables are open", () => {
+    const g = "<w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>";
+    const n = 100_000;
+    const deep = "<w:tbl>".repeat(n) + para("deep") + "</w:tbl>".repeat(n);
+    const xml = `<w:tbl>${g}<w:tr><w:tc><w:tbl>${g}<w:tr><w:tc><w:tbl>${g}<w:tr><w:tc>${deep}</w:tc><w:tc/></w:tr></w:tbl></w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>${para("after")}`;
+    const t0 = performance.now();
+    const d = docOf(makeDocx(xml));
+    expect(performance.now() - t0).toBeLessThan(3000); // a scan of the stack per table took minutes
+    const third = ((d.blocks[0] as Table).rows[0]![0]!.b[0] as Table).rows[0]![0]!.b[0] as Table;
+    expect(JSON.stringify(third.rows[0]![0]!.b)).toContain("deep");
+    expect(textOf({ ...d, blocks: d.blocks.slice(1) })).toBe("after");
+  }, 30_000);
+
   it("counts each new look of the text, so a row left out or a run of looks cannot grow the answer", () => {
     // a full top-level row, then runs of new looks inside a link
     const looks = (n: number) => Array.from({ length: n }, (_, i) => `<w:r><w:rPr><w:color w:val="${i.toString(16).padStart(6, "0")}"/></w:rPr><w:t>a</w:t></w:r>`).join("");
@@ -239,11 +284,22 @@ describe("the page's side", () => {
     let t: Table = { k: "t", cols: [], rows: [[{ b: [p("x")] }]] };
     for (let i = 0; i < TABLE_DEPTH; i++) t = { k: "t", cols: [], rows: [[{ b: [t] }]] };
     expect(() => renderDoc({ blocks: [t], fmts: [], imgs: [], cut: false })).toThrow(DocxError);
+    // columns: every slice's count, past COLS_TOTAL in all (20 000 empty tables of 63 columns crashed a 2 GB tab)
+    const slice = (): Table => ({ k: "t", cols: Array<number>(COLS_MAX).fill(100), rows: [[]] });
+    const cols = (n: number): Doc => ({ blocks: Array.from({ length: n }, slice), fmts: [], imgs: [], cut: false });
+    expect(() => renderDoc(cols(Math.floor(COLS_TOTAL / COLS_MAX)))).not.toThrow();
+    expect(() => renderDoc(cols(Math.floor(COLS_TOTAL / COLS_MAX) + 1))).toThrow(DocxError);
+    expect(() => renderDoc(cols(20_000))).toThrow(DocxError);
   });
   it("cuts the page into pieces the browser lays out only in view", () => {
     const html = renderDoc({ blocks: Array.from({ length: 200 }, () => p("y".repeat(1000))), fmts: [], imgs: [], cut: false });
     expect(html.body.match(/<div class="ck"/g)!.length).toBeGreaterThan(10);
     expect(framePage(html, false)).toContain(".ck{content-visibility:auto}");
+    // a piece also ends by count, whatever its blocks weigh, and by the weight of columns
+    const empty = renderDoc({ blocks: Array.from({ length: 10 * PIECE_BLOCKS }, () => ({ k: "p", r: [] }) as Para), fmts: [], imgs: [], cut: false });
+    expect(empty.body.match(/<div class="ck"/g)!.length).toBe(10);
+    const tables = renderDoc({ blocks: Array.from({ length: 100 }, (): Table => ({ k: "t", cols: Array<number>(COLS_MAX).fill(100), rows: [] })), fmts: [], imgs: [], cut: false });
+    expect(tables.body.match(/<div class="ck"/g)!.length).toBeGreaterThanOrEqual(Math.floor((100 * COLS_MAX * COL_WEIGHT) / CHUNK));
   });
   it("writes the frame's CSP before anything else", () => {
     const page = framePage({ body: "<p>hi</p>", css: "" }, false);

@@ -4,7 +4,7 @@ a form field, an embedded HTML part and outside pictures and links shows none of
 causes no request; a zip that unpacks past 200 MiB, a file over 20 MiB and a broken file end in
 "cannot show" with the download; the "docx" chunk loads only for a .docx. The file is read in a
 worker, so hostile files (XML under other names, entities, attributes, byte-order marks, too many
-entries, nodes, cells, tables in tables, pictures, pixels, combining marks, emoji, other scripts)
+entries, nodes, cells, columns, tables in tables, pictures, animated pictures, pixels, combining marks, emoji, other scripts)
 each end in a shown page, a shown first part with its notice, or "cannot show", never in a crash
 and with no main-thread pause of PAUSE_MS or more, also while scrolling through them. run.sh
 drives it (third argument "docx"); run it under a memory cap to see crashes, e.g.
@@ -158,10 +158,31 @@ ATTACKS = {
     "tiny.docx": "part", "cells.docx": "part", "wide.docx": "shows|part", "nested.docx": "shows|part", "nested-wide.docx": "part",
     "layout.docx": "shows|part", "pixels.docx": "part", "fmts.docx": "shows|part", "deep-xml.docx": "shows", "tags.docx": "part",
     "links.docx": "shows|part", "breaks.docx": "shows|part", "jpeg.docx": "shows", "gif.docx": "shows|part",
+    # columns every table slice writes again; a deep stack of flattened tables; animated PNGs whose acTL lies or comes late
+    "slices.docx": "part", "slices-nocols.docx": "shows|part", "slices-cell.docx": "part", "slices-narrow.docx": "part",
+    "slices-rows.docx": "part", "slices-nested.docx": "part", "target-deep.docx": "shows|part",
+    "apng-lie.docx": "shows|part", "apng-late.docx": "shows|part",
 }
 SCROLL = {"long.docx", "main-as-png-5m.docx", "dense.docx", "text-max.docx", "zalgo.docx", "emoji.docx", "arabic.docx", "devanagari.docx",
           "tiny.docx", "cells.docx", "wide.docx", "nested-wide.docx", "layout.docx", "pixels.docx", "fmts.docx", "pictures.docx", "reused.docx",
-          "jpeg.docx", "gif.docx", "breaks.docx"}
+          "jpeg.docx", "gif.docx", "breaks.docx", "slices.docx", "slices-cell.docx", "slices-narrow.docx", "slices-rows.docx",
+          "slices-nested.docx"}
+
+
+def apng(w: int, h: int, frames: int, late: bool, tag: int) -> bytes:
+    """A grey animated PNG of `frames` frames whose acTL says 1 frame (or, `late`, comes after IDAT)."""
+    data = zlib.compress((b"\0" + b"\x80" * (3 * w)) * h, 9)
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    fctl = lambda seq: chunk(b"fcTL", struct.pack(">IIIIIHHBB", seq, w, h, 0, 0, 1, 100, 0, 0))  # noqa: E731
+    out = [b"\x89PNG\r\n\x1a\n", chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))]
+    out += [fctl(0), chunk(b"IDAT", data), chunk(b"acTL", struct.pack(">II", frames, 0))] if late else [chunk(b"acTL", struct.pack(">II", 1, 0)), fctl(0), chunk(b"IDAT", data)]
+    seq = 1
+    for _ in range(1, frames):
+        out += [fctl(seq), chunk(b"fdAT", struct.pack(">I", seq + 1) + data)]
+        seq += 2
+    return b"".join(out) + chunk(b"IEND", b"") + bytes([tag])
 
 
 def make_attacks(d: pathlib.Path) -> None:
@@ -220,6 +241,19 @@ def make_attacks(d: pathlib.Path) -> None:
     docx(d / "links.docx", "".join(f'<w:p><w:hyperlink r:id="rL"><w:r><w:t>link {i}</w:t></w:r></w:hyperlink></w:p>' for i in range(20_000)),
          [("rL", "hyperlink", "https://example.invalid/" + "x" * 100_000, True)])
     docx(d / "breaks.docx", "".join(para(f"page {i}") + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' for i in range(20_000)))
+    grid = lambda w: "<w:tblGrid>" + f'<w:gridCol w:w="{w}"/>' * 63 + "</w:tblGrid>"  # noqa: E731
+    docx(d / "slices.docx", f"<w:tbl>{grid(30000)}<w:tr></w:tr></w:tbl>" * 20_000)
+    docx(d / "slices-nocols.docx", "<w:tbl><w:tblGrid></w:tblGrid><w:tr></w:tr></w:tbl>" * 29_000)
+    docx(d / "slices-cell.docx", f"<w:tbl>{grid(30000)}<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>" * 14_000)
+    docx(d / "slices-narrow.docx", f"<w:tbl>{grid(1)}<w:tr></w:tr></w:tbl>" * 20_000)
+    docx(d / "slices-rows.docx", f"<w:tbl>{grid(30000)}" + "<w:tr/>" * 1_000_000 + "</w:tbl>")
+    inner = f"<w:tbl>{grid(30000)}<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+    docx(d / "slices-nested.docx", f"<w:tbl>{grid(3000)}<w:tr><w:tc>{inner * 5000}</w:tc></w:tr></w:tbl>" * 4)
+    g2 = "<w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>"
+    deep = "<w:tbl>" * 1_000_000 + "<w:p/>" * 500_000 + "</w:tbl>" * 1_000_000
+    docx(d / "target-deep.docx", f"<w:tbl>{g2}<w:tr><w:tc><w:tbl>{g2}<w:tr><w:tc><w:tbl>{g2}<w:tr><w:tc>{deep}</w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>")
+    pictures_docx(d / "apng-lie.docx", [apng(2000, 2000, 40, False, i) for i in range(4)], uses=3)
+    pictures_docx(d / "apng-late.docx", [apng(2000, 2000, 40, True, i) for i in range(4)], uses=3)
     try:
         from PIL import Image
         b = io.BytesIO()
