@@ -22,6 +22,8 @@ in the sandbox of ``sandbox.py``), whole, as an attachment, with ``SERVE_HEADERS
 in the same sandbox), with ``SERVE_HEADERS``, revalidated on every use (``PDF_HEADERS``: a rewritten
 PDF never shows old pages). ``/video`` and ``/video/stream`` stream a video the browser cannot play
 through ``ffmpeg`` in the same sandbox (``files/video.py``), with ``SERVE_HEADERS`` and no caching.
+``/html/hosts``, ``/html/run`` and ``/html/body`` run an HTML file's scripts in a tab of its own, in
+an opaque origin the API refuses, with the network closed unless asked (``files/html.py``).
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ from starlette.requests import ClientDisconnect
 
 from .. import sandbox
 from ..files import convert
+from ..files import html
 from ..files import pdf
 from ..files import video
 from ..files import ops
@@ -344,6 +347,7 @@ async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Quer
 
 
 VIDEO_HEADERS = {**SERVE_HEADERS, "Cache-Control": "no-store"}
+UNNAMED = ("unknown", "cert:?")  # identities the gate gives when no user or device is named
 VIDEO_INPUT_MAX = 1 << 62  # a player reads as it plays: no size limit
 IDLE_CHECK = 1.0           # seconds between checks of a stream's last sending
 END_WAIT = 5.0             # seconds an ended stream waits to send its last chunk
@@ -512,7 +516,11 @@ async def video_stream(request: Request, path: str = PATH_Q, id: str | None = Qu
     except video.VideoError as e:
         return _video_error(e)
     # The gate set the identity (D24); a stream is the user's own, so a guessed id cannot end another's.
-    slot = (getattr(request.state, "identity", None) or "unknown", sid)
+    # An identity that names nobody in particular would be one key shared by several: refused.
+    who = getattr(request.state, "identity", None) or "unknown"
+    if who in UNNAMED:
+        return _video_error(video.VideoError(403, "identity", "a video stream needs a signed-in user or a named device"))
+    slot = (who, sid)
     res = await _video_open(request, path)
     if isinstance(res, Response):
         return res
@@ -561,6 +569,70 @@ class _Done:
 
     def release(self) -> None:
         self.streams.release(self.sid, self.entry)
+
+
+def _html_error(e: html.HtmlError, headers: dict[str, str]) -> JSONResponse:
+    return _error(ops.FileOpError(e.status, e.detail, {"why": e.why}), headers)
+
+
+async def _html_read(request: Request, path: str, headers: dict[str, str]):
+    """An HTML file's bytes for the three ``/html`` routes, or the refusal: the same site (also the
+    gate's rule), an ``.html`` or ``.htm`` name, the confinement of ``/download``, at most ``RUN_MAX``."""
+    if (refused := _cross_site(request, headers)) is not None:
+        return refused
+    try:
+        html.target(last_component(path) if path else "")
+    except html.HtmlError as e:
+        return _html_error(e, headers)
+    return await _call(html.read, path, headers=headers)
+
+
+HOSTS_HEADERS = {**html.RUN_HEADERS, "Content-Security-Policy": "default-src 'none'; sandbox"}
+
+
+@api.get("/html/hosts")
+async def html_hosts(request: Request, path: str = PATH_Q):
+    """The outside hosts an HTML file names (``hosts``, at most ``html.HOSTS_SHOWN``; ``count`` all of
+    them), for the warning before it runs with the network open."""
+    data = await _html_read(request, path, HOSTS_HEADERS)
+    if isinstance(data, Response):
+        return data
+    found, count = await asyncio.to_thread(html.hosts, data)
+    return JSONResponse({"hosts": found, "count": count, "size": len(data)}, headers=HOSTS_HEADERS)
+
+
+@api.get("/html/run")
+async def html_run(request: Request, path: str = PATH_Q, net: str | None = Query(None, max_length=4)):
+    """The run tab: a page of ours (no script) whose one sandboxed frame loads ``/html/body``. Each
+    run is audited with ``net``."""
+    try:
+        open_net = html.net_flag(net)
+    except html.HtmlError as e:
+        return _html_error(e, html.RUN_HEADERS)
+    data = await _html_read(request, path, html.RUN_HEADERS)
+    if isinstance(data, Response):
+        return data
+    audit(request, "files.html.run", path=path, net=open_net, bytes=len(data))
+    page = html.run_page(last_component(path), request.query_params.get("root"), path, open_net)
+    return Response(page, media_type="text/html; charset=utf-8", headers=html.RUN_HEADERS)
+
+
+@api.get("/html/body")
+async def html_body(request: Request, path: str = PATH_Q, net: str | None = Query(None, max_length=4)):
+    """The file itself, for the run page's frame only (``Sec-Fetch-Dest: iframe``; in a tab of its own
+    it would be outside that page's ``frame-src``), its scripts sandboxed (``html.body_headers``)."""
+    try:
+        open_net = html.net_flag(net)
+    except html.HtmlError as e:
+        return _html_error(e, html.body_headers(False))
+    headers = html.body_headers(open_net)
+    if request.headers.get("sec-fetch-dest") != "iframe":
+        return _error(ops.FileOpError(403, "only the run page's frame loads this", {"why": "frame"}), headers)
+    data = await _html_read(request, path, headers)
+    if isinstance(data, Response):
+        return data
+    # the type in the headers: Starlette would add "charset=utf-8" to any text/* media type
+    return Response(data, headers={**headers, "Content-Type": html.media_type(data)})
 
 
 @api.get("/raw")

@@ -76,7 +76,7 @@ export default function ConvertedViewer(props: ViewerProps) {
         <p className="text-sm text-slate-500 dark:text-slate-400">
           {conv.what} are shown by converting them on the server with LibreOffice{st.feature === "libreoffice" ? ` (its ${conv.part})` : ""}, inside a sandbox. The server lacks what that needs.
         </p>
-        <MissingDep feature={st.feature} detail={st.detail || null} />
+        <MissingDep feature={st.feature} detail={st.detail || null} title={st.feature === "libreoffice" ? `LibreOffice ${conv.part}` : undefined} />
         <div>{download}</div>
       </div>
     );

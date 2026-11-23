@@ -98,7 +98,7 @@ export const RESUME_AFTER_MS = 45_000;
 /** A player's stream refused because two other videos are streaming (the stream route's 503 "busy"). */
 export const STREAMS_BUSY = "The server is busy with two other videos. Stop one of them, then try again.";
 
-export type VideoWhy ="missing" | "busy" | "slow" | "broken" | "memory" | "start" | "kind" | "can" | "id" | "replaced" | "too-large";
+export type VideoWhy ="missing" | "busy" | "slow" | "broken" | "memory" | "start" | "kind" | "can" | "id" | "replaced" | "too-large" | "identity";
 
 /** Plain words for a refusal of the server's plan. */
 export function videoFailText(why: VideoWhy | "stream" | "browser", extra?: string): { title: string; text: string } {
@@ -108,6 +108,8 @@ export function videoFailText(why: VideoWhy | "stream" | "browser", extra?: stri
       return { title: "Busy converting", text: "The server is converting two other videos. Stop one, or try again in a minute." };
     case "slow":
       return { title: "Cannot play this video", text: `The server's ffmpeg took too long to read it.${then}` };
+    case "identity":
+      return { title: "Cannot play this video", text: `The server streams videos only to a signed-in user or a named device, and could not tell who this is.${then}` };
     case "memory":
       return { title: "Cannot play this video", text: `Converting it needs more memory than the server allows.${then}` };
     case "browser":

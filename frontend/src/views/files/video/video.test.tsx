@@ -177,8 +177,21 @@ describe("the streamed video player", () => {
     expect(await state()).toContain("H.264 video and AAC sound, which this browser does not play");
   });
 
+  it("treats a stream that starts when asked why as busy: a note and Try again, no blame on the file", async () => {
+    answer = () => json(200, PLAN(0)); // the stream route answers 200 on the second asking
+    await show("a.mkv");
+    await vi.waitFor(() => expect(player()).not.toBeNull());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-video-start]")!.click());
+    await vi.waitFor(() => expect(video().getAttribute("src")).not.toBeNull());
+    await fire("error");
+    await vi.waitFor(() => expect(host.querySelector("[data-video-note]")).not.toBeNull());
+    expect(host.querySelector("[data-video-note]")!.textContent ?? "").not.toMatch(/broken|file/);
+    expect(host.querySelector("[data-video-retry]")).not.toBeNull();
+    expect(host.querySelector("[data-viewer-state]")).toBeNull();
+  });
+
   it("ends a stream that never showed a frame in plain words with the download", async () => {
-    answer = () => json(200, PLAN(0));
+    answer = (p) => (p.startsWith("/api/files/video/stream") ? new Response("gateway", { status: 502 }) : json(200, PLAN(0)));
     await show("a.mkv");
     await vi.waitFor(() => expect(player()).not.toBeNull());
     await act(async () => host.querySelector<HTMLButtonElement>("[data-video-start]")!.click());

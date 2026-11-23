@@ -95,6 +95,7 @@ describe("old Office files", () => {
     const box = host.querySelector("[data-missing=libreoffice]")!;
     expect(box.textContent).toContain("sudo apt install libreoffice-writer libreoffice-calc");
     expect(box.textContent).toContain("LibreOffice Calc is not installed");
+    expect(box.textContent).toContain("LibreOffice Calc not available"); // the part that is missing, not all of it
     expect(host.querySelector("[data-viewer-state] a[download]")).not.toBeNull();
   });
 

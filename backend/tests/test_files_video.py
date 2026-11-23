@@ -28,8 +28,8 @@ from panescope.routers import files as files_routes
 from panescope.routers.files import SERVE_HEADERS, VIDEO_HEADERS
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
-FF = video.FF("/usr/bin/ffmpeg", "/usr/bin/ffprobe")
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "a@example.com"}  # a stream needs a named user
+FF =video.FF("/usr/bin/ffmpeg", "/usr/bin/ffprobe")
 PROBED = {"streams": [{"index": 0, "codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p",
                        "width": 320, "height": 240},
                       {"index": 1, "codec_type": "audio", "codec_name": "vorbis", "channels": 2}],
@@ -435,6 +435,7 @@ class Req:
     def __init__(self, app_state=None, gone=False):
         self.headers = {}
         self.state = type("S", (), {})()
+        self.state.identity = "a@example.com"  # what the gate sets for a signed-in user
         self.app = type("A", (), {"state": app_state or type("S", (), {})()})()
         self.gone = gone
 
@@ -581,6 +582,22 @@ def test_the_same_id_of_another_user_is_its_own_stream(root, monkeypatch):
         await asyncio.wait_for(ta, 2)
         assert lives[0].closed.is_set() and isinstance(a2, files_routes._VideoStream) and not lives[1].closed.is_set()
         assert sent_a[-1] == {"type": "http.response.body", "body": b"", "more_body": False}  # ended, not dropped
+    asyncio.run(go())
+
+
+def test_an_identity_that_names_nobody_gets_no_stream(root, monkeypatch):
+    lives = []
+    _route(monkeypatch, root, lives)
+
+    async def go():
+        files_routes.paths._ROOT.set(None)
+        state = type("S", (), {})()
+        for who in ("unknown", "cert:?", None, ""):
+            r = Req(state)
+            r.state.identity = who
+            resp = await files_routes.video_stream(r, path="film.mkv", id="aaaaaaaa", start="0", can="h264,aac")
+            assert resp.status_code == 403 and json.loads(resp.body)["why"] == "identity", who
+        assert lives == [] and len(getattr(state, "video_streams", None) or ()) == 0
     asyncio.run(go())
 
 

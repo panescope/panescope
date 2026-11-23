@@ -64,12 +64,14 @@ function streamUrl(rel: string, id: string, start: number, can: string): string 
 
 // The player reports only "error", not the answer: ask the stream route once more and read its
 // refusal (`why`). A stream that does start is ended at once (the request is aborted after the
-// headers, and the server ends ffmpeg when its request goes away); null when nothing says why.
+// headers, and the server ends ffmpeg when its request goes away) and counts as "busy": what
+// refused the player a moment ago has passed, so Try again; null when nothing says why.
 async function streamRefusal(path: string): Promise<VideoWhy | null> {
   const ctl = new AbortController();
   try {
     const r = await transport().fetch(path, { signal: ctl.signal });
-    if (r.ok || !(r.headers.get("content-type") ?? "").includes("json")) return null;
+    if (r.ok) return "busy";
+    if (!(r.headers.get("content-type") ?? "").includes("json")) return null;
     const b = (await r.json().catch(() => null)) as Record<string, unknown> | null;
     return b && typeof b.why === "string" ? (b.why as VideoWhy) : null;
   } catch {

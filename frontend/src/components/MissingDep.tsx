@@ -8,7 +8,8 @@ import { errorText } from "../api/client";
 import { DEPS } from "../lib/deps";
 import { refreshInstance, useInstance } from "../state/instance";
 
-export function MissingDep({ feature, compact = false, detail, extra }: { feature: FeatureName; compact?: boolean; detail?: string | null; extra?: React.ReactNode }) {
+// `title`: the part that is missing when it is narrower than the feature (LibreOffice's Calc).
+export function MissingDep({ feature, compact = false, detail, extra, title }: { feature: FeatureName; compact?: boolean; detail?: string | null; extra?: React.ReactNode; title?: string }) {
   const inst = useInstance();
   const info = DEPS[feature];
   const why = detail ?? inst?.features[feature]?.detail ?? null;
@@ -34,7 +35,7 @@ export function MissingDep({ feature, compact = false, detail, extra }: { featur
     <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-100" role="status" data-missing={feature}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <PackageX size={16} className="shrink-0" />
-        <span className="font-semibold">{info.title} not available</span>
+        <span className="font-semibold">{title ?? info.title} not available</span>
         <span className="text-amber-800 dark:text-amber-300">— needed for {info.enables}.</span>
         <span className="ml-auto flex items-center gap-1">
           {compact && (

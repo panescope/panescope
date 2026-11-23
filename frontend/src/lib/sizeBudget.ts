@@ -160,7 +160,7 @@ export function checkBudgets(m: Manifest, size: (file: string) => number): Budge
 // about a quarter over the size of the first build that had them, rounded up to 5 kB (2 kB under
 // 10 kB); the libheif wasm at about a tenth over, since it changes only with a library upgrade.
 export const VIEWER_BUDGETS: Record<string, number> = {
-  video: 25_000, // 18.2 kB
+  video: 25_000, // 18.2 kB at first, 19.3 kB since the "busy" answer
   pdf: 30_000, // 21.4 kB
   convert: 15_000, // 11.1 kB
   docx: 15_000, // 10.9 kB
@@ -168,6 +168,7 @@ export const VIEWER_BUDGETS: Record<string, number> = {
   table: 40_000, // 30.5 kB
   tiff: 8_000, // 4.9 kB
   heic: 8_000, // 4.9 kB
+  html: 10_000, // 6.4 kB
 };
 export const WORKER_BUDGETS: Record<string, number> = {
   "docx.worker": 100_000, // 78.5 kB
@@ -200,12 +201,14 @@ export function checkViewerBudgets(m: Manifest, size: (file: string) => number, 
   const entry = findKey(m, (c) => !!c.isEntry);
   const files = findKey(m, (c) => c.name === "FilesView");
   const projects = findKey(m, (c) => c.name === "ProjectsView");
-  if (!entry || !files || !projects) {
-    fail("manifest is missing the entry, FilesView or ProjectsView");
+  const sessions = findKey(m, (c) => c.name === "SessionsView");
+  if (!entry || !files || !projects || !sessions) {
+    fail("manifest is missing the entry, FilesView, ProjectsView or SessionsView");
     return { ok, lines };
   }
   const base = new Set([...staticClosure(m, entry), ...staticClosure(m, files)]);
-  const upFront = new Set([...base, ...staticClosure(m, projects)]);
+  // "/" is the shell with the Sessions view and its static imports
+  const upFront = new Set([...base, ...staticClosure(m, projects), ...staticClosure(m, sessions)]);
   for (const [name, budget] of Object.entries(VIEWER_BUDGETS)) {
     const keys = Object.keys(m).filter((k) => m[k]!.name === name);
     if (keys.length !== 1) {

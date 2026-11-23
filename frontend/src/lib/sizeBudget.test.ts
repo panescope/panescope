@@ -136,7 +136,7 @@ describe("size budget", () => {
 });
 
 describe("viewer budgets", () => {
-  const viewers = ["video", "pdf", "convert", "docx", "sheet", "table", "tiff", "heic"];
+  const viewers = ["video", "pdf", "convert", "docx", "sheet", "table", "tiff", "heic", "html"];
   const withViewers = (): Manifest => {
     const m = manifest();
     for (const v of viewers) m[`src/views/files/${v}.tsx`] = { file: `assets/${v}-abc.js`, name: v, isDynamicEntry: true, imports: ["index.html", "_react.js", "_shared.js", "_extra.js"] };
@@ -152,7 +152,7 @@ describe("viewer budgets", () => {
     expect(r.ok).toBe(true);
     expect(r.lines).toContain("ok   video viewer 4.00 kB ≤ 25.00 kB (2 files beyond /files)");
     expect(r.lines.some((l) => l.startsWith("ok   libheif.wasm 1000.00 kB"))).toBe(true);
-    expect(r.lines).toHaveLength(14);
+    expect(r.lines).toHaveLength(15);
   });
   it("fails over budget, on a missing or doubled name, and on a missing or doubled worker", () => {
     expect(checkViewerBudgets(withViewers(), (f) => (f === "assets/video-abc.js" ? 24_000 : vsize(f)), assets).lines).toContain("FAIL video viewer 26.00 kB ≤ 25.00 kB (2 files beyond /files)");
@@ -170,5 +170,14 @@ describe("viewer budgets", () => {
     const m = withViewers();
     m["src/views/files/FilesView.tsx"]!.imports!.push("src/views/files/sheet.tsx");
     expect(checkViewerBudgets(m, vsize, assets).lines).toContain("FAIL /, /projects or /files fetches the sheet viewer before a file is opened");
+  });
+  it("fails when / (the Sessions view and its static imports) would fetch a viewer", () => {
+    const m = withViewers();
+    m["_Sessions.js"]!.imports!.push("_bridge.js");
+    m["_bridge.js"] = { file: "assets/bridge.js", imports: ["src/views/files/html.tsx"] };
+    expect(checkViewerBudgets(m, vsize, assets).lines).toContain("FAIL /, /projects or /files fetches the html viewer before a file is opened");
+    const n = withViewers();
+    delete n["_Sessions.js"];
+    expect(checkViewerBudgets(n, vsize, assets).lines[0]).toMatch(/FAIL manifest is missing .*SessionsView/);
   });
 });

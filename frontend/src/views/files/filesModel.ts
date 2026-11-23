@@ -138,6 +138,7 @@ export type FileKind =
   | "video" // <video> on /raw, ranges
   | "audio" // <audio> on /raw, ranges
   | "markdown"
+  | "html" // drawn with scripts off (html/); Run opens it in a tab of its own; Source is the editor
   | "table" // CSV / TSV: the table (read as text when it fits the editor), or the text view
   | "text" // anything else: the server decides text or binary
   | "pdf"
@@ -155,6 +156,7 @@ for (const [k, list] of [
   ["video", ["mp4", "m4v", "webm", "mov"]],
   ["audio", ["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus"]],
   ["markdown", ["md", "markdown", "mdown", "mkd"]],
+  ["html", ["html", "htm"]],
   ["table", ["csv", "tsv"]],
   ["pdf", ["pdf"]],
   ["docx", ["docx"]],
@@ -174,7 +176,7 @@ export function fileKind(name: string): FileKind {
 
 /** Kinds read through /api/files/text and shown in the editor or as markdown. */
 export function isTextKind(k: FileKind): boolean {
-  return k === "text" || k === "markdown" || k === "table";
+  return k === "text" || k === "markdown" || k === "table" || k === "html";
 }
 
 /** The largest image /raw serves (D56). */

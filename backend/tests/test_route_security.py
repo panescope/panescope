@@ -113,6 +113,9 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "GET /api/files/pdf/page": None,
     "GET /api/files/video": None,
     "GET /api/files/video/stream": None,
+    "GET /api/files/html/hosts": None,
+    "GET /api/files/html/run": None,
+    "GET /api/files/html/body": None,
     "POST /api/files/mkdir": None,
     "POST /api/files/rename": None,
     "POST /api/files/delete": None,
@@ -740,6 +743,73 @@ def test_safe_methods_need_no_origin(world, mode, method):
     r = call(world, mode, method, "/code/x/y", headers, tls_ext)
     assert r.reached and r.status == 200, r
     assert_p55(mode, "/code/x/y", r.headers)
+
+
+# ------------------------------------------------------------------ another site, or an opaque origin
+
+# What a browser sends from a page that is not the panel's own: a sandboxed document (the run tab of
+# an HTML file: an opaque origin) sends Origin: null and Sec-Fetch-Site: cross-site; another site, or a
+# sibling host, the same Sec-Fetch-Site values. Values in odd case or with spaces count the same.
+FOREIGN = {
+    "origin_null": {"Origin": "null"},
+    "origin_null_case": {"Origin": " NULL "},
+    "origin_null_and_site": {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+    "site_cross": {"Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"},
+    "site_same_site": {"Origin": ORIGIN, "Sec-Fetch-Site": "same-site"},
+    "site_case": {"Origin": ORIGIN, "Sec-Fetch-Site": " Cross-Site"},
+    "site_unknown": {"Origin": ORIGIN, "Sec-Fetch-Site": "sideways"},
+    "site_empty": {"Origin": ORIGIN, "Sec-Fetch-Site": ""},
+}
+API_TARGETS = [t for t in ROUTE_TARGETS if t[2].startswith(("/api/", "/ws/"))]
+OTHER_TARGETS = [t for t in ROUTE_TARGETS if not t[2].startswith(("/api/", "/ws/"))]
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+@pytest.mark.parametrize("key, method, path", API_TARGETS, ids=[f"{m} {p}" for _, m, p in API_TARGETS])
+def test_every_api_route_refuses_another_site(world, mode, key, method, path):
+    """Valid credentials (the browser sends the client certificate to any page's request), the right
+    content type, and still refused before the app: every method, every websocket."""
+    for case, extra in FOREIGN.items():
+        for control in CONTROLS[mode]:
+            headers, tls_ext = creds(world, mode, control)
+            headers.update(_ctype(method, path))
+            headers.update(extra)
+            r = call(world, mode, method, path, headers, tls_ext)
+            assert not r.reached, f"{case} got past the gate on {method} {path}"
+            if method == "WS":
+                assert r.status == "close", (case, r)
+                continue
+            assert r.status == 403, (case, r)
+            if case.startswith("origin_null"):
+                assert json.loads(r.body) == {"detail": "forbidden origin"}, (case, r.body)
+            else:
+                assert json.loads(r.body) == {"detail": "cross-site request refused"}, (case, r.body)
+            assert_p55(mode, path, r.headers)
+    # the panel's own page: same-origin, or a typed address ("none"), passes
+    for site in ("same-origin", "none", " Same-Origin "):
+        headers, tls_ext = creds(world, mode, "control")
+        headers.update({**_ctype(method, path), "Origin": ORIGIN, "Sec-Fetch-Site": site})
+        r = call(world, mode, method, path, headers, tls_ext)
+        assert r.reached and r.status == (200 if method != "WS" else "accept"), (site, r)
+
+
+@pytest.mark.parametrize("key, method, path", OTHER_TARGETS, ids=[f"{m} {p}" for _, m, p in OTHER_TARGETS])
+def test_other_paths_take_a_navigation_from_another_site(world, key, method, path):
+    """The SPA (a link from a mail, the login's redirect) and the editor keep their own rules."""
+    for mode in CONTROLS:
+        headers, tls_ext = creds(world, mode, "control")
+        headers.update({**_ctype(method, path), "Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"})
+        r = call(world, mode, method, path, headers, tls_ext)
+        assert r.reached, (mode, r)
+
+
+@pytest.mark.parametrize("path", ["/api", "/ws", "/api/", "/api/x/y", "/ws/x"])
+def test_the_rule_covers_the_bare_prefixes(world, path):
+    headers, tls_ext = creds(world, "proxy", "control")
+    headers["Sec-Fetch-Site"] = "cross-site"
+    assert call(world, "proxy", "GET", path, headers, tls_ext).status == 403
+    for near in ("/apix", "/wsx/y", "/assets/api/x"):
+        assert call(world, "proxy", "GET", near, headers, tls_ext).reached
 
 
 # ------------------------------------------------------------------ /auth/* with Google on (P43)

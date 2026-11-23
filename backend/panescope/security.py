@@ -17,7 +17,17 @@ navigation without credentials gets its login page (401). With Google off, such 
 gets the readable refusal instead (P49, ``refusal.py``, 403): the TLS context asks for the
 certificate as optional, so the handshake no longer refuses on its own and this gate is what
 refuses a request without one, on every route; API and websocket clients get the plain 403.
-The Origin, content-type and audit rules below apply unchanged in both modes.
+The Origin, content-type, cross-site and audit rules below apply unchanged in both modes.
+
+Both modes: a request or websocket to ``/api`` or ``/ws`` that a browser marks as sent from
+another site or from no site at all is refused with 403 (a websocket is closed before accept),
+whatever its method and credentials: ``Origin: null`` (a sandboxed document such as a file run
+from the viewer, an opaque origin) or a ``Sec-Fetch-Site`` other than ``same-origin`` or
+``none``. The browser sends the client certificate on any request to the panel's host, so this
+is what keeps a page that is not the panel's own (another site, a link in a mail, the run tab of
+an HTML file) from using the API with the user's rights; reading an answer is already barred by
+the absence of CORS headers, this also bars the request itself. Other paths (the SPA, ``/code``,
+``/auth``) are left alone: a navigation from another site to the SPA must work.
 
 Standalone only (P55): every HTTP response, the gate's refusals, the login pages and the SPA
 included, leaves with ``X-Content-Type-Options: nosniff``, ``Referrer-Policy: same-origin``,
@@ -75,6 +85,8 @@ WS_POLICY_VIOLATION = 1008
 UPLOAD_PATH = "/api/files/upload"  # D54 content-type exemption (exact path, POST only)
 CODE_PREFIX = "/code/"  # D78: VS Code proxy; Origin checked, content type free, no per-request audit
 GOOGLE_PATHS = ("/auth/login", "/auth/callback", "/auth/logout")  # P43, exact paths (oidc.PATHS)
+API_PATHS = ("/api", "/ws")  # the cross-site rule: these paths and everything under them
+SAME_SITE = ("same-origin", "none")  # the Sec-Fetch-Site values the API accepts (header absent: accepted)
 # P55, standalone only: (name, value) added when the response lacks the name.
 HARDENING = ((b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"same-origin"))
 FRAME_HARDENING = ((b"x-frame-options", b"DENY"), (b"content-security-policy", b"frame-ancestors 'none'"))
@@ -88,6 +100,25 @@ def _header(scope: Scope, name: bytes) -> str | None:
 
 
 _DEVICE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # device names the CA issues (D66)
+
+
+def _api_path(path: str) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in API_PATHS)
+
+
+def cross_site(scope: Scope) -> str | None:
+    """Why the browser says this request to ``/api`` or ``/ws`` comes from another site or from an
+    opaque origin, or None. A request without the headers (curl, an old browser) passes: the Origin
+    rules below still hold for mutations and websockets."""
+    if not _api_path(scope.get("path", "")):
+        return None
+    origin = _header(scope, b"origin")
+    if origin is not None and origin.strip().lower() == "null":
+        return "origin null"
+    site = _header(scope, b"sec-fetch-site")
+    if site is not None and site.strip().lower() not in SAME_SITE:
+        return f"sec-fetch-site {site.strip()[:32]!r}"
+    return None
 
 
 def cert_device(dn: str) -> str:
@@ -268,6 +299,10 @@ class GateMiddleware:
                     return
                 await _plain(send, refused.status, "unauthorized" if refused.status == 401 else "forbidden")
                 return
+            if (why := cross_site(scope)) is not None:
+                log.warning("reject http %s %s from %s: %s", scope.get("method"), path, client[0], why)
+                await _plain(send, 403, "forbidden origin" if why == "origin null" else "cross-site request refused")
+                return
             if _mutating(scope):
                 # D24: CSRF defence for mutating REST — same Origin as websockets, JSON body.
                 origin = (_header(scope, b"origin") or "").rstrip("/")
@@ -288,7 +323,7 @@ class GateMiddleware:
                         return
         else:  # websocket
             origin = (_header(scope, b"origin") or "").rstrip("/")
-            reason = refused.reason if refused is not None else None
+            reason = refused.reason if refused is not None else cross_site(scope)
             if reason is None and not hmac.compare_digest(origin.encode("latin-1"), self._origin.encode("latin-1")):
                 reason = f"bad origin {origin!r}"
             if reason:

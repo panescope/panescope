@@ -1,5 +1,6 @@
 // The viewer / editor pane (D51–D53, D56, D60, D62). Text opens read-only
-// (Edit button → &edit=1), markdown renders with a Rendered / Source toggle,
+// (Edit button → &edit=1), markdown and HTML render with a Rendered / Source toggle
+// (HTML with scripts off, and a Run button: html/),
 // other kinds open in their own lazy viewer (viewers.ts: images with fit / actual
 // size, video and audio on /raw, TIFF and HEIC on a canvas), CSV and TSV open as a table with a Table / Text
 // switch (table/), and a file nothing shows (no viewer, too large,
@@ -27,6 +28,7 @@ import { VIEWERS } from "./viewers";
 const Editor = lazy(() => import("./Editor"));
 // CSV / TSV: the table (its own chunk "table") and the text view's column colours.
 const TableViewer = lazy(() => import("./table/table"));
+const HtmlViewer = lazy(() => import("./html/html"));
 type TableCfg = { delim: Delim | null; header: boolean };
 const WRAP_KEY = "panescope.files.wrap";
 const FIT_KEY = "panescope.files.imagefit";
@@ -175,7 +177,9 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
   const isTable = kind === "table";
   const textTooLarge = !!load && "err" in load && load.status === 413;
   const tableView = isTable && !editing && tableMode === "table" && !!load && (!!f || textTooLarge);
-  const showEditor = !!f && (kind === "markdown" ? editing || mdMode === "source" : !tableView);
+  const isDoc = kind === "markdown" || kind === "html";
+  const showEditor = !!f && (isDoc ? editing || mdMode === "source" : !tableView);
+  const htmlView = kind === "html" && !editing && !!load && (f ? mdMode === "rendered" : textTooLarge || ("err" in load && load.status === 415));
   const textOff = textTooLarge ? `Text view: files up to ${formatBytes(TEXT_MAX)} only${size != null ? ` (this one is ${formatBytes(size)})` : ""}.` : null;
   const rainbowDelim = tcfg.delim ?? detected;
   useEffect(() => {
@@ -213,7 +217,7 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
             {f && eol !== "lf" && ` · ${eol === "crlf" ? "CRLF" : "mixed line endings"}`}
           </div>
         </div>
-        {f && kind === "markdown" && !editing && (
+        {f && isDoc && !editing && (
           <div className="inline-flex shrink-0 rounded-md border border-slate-300 p-0.5 dark:border-slate-700" role="group" aria-label="Markdown view">
             {(["rendered", "source"] as const).map((m) => (
               <button
@@ -340,6 +344,10 @@ export function FileViewer({ rel, edit, entry, onBack, onDirty, onSaved, onDirec
               note={textOff}
               onFail={onViewFail}
             />
+          </Suspense>
+        ) : htmlView ? (
+          <Suspense key="html" fallback={<p className="p-4 text-sm text-slate-500">Loading viewer…</p>}>
+            <HtmlViewer rel={rel} name={name} text={f ? f.content : null} why={f ? null : textTooLarge ? "too-large" : "binary"} size={size} download={download} />
           </Suspense>
         ) : "err" in load ? (
           load.status === 413 ? (

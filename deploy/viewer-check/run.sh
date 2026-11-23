@@ -9,7 +9,8 @@
 # "sheet" (Excel workbooks), "docx" (Word documents, a hostile one included),
 # "raster" (TIFF and HEIC, and hostile files of both), "convert" (old .doc and .xls through
 # LibreOffice in the sandbox; needs LibreOffice and bwrap here), "pdf" (PDFs drawn by poppler in
-# the sandbox, hostile ones included; needs poppler and bwrap here) or "video" (mkv, avi and codecs
+# the sandbox, hostile ones included; needs poppler and bwrap here), "html" (HTML files drawn with
+# scripts off, and Run: the API refused from the run tab, no network before Accept) or "video" (mkv, avi and codecs
 # the browser lacks, streamed through ffmpeg in the sandbox; needs ffmpeg and bwrap here, and Google
 # Chrome for H.264; it waits once for a paused stream's 60 s, so it takes several minutes).
 #
@@ -23,6 +24,8 @@ PORT="${2:-8791}"
 PY="${PYTHON:-python3}"
 CHECK="$ROOT/deploy/viewer-check/${3:-check}.py"
 [[ -f "$CHECK" ]] || { echo "no check named ${3:-check}" >&2; exit 2; }
+# "html" puts its own proxy (nginx's part: the secret on every request) on PORT+1, the browser's origin
+ORIGIN_PORT="$PORT"; [[ "${3:-check}" == html ]] && ORIGIN_PORT=$((PORT + 1))
 [[ -f "$ROOT/frontend/dist/index.html" ]] || { echo "no frontend/dist: run npm run build first" >&2; exit 2; }
 WORK="$(mktemp -d)"
 SOCK="panescope-viewercheck-$PORT"
@@ -50,7 +53,7 @@ enabled = false
 enabled = false
 EOF
 PANESCOPE_CONFIG="$WORK/panescope.toml" PANESCOPE_TMUX_SOCKET="$SOCK" XDG_STATE_HOME="$WORK/state" \
-  PANESCOPE_ALLOWED_ORIGIN="http://127.0.0.1:$PORT" "$ROOT/bin/dev-backend" "$PORT" >"$OUT/backend.log" 2>&1 &
+  PANESCOPE_ALLOWED_ORIGIN="http://127.0.0.1:$ORIGIN_PORT" "$ROOT/bin/dev-backend" "$PORT" >"$OUT/backend.log" 2>&1 &
 PID=$!
 for _ in $(seq 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.5; done
 "$PY" "$CHECK" run "http://127.0.0.1:$PORT" "$ROOT/data/dev.env" "$OUT" "$WORK/roots"
