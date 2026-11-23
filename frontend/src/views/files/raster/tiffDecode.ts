@@ -1,9 +1,11 @@
 // One TIFF page to RGBA with UTIF (utif2), after scanTiff has bounded the file. UTIF inflates a
 // deflate strip whole with pako; here that strip is inflated into at most its own size instead
 // (inflateCapped) and handed back to UTIF as uncompressed bytes, so its after-steps (byte order,
-// predictor) run unchanged. Runs in the TIFF worker.
+// predictor) run unchanged. Fax strips go to decodeFax, and CMYK is converted here (UTIF's own
+// conversion reads `window`, which a worker lacks). Runs in the TIFF worker.
 import { Inflate } from "fflate";
 import * as utif from "utif2";
+import { decodeFax } from "./fax";
 import { PictureError, type TiffPage } from "./rasterModel";
 
 type Ifd = Record<string, unknown> & { data?: Uint8Array; width?: number; height?: number };
@@ -49,6 +51,11 @@ export function inflateCapped(src: Uint8Array, cap: number): Uint8Array {
 let stripCap = 0;
 const plain = U.decode._decompress;
 U.decode._decompress = function (img, ifds, data, off, len, cmpr, tgt, toff, ...rest) {
+  if (cmpr === 2 || cmpr === 3 || cmpr === 4) {
+    const [fo, w, h] = rest as number[];
+    const t4 = (img.t292 as number[] | undefined)?.[0] ?? 0;
+    return decodeFax(cmpr, data, off, len, tgt, toff, w!, h!, fo === 2, cmpr === 3 && (t4 & 1) === 1);
+  }
   if (cmpr !== 8 && cmpr !== 32946) return plain.call(this, img, ifds, data, off, len, cmpr, tgt, toff, ...rest);
   const raw = inflateCapped(data.subarray(off, off + len), Math.max(0, Math.min(stripCap, tgt.length - toff)));
   return plain.call(this, img, ifds, raw, 0, raw.length, 1, tgt, toff, ...rest);
@@ -65,7 +72,25 @@ export function decodeTiffPage(buf: ArrayBuffer, page: TiffPage): Uint8Array {
   stripCap = page.cap;
   U.decodeImage(buf, ifd, list);
   if (!ifd.data || ifd.width !== page.w || ifd.height !== page.h) throw new PictureError({ why: "broken" });
-  const rgba = U.toRGBA8(ifd);
+  const rgba = (ifd.t262 as number[] | undefined)?.[0] === 5 ? cmyk(ifd) : U.toRGBA8(ifd);
   if (rgba.length !== page.w * page.h * 4) throw new PictureError({ why: "broken" });
   return rgba;
+}
+
+/** 8-bit CMYK (a fifth sample is alpha) to RGBA, as UTIF converts it without a colour module. */
+export function cmyk(ifd: Ifd): Uint8Array {
+  const n = ifd.width! * ifd.height!;
+  const spp = (ifd.t277 as number[] | undefined)?.[0] ?? 4;
+  const d = ifd.data!;
+  if (spp < 4 || ((ifd.t258 as number[] | undefined)?.[0] ?? 8) !== 8 || d.length < n * spp) throw new PictureError({ why: "format" });
+  const out = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    const s = i * spp;
+    const k = (255 - d[s + 3]!) / 255;
+    out[4 * i] = Math.round((255 - d[s]!) * k);
+    out[4 * i + 1] = Math.round((255 - d[s + 1]!) * k);
+    out[4 * i + 2] = Math.round((255 - d[s + 2]!) * k);
+    out[4 * i + 3] = spp > 4 ? d[s + 4]! : 255;
+  }
+  return out;
 }

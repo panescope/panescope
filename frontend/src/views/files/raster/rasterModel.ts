@@ -12,6 +12,8 @@ export const MAX_RAW = 256 * 1024 * 1024;
 export const MAX_PAGES = 1000;
 /** Values of all TIFF tags together (offset tables of tiled pages are the big ones). */
 export const MAX_VALUES = 4_000_000;
+/** A TIFF's JPEG tables (tag 347); real ones are a few kilobytes. */
+export const TABLES_MAX = 64 * 1024;
 /** The canvas is at most this large: a larger page is drawn scaled down. */
 export const DRAW_PIXELS = 4096 * 4096;
 export const DRAW_SIDE = 8192;
@@ -106,6 +108,12 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
       const at = count * size > 4 ? u32(e + 8) : e + 8;
       if (at + count * size > b.length) broken();
       if (tag === 50740) throw new PictureError({ why: "format" }); // DNG private data
+      if (depth === 0 && tag === 347) {
+        // JPEGTables: read as bytes only for these types; the decoder joins it to every strip.
+        if ((type !== 1 && type !== 7) || tags.has(tag) || count > TABLES_MAX) throw new PictureError({ why: "format" });
+        tags.set(tag, [at, count]);
+        continue;
+      }
       if (depth === 0 && KEY_TAGS.has(tag)) {
         // The decoder reads these whatever their type: only SHORT or LONG, once, is read alike here.
         if ((type !== 3 && type !== 4) || tags.has(tag)) throw new PictureError({ why: "format" });
@@ -187,9 +195,24 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
       if (parts.length > Math.ceil(h / rps) * spp) broken();
     }
     if (cmp === 6 || cmp === 7) {
-      for (const [o, c] of parts) checkJpeg(b.subarray(o, o + c));
+      // A frame may declare at most the page (or one tile, which can reach past the page's edge).
+      const most = Math.max(w * h, tw && th ? tw * th : 0);
+      const tab = cmp === 7 ? t.get(347) : undefined;
+      // As the decoder joins them: the tables up to their EOI (never their last byte), then each
+      // strip without its SOI. The tables alone are scanned once, then only the seam and the strip.
+      let pre: Uint8Array = new Uint8Array(0);
+      if (tab) {
+        const [ta, tn] = tab as [number, number];
+        let k = 0;
+        while (k < tn - 1 && !(b[ta + k] === 0xff && b[ta + k + 1] === 0xd9)) k++;
+        pre = b.subarray(ta, ta + k);
+      }
+      parts.forEach(([o, c], i) => {
+        const s = b.subarray(o, o + c);
+        checkJpeg(pre, tab && s[0] === 0xff && s[1] === 0xd8 ? s.subarray(2) : s, i ? Math.max(0, pre.length - 9) : 0, most);
+      });
       const jt = t.get(513)?.[0];
-      if (jt !== undefined) checkJpeg(b.subarray(jt, Math.min(b.length, jt + (t.get(514)?.[0] ?? b.length))));
+      if (jt !== undefined) checkJpeg(b.subarray(jt, Math.min(b.length, jt + (t.get(514)?.[0] ?? b.length))), undefined, 0, most);
     }
     pages.push({ offset: off, w, h, orientation: t.get(274)?.[0] ?? 1, cap, reduced: ((t.get(254)?.[0] ?? 0) & 1) === 1 });
   }
@@ -200,16 +223,55 @@ export function scanTiff(b: Uint8Array): TiffPage[] {
 }
 
 /**
- * A JPEG inside a TIFF: every frame header (SOF) declares at most MAX_PIXELS (a height of 0, set
- * later by a DNL marker, counts as the largest) and 4 components.
+ * A JPEG inside a TIFF, read as the bytes of `a` followed by `b` from `from` on (bytes past the end
+ * read as 0, as the decoder reads them): every frame header (SOF) declares at most `most` pixels (a
+ * height of 0, set later by a DNL marker, counts as the largest) and 4 components. Past MAX_PIXELS
+ * the image is too large; past only `most` (the page) the file is broken.
  */
-export function checkJpeg(j: Uint8Array): void {
-  for (let i = 0; i + 9 < j.length; i++) {
-    if (j[i] !== 0xff) continue;
-    const m = j[i + 1]!;
+export function checkJpeg(a: Uint8Array, b: Uint8Array = new Uint8Array(0), from = 0, most = MAX_PIXELS): void {
+  const n = a.length + b.length;
+  const at = (i: number) => (i < a.length ? a[i]! : (b[i - a.length] ?? 0));
+  for (let i = from; i + 1 < n; i++) {
+    if (at(i) !== 0xff) continue;
+    const m = at(i + 1);
     if (m < 0xc0 || m > 0xcf || m === 0xc4 || m === 0xc8 || m === 0xcc) continue;
-    const h = (j[i + 5]! << 8) | j[i + 6]!;
-    const w = (j[i + 7]! << 8) | j[i + 8]!;
-    if (w * (h || 65535) > MAX_PIXELS || j[i + 9]! > 4) throw new PictureError({ why: "pixels", w, h });
+    const h = (at(i + 5) << 8) | at(i + 6);
+    const w = (at(i + 7) << 8) | at(i + 8);
+    const px = w * (h || 65535);
+    if (px > MAX_PIXELS) throw new PictureError({ why: "pixels", w, h });
+    if (px > most || at(i + 9) > 4) broken();
   }
+}
+
+/**
+ * The images a HEIC shows as pages (picture items that are not hidden: tiles, thumbnails and alpha
+ * planes are hidden), counted from its boxes; null when they cannot be read. Only names a file the
+ * decoder refused (it stops at its own item limit).
+ */
+export function heifPages(b: Uint8Array): number | null {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const kind = (o: number) => String.fromCharCode(b[o]!, b[o + 1]!, b[o + 2]!, b[o + 3]!);
+  // The boxes between s and e, as [type, start of content, end]; a box of size 0 or 1 (to the end,
+  // 64-bit) or past its parent ends the list.
+  const boxes = (s: number, e: number): [string, number, number][] => {
+    const out: [string, number, number][] = [];
+    while (s + 8 <= e) {
+      const size = dv.getUint32(s);
+      if (size < 8 || s + size > e) break;
+      out.push([kind(s + 4), s + 8, s + size]);
+      s += size;
+    }
+    return out;
+  };
+  const meta = boxes(0, b.length).find((x) => x[0] === "meta");
+  const iinf = meta && boxes(meta[1] + 4, meta[2]).find((x) => x[0] === "iinf");
+  if (!iinf || iinf[1] >= iinf[2]) return null;
+  let n = 0;
+  for (const [t, s, e] of boxes(iinf[1] + (b[iinf[1]] === 0 ? 6 : 8), iinf[2])) {
+    const v = b[s]!;
+    if (t !== "infe" || v < 2 || e - s < (v === 2 ? 12 : 14)) continue;
+    const pic = ["hvc1", "av01", "grid", "iden", "iovl", "jpeg", "unci"].includes(kind(s + (v === 2 ? 8 : 10)));
+    if (pic && !(b[s + 3]! & 1)) n++;
+  }
+  return n;
 }

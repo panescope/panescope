@@ -48,6 +48,25 @@ def tiff_bytes(pages: list[tuple[int, int, bytes, int]], loop: bool = False) -> 
     return bytes(out)
 
 
+def tiff_page(w: int, h: int, data: bytes, tags: list[tuple[int, int, list[int] | bytes]]) -> bytes:
+    """One page by hand with its own tags: (tag, type, values), type 3 or 4 numbers, 7 bytes."""
+    out = bytearray(b"II*\0\0\0\0\0") + data + (b"\0" if len(data) & 1 else b"")
+    tags = sorted([(256, 4, [w]), (257, 4, [h]), (273, 4, [8]), (278, 4, [h]), (279, 4, [len(data)]), *tags])
+    ifd = len(out)
+    extra = ifd + 2 + 12 * len(tags) + 4
+    body, tail = bytearray(struct.pack("<H", len(tags))), bytearray()
+    for tag, typ, v in tags:
+        raw = bytes(v) if typ == 7 else struct.pack("<" + ("H" if typ == 3 else "I") * len(v), *v)
+        if len(raw) <= 4:
+            body += struct.pack("<HHI", tag, typ, len(v)) + raw.ljust(4, b"\0")
+        else:
+            body += struct.pack("<HHII", tag, typ, len(v), extra + len(tail))
+            tail += raw + (b"\0" if len(raw) & 1 else b"")
+    out += body + b"\0\0\0\0" + tail
+    struct.pack_into("<I", out, 4, ifd)
+    return bytes(out)
+
+
 def make_samples(roots: pathlib.Path) -> None:
     from PIL import Image, ImageDraw
 
@@ -88,6 +107,16 @@ def make_samples(roots: pathlib.Path) -> None:
     with open(d / "big.tif", "wb") as f:  # over 50 MiB
         f.write(b"II*\0")
         f.write(os.urandom(51 * 1024 * 1024))
+    card(1700, 2200, (255, 255, 255), "fax page").convert("1").save(d / "fax.tif", compression="group4")
+    card(800, 600, (200, 40, 40), "cmyk").convert("CMYK").save(d / "cmyk.tif", compression="tiff_lzw")
+    # A fax page of 7071 x 7071 from 200 KB of zeros (once 4 GB in the decoder), and a JPEG whose
+    # tables (tag 347) declare a 20 000 x 20 000 frame for a 64 x 64 page.
+    fax = lambda c: [(258, 3, [1]), (259, 3, [c]), (262, 3, [0]), (277, 3, [1])]  # noqa: E731
+    (d / "fax-zeros.tif").write_bytes(tiff_page(7071, 7071, b"\0" * 200_000, fax(3)))
+    sof = b"\xff\xc0" + struct.pack(">HBHHB", 17, 8, 20000, 20000, 3) + b"\x01\x11\0\x02\x11\0\x03\x11\0"
+    tables = b"\xff\xd8\xff\xdb\0\x43\0" + bytes([1] * 64) + sof + b"\xff\xd9"
+    strip = b"\xff\xd8\xff\xda\0\x0c\x03\x01\0\x02\0\x03\0\0\x3f\0" + b"\0" * 64 + b"\xff\xd9"
+    (d / "tables-sof.tif").write_bytes(tiff_page(64, 64, strip, [(258, 3, [8, 8, 8]), (259, 3, [7]), (262, 3, [6]), (277, 3, [3]), (347, 7, tables)]))
     other = roots / "other/pictures"
     other.mkdir(parents=True, exist_ok=True)
     for n in ("scan.tif", "photo.heic", "turned.tif", "broken.tif", "many-pages.tif", "huge-size.heic"):
@@ -220,7 +249,8 @@ async def run(width: int, height: int, how: str, p) -> None:
     cases = [("broken.tif", "may be broken"), ("many-pages.tif", "Too many pages"), ("huge-size.heic", "20,000 × 20,000 pixels")]
     if how == "projects":
         cases += [("one.tif", None), ("big.tif", "Files over 50 MiB"), ("huge-size.tif", "100,000 × 100,000 pixels"), ("loop.tif", "may be broken"),
-                  ("broken.heic", "may be broken"), ("cut.heic", "may be broken"), ("large.tif", "Too large to show"), ("bomb.tif", None)]
+                  ("broken.heic", "may be broken"), ("cut.heic", "may be broken"), ("large.tif", "Too large to show"), ("bomb.tif", None),
+                  ("fax.tif", None), ("cmyk.tif", None), ("fax-zeros.tif", None), ("tables-sof.tif", "20,000 × 20,000 pixels")]
     for name, want in cases:
         await pause(page)  # from here: this file only
         await open_file(page, name)

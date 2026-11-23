@@ -2,7 +2,7 @@
 // against the limits, and only then is the asked image decoded. libheif turns and mirrors it itself.
 import * as glue from "libheif-js/libheif-wasm/libheif.js";
 import wasmUrl from "libheif-js/libheif-wasm/libheif.wasm?url";
-import { MAX_PAGES, MAX_PIXELS, PictureError } from "./rasterModel";
+import { heifPages, MAX_PAGES, MAX_PIXELS, PictureError } from "./rasterModel";
 import { serve } from "./rasterWorker";
 
 type Img = {
@@ -30,7 +30,11 @@ serve({
   async open(bytes) {
     const lib = await load();
     images = new lib.HeifDecoder().decode(new Uint8Array(bytes));
-    if (!images.length) throw new PictureError({ why: "broken" });
+    if (!images.length) {
+      // libheif refuses a file of more than its own limit of items: name the many pages then.
+      const n = heifPages(new Uint8Array(bytes));
+      throw new PictureError(n !== null && n > MAX_PAGES ? { why: "pages", n } : { why: "broken" });
+    }
     if (images.length > MAX_PAGES) throw new PictureError({ why: "pages", n: images.length });
     images.sort((a, b) => Number(b.is_primary()) - Number(a.is_primary()));
     for (const im of images) {

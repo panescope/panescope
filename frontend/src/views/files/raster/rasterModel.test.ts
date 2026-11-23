@@ -1,5 +1,6 @@
 import { zlibSync } from "fflate";
-import { checkJpeg, drawSize, MAX_PAGES, orient, PictureError, scanTiff, type Fail } from "./rasterModel";
+import { decodeFax } from "./fax";
+import { checkJpeg, drawSize, heifPages, MAX_PAGES, orient, PictureError, scanTiff, type Fail } from "./rasterModel";
 import { decodeTiffPage, inflateCapped } from "./tiffDecode";
 
 type Tag = [tag: number, type: number, values: number[]];
@@ -36,7 +37,7 @@ function tiff(pages: Page[], opt: { loop?: boolean; tamper?: (dv: DataView, ifds
     let extra = ifd + 2 + tags.length * 12 + 4;
     tags.forEach(([tag, type, v], j) => {
       const e = ifd + 2 + j * 12;
-      const size = type === 3 ? 2 : 4;
+      const size = type === 3 ? 2 : type === 7 ? 1 : 4;
       dv.setUint16(e, tag, true);
       dv.setUint16(e + 2, type, true);
       dv.setUint32(e + 4, v.length, true);
@@ -46,7 +47,7 @@ function tiff(pages: Page[], opt: { loop?: boolean; tamper?: (dv: DataView, ifds
         w = extra;
         extra += v.length * size;
       }
-      v.forEach((x, k) => (size === 2 ? dv.setUint16(w + 2 * k, x, true) : dv.setUint32(w + 4 * k, x, true)));
+      v.forEach((x, k) => (size === 1 ? dv.setUint8(w + k, x) : size === 2 ? dv.setUint16(w + 2 * k, x, true) : dv.setUint32(w + 4 * k, x, true)));
     });
     dv.setUint32(ifd + 2 + tags.length * 12, 0, true);
     at = extra;
@@ -141,5 +142,111 @@ describe("inflateCapped, drawSize, orient", () => {
     expect(orient(1, 4, 2)).toEqual({ w: 4, h: 2, m: [1, 0, 0, 1, 0, 0] });
     expect(orient(6, 4, 2).w).toBe(2);
     expect(orient(99, 4, 2).m).toEqual([1, 0, 0, 1, 0, 0]);
+  });
+});
+
+// One 61 × 13 bilevel pattern written by libtiff (tiffcp) and Pillow in every CCITT variant.
+const FAX: Record<string, string> = {
+  rle: "SUkqAB4BAAAdD4+PjofHx8dD4+PjofHxAB8fHQ+Pj46Hx8fHQ+Pj46EANUOh8fHx0Pj4+Oh8fHx0PjoQNUPj46Hx8fHQ+Pj46Hx8fLg1x0Pj4+Oh8fHx0Pj4+Oh8uDXHx8dD4+PjofHx8dD4+PjofHx8dD4+OB8dD4+PjofHx8dD4+PjofHx8dD4+PjocB8fHx0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4NUPjofHx8dD4+PjofHx8dD4+PjofHx8dADVD4+PjofHx8dD4+PjofHx8dD4+PjofHQA1x8dD4+PjofHx8dD4+PjofHx8dD4+PjgdD4+PjofHx8dD4+PjofHx8dD4+PjofHAfHx0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4+AkAAAEDAAEAAAA9AAAAAQEDAAEAAAANAAAAAgEDAAEAAAABAAAAAwEDAAEAAAACAAAABgEDAAEAAAABAAAAEQEEAAEAAAAIAAAAFgEDAAEAAAANAAAAFwEEAAEAAAAWAQAAHAEDAAEAAAABAAAAAAAAAA==",
+  g3: "SUkqACwBAAAAEdD4+PjofHx8dD4+PjofHxAAI+PjofHx8dD4+PjofHx8dCAATVDofHx8dD4+PjofHx8dD46EAAmqHx8dD4+PjofHx8dD4+PlwATXHQ+Pj46Hx8fHQ+Pj46Hy4AJrj4+Oh8fHx0Pj4+Oh8fHx0Pj4+Oh8fHABHx0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4+OhwAR8fHx0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4AJqh8dD4+PjofHx8dD4+PjofHx8dD4+PjoAE1Q+Pj46Hx8fHQ+Pj46Hx8fHQ+Pj46Hx0ACa4+Oh8fHx0Pj4+Oh8fHx0Pj4+Oh8fHxwAR0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4+Oh8cAEfHx0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4+ACgAAAQMAAQAAAD0AAAABAQMAAQAAAA0AAAADAQMAAQAAAAMAAAAGAQMAAQAAAAEAAAARAQQAAQAAAAgAAAASAQMAAQAAAAEAAAAWAQMAAQAAAA0AAAAXAQQAAQAAACQBAAAcAQMAAQAAAAEAAAAkAQQAAQAAAAAAAAAAAAAA",
+  g3fill: "SUkqADIBAAAAAR0Pj4+Oh8fHx0Pj4+Oh8fEAAR8fHQ+Pj46Hx8fHQ+Pj46EAATVDofHx8dD4+PjofHx8dD46EAABNUPj46Hx8fHQ+Pj46Hx8fLgAATXHQ+Pj46Hx8fHQ+Pj46Hy4AAE1x8fHQ+Pj46Hx8fHQ+Pj46Hx8fHQ+PjgAAR8dD4+PjofHx8dD4+PjofHx8dD4+PjocAEfHx8dD4+PjofHx8dD4+PjofHx8dD4+AABNUPjofHx8dD4+PjofHx8dD4+PjofHx8dAAE1Q+Pj46Hx8fHQ+Pj46Hx8fHQ+Pj46Hx0AATXHx0Pj4+Oh8fHx0Pj4+Oh8fHx0Pj4+OAABHQ+Pj46Hx8fHQ+Pj46Hx8fHQ+Pj46HxwAR8fHQ+Pj46Hx8fHQ+Pj46Hx8fHQ+Pj4CgAAAQMAAQAAAD0AAAABAQMAAQAAAA0AAAADAQMAAQAAAAMAAAAGAQMAAQAAAAEAAAARAQQAAQAAAAgAAAASAQMAAQAAAAEAAAAWAQMAAQAAAA0AAAAXAQQAAQAAACoBAAAcAQMAAQAAAAEAAAAkAQQAAQAAAAQAAAAAAAAA",
+  g32d: "SUkqAAQBAAAAGOh8fHx0Pj4+Oh8fHx0Pj4gAFYTC9hML2EwvYTI6gAzVDofHx8dD4+PjofHx8dD46EAAuwmF7CYXsJhewnABmuOh8fHx0Pj4+Oh8fHx0PlwAXYTC9hML2EwvZHyOiPkfI+R0R8EoAMfHQ+Pj46Hx8fHQ+Pj46Hx8fHQ+Pj46HABdhML2EwvYTC9hML2EwvYAM1Q+Oh8fHx0Pj4+Oh8fHx0Pj4+Oh8fHx0AC+wmF7CYXsJhewmF7CYXwAZrj46Hx8fHQ+Pj46Hx8fHQ+Pj46Hx8fHABP2EwvYTC9hML2EwvYTC8AGPj46Hx8fHQ+Pj46Hx8fHQ+Pj46Hx8fAKAAABAwABAAAAPQAAAAEBAwABAAAADQAAAAMBAwABAAAAAwAAAAYBAwABAAAAAQAAABEBBAABAAAACAAAABIBAwABAAAAAQAAABYBAwABAAAADQAAABcBBAABAAAA/AAAABwBAwABAAAAAQAAACQBBAABAAAAAQAAAAAAAAA=",
+  g4: "SUkqAMoAAAAjoj5HyPkdEfI+R8joj5HyPkdEfI/sJhewmF7CYXsJkdUEF7CYXsJhewmF/2EwvYTC9hML2E9hewmF7CYXsJhf2EwvYTC9hML2R8joj5HyPkdEfBK2F7CYXsJhewmF7CYXsJhfYTC9hML2EwvYTC9hML2ggmF7CYXsJhewmF7CYXsJr9hML2EwvYTC9hML2Ewv2EwvYTC9hML2EwvYTC9hO/YTC9hML2EwvYTC9hML7CYXsJhewmF7CYXsJhewmACACAkAAAEDAAEAAAA9AAAAAQEDAAEAAAANAAAAAwEDAAEAAAAEAAAABgEDAAEAAAABAAAAEQEEAAEAAAAIAAAAEgEDAAEAAAABAAAAFgEDAAEAAAANAAAAFwEEAAEAAADCAAAAHAEDAAEAAAABAAAAAAAAAA==",
+  g4lsb: "SUkqAMoAAADERXziE5+4iE984hMX8YlPfOIiPvE3ZOgNGXpDht6Qiasg6A0ZekOG3pCh/4YMvSFDb8jQG/KG3pChN2ToDRn6GzL0hgy9IUNv4hMX8YlPfOIiPkht6A0ZekOG3pChN2ToDRn6hgy9IUNvyNAbMvSGDL0FQYbekKE3ZOgNGXpDht6Q9Rsy9IYMvSFDb8jQGzL0GzL0hgy9IUNvyNAbMvSG3G/I0Bsy9IYMvSFDb8jQN2ToDRl6Q4bekKE3ZOgNGQABEAoAAAEDAAEAAAA9AAAAAQEDAAEAAAANAAAAAwEDAAEAAAAEAAAABgEDAAEAAAABAAAACgEDAAEAAAACAAAAEQEEAAEAAAAIAAAAEgEDAAEAAAABAAAAFgEDAAEAAAANAAAAFwEEAAEAAADCAAAAHAEDAAEAAAABAAAAAAAAAA==",
+  g4strips: "SUkqAP4AAAAjoj5HyPkdEfI+R8joj5HyPkdEfI/sJhewmF7CYXsJkdUEF7CYXsJhewmF/2EwvYTC9hML2E4AIAImuR0R8j5HyOiPkfI+R0R8j5HyOiP+wmF7CYXsJheyPkdEfI+R8joj4JWwvYTC9hML2EwvYTC9hML7CYXsJhewmF7CYXsJhewAQAQmqI+R0R8j5HyOiPkfI+R0R8j5HyOiPkfI+R0R8j5H1+wmF7CYXsJhewmF7CYX7CYXsJhewmF7CYXsJhewnfsJhewmF7CYXsJhewmF4AIAICPkfI6I+R8j5HRHyPkfI6I+R8j5HRHyPkfI6I+R8KACACAJAAABAwABAAAAPQAAAAEBAwABAAAADQAAAAMBAwABAAAABAAAAAYBAwABAAAAAQAAABEBBAAEAAAAgAEAABIBAwABAAAAAQAAABYBAwABAAAABAAAABcBBAAEAAAAcAEAABwBAwABAAAAAQAAAAAAAAA5AAAASwAAAFAAAAAiAAAACAAAAEEAAACMAAAA3AAAAA==",
+};
+const faxBlack = (x: number, y: number) => (x * 7 + y * 13) % 11 < 4 || (x > 40 && y < 5);
+const b64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+
+describe("fax pages", () => {
+  it("decodes CCITT RLE, Group 3 (1-D, 2-D, fill bits), Group 4 (fill order 2, several strips) as libtiff wrote them", () => {
+    for (const [name, text] of Object.entries(FAX)) {
+      const b = b64(text);
+      const [page] = scanTiff(b);
+      const rgba = decodeTiffPage(b.buffer as ArrayBuffer, page!);
+      const wrong: string[] = [];
+      for (let y = 0; y < 13; y++) for (let x = 0; x < 61; x++) if ((rgba[4 * (y * 61 + x)] === 0) !== faxBlack(x, y)) wrong.push(`${x},${y}`);
+      expect(wrong.slice(0, 5), name).toEqual([]);
+    }
+  });
+
+  it("decodes a large page from zeros, ones or noise quickly, inside the strip's buffer", () => {
+    const w = 7071;
+    const bpl = Math.ceil(w / 8);
+    let seed = 8;
+    const noise = Uint8Array.from({ length: 200_000 }, () => (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24);
+    for (const src of [new Uint8Array(200_000), new Uint8Array(200_000).fill(0xff), noise]) {
+      for (const [cmp, twoD] of [[2, false], [3, false], [3, true], [4, false]] as const) {
+        const tgt = new Uint8Array(bpl * w + 1);
+        const t = performance.now();
+        decodeFax(cmp, src, 0, src.length, tgt, 1, w, w, false, twoD);
+        expect(performance.now() - t, `${cmp} ${twoD}`).toBeLessThan(1500);
+        expect(tgt[0]).toBe(0); // nothing before the strip
+      }
+    }
+    const small = new Uint8Array(10);
+    decodeFax(3, new Uint8Array(1000).fill(0xff), 0, 1000, small, 0, 16, 1000, false, false); // more rows than room
+    expect(small.length).toBe(10);
+  });
+});
+
+describe("JPEG tables (tag 347)", () => {
+  const sof = (w: number, h: number) => [0xff, 0xc0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0];
+  const strip = Uint8Array.of(0xff, 0xd8, 0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0, 0, 0, 0xff, 0xd9);
+  const page = (tables: number[], type = 7, n = 1) =>
+    tiff([{ w: 64, h: 64, cmp: 7, data: strip, tags: [[258, 3, [8, 8, 8]], [262, 3, [6]], [277, 3, [3]], [278, 4, [Math.ceil(64 / n)]],
+      [273, 4, Array(n).fill(8)], [279, 4, Array(n).fill(strip.length)], [347, type, tables]] }]);
+  const head = [0xff, 0xd8, 0xff, 0xdb, 0, 3, 0];
+
+  it("checks a frame header in the tables, across the seam, and against the page's size", () => {
+    expect(fails(() => scanTiff(page([...head, 0xff, 0xd9])))).toBe("ok");
+    expect(fails(() => scanTiff(page([...head, ...sof(64, 64), 0xff, 0xd9])))).toBe("ok");
+    expect(fails(() => scanTiff(page([...head, ...sof(20000, 20000), 0xff, 0xd9])))).toBe("pixels");
+    expect(fails(() => scanTiff(page([...head, ...sof(65, 64), 0xff, 0xd9])))).toBe("broken"); // past the page
+    expect(fails(() => scanTiff(page([...head, ...sof(20000, 20000), 0xff, 0xd9], 7, 8)))).toBe("pixels"); // eight strips
+    // The header's first bytes end the tables and the strip, after its SOI, gives the size.
+    const cut = [...head, 0xff, 0xc0, 0, 17, 8, 0x4e, 0x20, 0xff, 0xd9, 0];
+    const b = page(cut);
+    const at = b.findIndex((_, i) => b[i] === 0xff && b[i + 1] === 0xd8 && b[i + 2] === 0xff && b[i + 3] === 0xda);
+    b.set([0xff, 0xd8, 0x4e, 0x20, 3], at); // the strip now starts with "SOI, then width 20000, 3 parts"
+    expect(fails(() => scanTiff(b))).toBe("pixels");
+    expect(fails(() => checkJpeg(Uint8Array.of(0xff, 0xc0, 0, 17, 8, 0, 0, 0xff)))).toBe("pixels"); // bytes past the end read as 0
+  });
+
+  it("refuses tables of another type, twice, or too long", () => {
+    expect(fails(() => scanTiff(page([...head, 0xff, 0xd9], 3)))).toBe("format");
+    const twice = page([...head, 0xff, 0xd9], 7);
+    const dv = new DataView(twice.buffer);
+    const ifd = dv.getUint32(4, true);
+    for (let i = 0; i < dv.getUint16(ifd, true); i++) if (dv.getUint16(ifd + 2 + 12 * i, true) === 279) dv.setUint16(ifd + 2 + 12 * i, 347, true);
+    expect(fails(() => scanTiff(twice))).not.toBe("ok");
+    expect(fails(() => scanTiff(page(Array(70_000).fill(0))))).toBe("format");
+  });
+});
+
+describe("CMYK and HEIC page counts", () => {
+  it("converts CMYK without UTIF's colour module (a worker has no window)", () => {
+    const b = tiff([{ w: 2, h: 1, data: Uint8Array.of(0, 0, 0, 0, 255, 0, 0, 128), tags: [[258, 3, [8, 8, 8, 8]], [262, 3, [5]], [277, 3, [4]]] }]);
+    Object.defineProperty(window, "UDOC", { configurable: true, get: () => { throw new Error("window read"); } });
+    try {
+      expect([...decodeTiffPage(b.buffer as ArrayBuffer, scanTiff(b)[0]!)]).toEqual([255, 255, 255, 255, 0, 127, 127, 255]);
+    } finally {
+      delete (window as { UDOC?: unknown }).UDOC;
+    }
+  });
+
+  it("counts the pages of a HEIC from its boxes", () => {
+    const box = (t: string, ...p: number[][]) => {
+      const body = p.flat();
+      const n = 8 + body.length;
+      return [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255, ...[...t].map((c) => c.charCodeAt(0)), ...body];
+    };
+    const infe = (id: number, type: string, hidden: boolean) => box("infe", [2, 0, 0, hidden ? 1 : 0, id >> 8, id & 255, 0, 0, ...[...type].map((c) => c.charCodeAt(0)), 0]);
+    const heif = (items: number[][]) => Uint8Array.from([...box("ftyp", [..."heic"].map((c) => c.charCodeAt(0))),
+      ...box("meta", [0, 0, 0, 0], box("hdlr", Array(21).fill(0)), box("iinf", [0, 0, 0, 0, items.length >> 8, items.length & 255], ...items))]);
+    const pics = Array.from({ length: 1001 }, (_, i) => infe(i + 1, "hvc1", false));
+    expect(heifPages(heif(pics))).toBe(1001);
+    expect(heifPages(heif([infe(1, "grid", false), infe(2, "hvc1", true), infe(3, "Exif", false)]))).toBe(1);
+    expect(heifPages(new TextEncoder().encode("not a heif file"))).toBe(null);
   });
 });
