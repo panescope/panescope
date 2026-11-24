@@ -115,6 +115,11 @@ async def probe() -> dict:
     return out
 
 
+# LibreOffice starts a worker thread per CPU; on a machine with ~100 of them their stacks pass the address
+# limit above and Calc's export aborts. Four threads convert any file the viewer takes.
+ENV = (("MAX_CONCURRENCY", "4"),)
+
+
 def _job(office: Office, ext: str) -> sandbox.Job:
     fmt = FORMATS[ext]
     binds = OFFICE_ETC if office.root.startswith("/usr/") else (*OFFICE_ETC, office.root)
@@ -123,7 +128,7 @@ def _job(office: Office, ext: str) -> sandbox.Job:
               "--norestore", "--nologo", "--nodefault", "--nolockcheck", "--nofirststartwizard",
               "--convert-to", f"{fmt.to}:{fmt.filter}", "--outdir", "/out", f"/in/input{ext}"),
         input_name=f"input{ext}", ro_binds=binds,
-        tmp_files=(("profile/user/registrymodifications.xcu", PROFILE),), limits=LIMITS)
+        tmp_files=(("profile/user/registrymodifications.xcu", PROFILE),), limits=LIMITS, env=ENV)
 
 
 # --- the cache ---------------------------------------------------------------------------------------

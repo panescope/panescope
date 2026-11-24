@@ -366,9 +366,10 @@ as_demo 'rm -f ~/Projects/paper.pdf'
 
 step "a video the browser cannot play, without the sandbox: \"missing\", never a plain run of ffmpeg"
 # The base has no bubblewrap (ffmpeg may or may not be there): both video routes name what is missing.
+# The stream belongs to a signed-in user (it refuses an unnamed caller first), so it names one.
 as_demo 'printf "not really a film" > ~/Projects/film.mkv'
 vi_=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/video?path=film.mkv&start=0&can=h264,aac"' 2>/dev/null)
-vs=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/video/stream?path=film.mkv&id=vmcheck01&start=0&can=h264,aac"' 2>/dev/null)
+vs=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- -H "X-Auth-Email: demo@example.test" "http://127.0.0.1:8765/api/files/video/stream?path=film.mkv&id=vmcheck01&start=0&can=h264,aac"' 2>/dev/null)
 inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
 nv=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["ffmpeg"]["ok"], f["ffmpeg"].get("detail") or f["ffmpeg"].get("note", ""))' "$inst" 2>/dev/null)
 case "$vi_|$vs" in

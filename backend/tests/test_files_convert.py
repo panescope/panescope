@@ -102,6 +102,7 @@ def test_xls_becomes_xlsx(c, root, monkeypatch):
     r = get(c, "book.XLS")
     assert r.status_code == 200 and r.content == b"PK xlsx"
     assert fake.jobs[0].argv[-4:] == ("xlsx:Calc MS Excel 2007 XML", "--outdir", "/out", "/in/input.xls")
+    assert ("MAX_CONCURRENCY", "4") in fake.jobs[0].env  # one thread per CPU would pass the address limit
 
 
 @pytest.mark.parametrize("name", ["--outdir=x.doc", "-env:UserInstallation=file:---evil.doc", "-h.doc",
