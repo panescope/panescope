@@ -43,6 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     c = cs.add_parser("new", help="a new device key + certificate + .p12 (password printed once)")
     c.add_argument("device", help="device name, [a-z0-9][a-z0-9-]{0,39}")
     c.add_argument("--days", type=int, default=730, help="validity in days (default 730, at most 1100)")
+    c.add_argument("--scope", choices=("decisions",), default=None,
+                   help="decisions: the certificate reaches the decision routes only (OU=decisions)")
     c = cs.add_parser("server", help="the TLS server certificate for standalone mode (from the CA)")
     c.add_argument("--name", action="append", metavar="N",
                    help="an extra DNS name or IP address (repeatable); hostname, localhost, "

@@ -176,7 +176,7 @@ def _free_port() -> int:
 
 
 def _get(url: str, secret: str | None) -> tuple[int, dict, bytes]:
-    req = urllib.request.Request(url, headers={"X-Panescope-Secret": secret} if secret else {})
+    req = urllib.request.Request(url, headers={"X-Panescope-Secret": secret, "X-Auth-Email": "op@example.test"} if secret else {})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             return r.status, dict(r.headers), r.read()

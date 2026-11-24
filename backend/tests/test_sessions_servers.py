@@ -25,7 +25,7 @@ from tests.conftest import ORIGIN, SECRET
 
 pytestmark = pytest.mark.tmux
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 MUT = {**GOOD, "Origin": ORIGIN}
 
 

@@ -23,7 +23,7 @@ from panescope.main import create_app
 from panescope.routers.files import SERVE_HEADERS
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 DOCX = b"PK\x03\x04 converted"
 
 

@@ -17,7 +17,7 @@ from panescope.routers import files as files_router
 from panescope.routers.files import PDF_OPEN_HEADERS
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 TAB = {**GOOD, "Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate"}
 BODY = b"%PDF-1.7\n" + bytes(range(256)) * 40 + b"\n%%EOF\n"
 

@@ -17,7 +17,7 @@ from panescope.main import create_app
 from panescope.system import netdata as nd
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 URL = os.environ.get("PANESCOPE_NETDATA_URL", nd.DEFAULT_URL)
 
 

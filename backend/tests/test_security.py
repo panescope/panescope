@@ -5,7 +5,8 @@ from starlette.websockets import WebSocketDisconnect
 from panescope.config import ConfigError, load_settings
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
+BARE = {"X-Panescope-Secret": SECRET}  # the secret without an identity header
 
 
 def test_health_missing_secret_401(client: TestClient):
@@ -49,7 +50,19 @@ def test_other_paths_also_guarded(client: TestClient):
 def test_whoami(client: TestClient):
     r = client.get("/api/whoami", headers={**GOOD, "X-Auth-Email": "a@b.c"})
     assert r.json() == {"email": "a@b.c", "via": "google", "mode": "proxy"}
-    assert client.get("/api/whoami", headers=GOOD).json() == {"email": "unknown", "via": "unknown", "mode": "proxy"}
+    r = client.get("/api/whoami", headers={**BARE, "X-Auth-Cert-Subject": "CN=box,O=panel"})
+    assert r.json() == {"email": "cert:box", "via": "cert", "mode": "proxy"}
+
+
+@pytest.mark.parametrize("extra", [{}, {"X-Auth-Email": ""}, {"X-Auth-Email": "  ", "X-Auth-Cert-Subject": " "},
+                                   {"X-Auth-Cert-Subject": ""}])
+def test_proxy_refuses_a_request_without_an_identity(client: TestClient, extra):
+    """The secret proves the proxy, not the user: with neither identity header nothing is let in."""
+    for path in ("/api/health", "/api/whoami", "/", "/code/"):
+        assert client.get(path, headers={**BARE, **extra}).status_code == 403, path
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/echo", headers={**BARE, **extra, "Origin": ORIGIN}):
+            pass
 
 
 def test_ws_echo_ok(client: TestClient):
@@ -97,7 +110,7 @@ def test_whoami_google(client: TestClient):
 
 
 def test_whoami_cert(client: TestClient):
-    r = client.get("/api/whoami", headers={**GOOD, "X-Auth-Cert-Subject": "O=panescope,CN=alice-laptop"})
+    r = client.get("/api/whoami", headers={**BARE, "X-Auth-Cert-Subject": "O=panescope,CN=alice-laptop"})
     assert r.json() == {"email": "cert:alice-laptop", "via": "cert", "mode": "proxy"}
 
 
@@ -129,7 +142,7 @@ def test_cert_device(dn, device):
 
 
 def test_cert_identity_in_audit(client: TestClient, caplog):
-    h = {**GOOD, "Origin": ORIGIN, "X-Auth-Cert-Subject": "O=panescope,CN=alice-laptop"}
+    h = {**BARE, "Origin": ORIGIN, "X-Auth-Cert-Subject": "O=panescope,CN=alice-laptop"}
     with caplog.at_level("INFO", logger="panescope.audit"):
         client.post("/api/does-not-exist", headers=h, json={})
     assert any(r.getMessage().startswith("cert:alice-laptop POST /api/does-not-exist") for r in caplog.records)

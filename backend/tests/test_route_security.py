@@ -48,6 +48,7 @@ import httpx
 import pytest
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from fastapi import FastAPI
 from starlette.routing import Mount, Route, WebSocketRoute, compile_path
 from websockets.exceptions import InvalidStatus
@@ -127,9 +128,9 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "GET /api/code/status": None,
     "POST /api/code/stop": None,
     "GET /api/decisions": [("GET", "/api/decisions"), ("GET", "/api/decisions?folder=/home/demo/x")],  # the folder filter
-    "GET /api/decisions/{did}": None,
-    "POST /api/decisions/{did}/answer": None,
-    "POST /api/decisions/{did}/object": None,  # a flag's objection
+    "GET /api/decisions/{did}": [("GET", "/api/decisions/20261124-120000-abcdef")],  # a real id's shape
+    "POST /api/decisions/{did}/answer": [("POST", "/api/decisions/20261124-120000-abcdef/answer")],
+    "POST /api/decisions/{did}/object": [("POST", "/api/decisions/20261124-120000-abcdef/object")],  # a flag's objection
     "MOUNT /code": [("GET", "/code/"), ("POST", "/code/stable-x/upload"), ("WS", "/code/stable-x")],  # D78
     "GET /": None,
     "HEAD /": None,
@@ -231,6 +232,60 @@ def _install_probe(app: FastAPI) -> Probe:
     return probe
 
 
+# A decisions certificate (``cert new --scope decisions``) and subjects the gate must refuse outright,
+# signed by the instance CA so only the subject is wrong.
+AGENT = "agent-box"
+_CN, _O, _OU = NameOID.COMMON_NAME, NameOID.ORGANIZATION_NAME, NameOID.ORGANIZATIONAL_UNIT_NAME
+BAD_SUBJECTS = {  # case: the RDNs, each a list of (oid, value)
+    "ou_doubled": [[(_CN, AGENT)], [(_O, "panescope")], [(_OU, "decisions")], [(_OU, "decisions")]],
+    "ou_other": [[(_CN, AGENT)], [(_O, "panescope")], [(_OU, "Decisions")]],
+    "ou_unknown": [[(_CN, AGENT)], [(_O, "panescope")], [(_OU, "admins")]],
+    "ou_padded": [[(_CN, AGENT)], [(_O, "panescope")], [(_OU, "decisions ")]],
+    "ou_multi": [[(_CN, AGENT), (_OU, "decisions")], [(_O, "panescope")]],
+    "decisions_no_name": [[(_CN, "Agent Box")], [(_O, "panescope")], [(_OU, "decisions")]],
+}
+# The same in proxy mode, as nginx's $ssl_client_s_dn (RFC 4514), plus what only a string can carry.
+BAD_DNS = {
+    "ou_doubled": f"CN={AGENT},OU=decisions,OU=decisions,O=panescope",
+    "ou_other": f"CN={AGENT},OU=Decisions,O=panescope",
+    "ou_unknown": f"CN={AGENT},OU=admins,O=panescope",
+    "ou_padded": f"CN={AGENT},OU=decisions ,O=panescope",
+    "ou_multi": f"CN={AGENT}+OU=decisions,O=panescope",
+    "decisions_no_name": "CN=Agent Box,OU=decisions,O=panescope",
+    "decisions_cn_lower": f"cn={AGENT},OU=decisions,O=panescope",  # the device name is read as CN= only
+    "decisions_two_cns": f"CN={AGENT},CN=other,OU=decisions,O=panescope",
+    "ou_empty": f"CN={AGENT},OU=,O=panescope",
+    "ou_escaped": f"CN={AGENT},OU=decisions\\,x,O=panescope",
+    "ou_quoted": f'CN={AGENT},OU="decisions",O=panescope',
+    "ou_oid": f"CN={AGENT},2.5.4.11=decisions,O=panescope",
+    "ou_hex": f"CN={AGENT},OU=#0c096465636973696f6e73,O=panescope",
+    "ou_semicolon": f"CN={AGENT};OU=decisions,O=panescope",
+    "dn_empty_part": f"CN={AGENT},,O=panescope",
+    "dn_no_type": f"CN={AGENT},decisions,O=panescope",
+}
+DECISIONS_DN = f"CN={AGENT},OU=decisions,O=panescope"
+DECISIONS_DNS = [DECISIONS_DN, f"O=panescope,OU=decisions,CN={AGENT}", f"CN={AGENT},ou=decisions,o=panescope",
+                 f"CN={AGENT},organizationalUnitName=decisions,O=panescope"]
+
+
+def _with_subject(rdns) -> str:
+    """A leaf of the instance CA (HOME must be the world's) with exactly these RDNs."""
+    from cryptography import x509 as _x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    import datetime as dt
+    with cert.open_ca() as c:
+        ca_key, ca_cert = c.key, c.cert
+    now = dt.datetime.now(dt.timezone.utc)
+    name = _x509.Name([_x509.RelativeDistinguishedName([_x509.NameAttribute(o, v) for o, v in rdn]) for rdn in rdns])
+    return (_x509.CertificateBuilder().subject_name(name).issuer_name(ca_cert.subject)
+            .public_key(ec.generate_private_key(ec.SECP256R1()).public_key())
+            .serial_number(_x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(days=1)).not_valid_after(now + dt.timedelta(days=30))
+            .add_extension(_x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .sign(ca_key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode())
+
+
 @dataclass
 class World:
     pki: dict
@@ -266,13 +321,16 @@ def world(tmp_path_factory):
         alice = cert.new("alice", out=q)["dir"]
         old = cert.new("old-phone", out=q)["dir"]
         cert.revoke("old-phone", out=q)
-        pki = {"ca": ca, "device": alice, "revoked": old, "foreign": foreign}
+        agent = cert.new(AGENT, out=q, scope="decisions")["dir"]
+        pki = {"ca": ca, "device": alice, "revoked": old, "foreign": foreign, "agent": agent}
         pems = {
             "device": (alice / "cert.pem").read_text(),
             "revoked": (old / "cert.pem").read_text(),
             "foreign": (foreign / "cert.pem").read_text(),
             "expired": _leaf(None, days=(-10, -1)),
             "forged": _leaf(None, key=ec.generate_private_key(ec.SECP256R1())),  # our issuer name, not our key
+            "decisions": (agent / "cert.pem").read_text(),
+            **{case: _with_subject(rdns) for case, rdns in BAD_SUBJECTS.items()},
         }
         fake = FakeGoogle()
         g = oidc.GoogleAuth(CLIENT_ID, CLIENT_SECRET, ORIGIN, oidc.AllowList([ALICE]), fake.provider)
@@ -419,7 +477,14 @@ def creds(w: World, mode: str, case: str) -> tuple[dict, dict | None]:
     dev = [w.pems["device"]]
     if case == "control":
         if mode == "proxy":
-            return {"X-Panescope-Secret": SECRET}, None
+            return {"X-Panescope-Secret": SECRET, "X-Auth-Email": ALICE}, None
+    if case == "control_cert" and mode == "proxy":  # a full-access certificate through the proxy
+        return {"X-Panescope-Secret": SECRET, "X-Auth-Email": "", "X-Auth-Cert-Subject": "CN=alice,O=panescope"}, None
+    if case == "no_identity":  # proxy mode: the right secret, no identity header at all
+        return {"X-Panescope-Secret": SECRET}, None
+    if case == "empty_identity":  # proxy mode: both headers sent empty (nginx's form for "none")
+        return {"X-Panescope-Secret": SECRET, "X-Auth-Email": " ", "X-Auth-Cert-Subject": ""}, None
+    if case == "control":
         if mode == "standalone":
             return {}, _tls(dev)
         return {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls()
@@ -467,7 +532,7 @@ def creds(w: World, mode: str, case: str) -> tuple[dict, dict | None]:
 
 
 CRED_CASES = {
-    "proxy": ["none", "old_header", "wrong_secret", "standalone_creds"],
+    "proxy": ["none", "old_header", "wrong_secret", "standalone_creds", "no_identity", "empty_identity"],
     "standalone": ["none", "plain_http", "proxy_headers", "foreign_ca", "revoked", "expired_cert", "forged_cert",
                    "cert_error", "session_no_google"],
     "google": ["none", "plain_http", "proxy_headers", "foreign_ca", "revoked", "expired_cert", "forged_cert",
@@ -476,7 +541,7 @@ CRED_CASES = {
 }
 ORIGINS = {"origin_missing": None, "origin_evil": "https://evil.example",
            "origin_http": ORIGIN.replace("https://", "http://"), "origin_suffix": ORIGIN + ".evil.example"}
-CONTROLS = {"proxy": ["control"], "standalone": ["control"], "google": ["control", "control_cert"]}
+CONTROLS = {"proxy": ["control", "control_cert"], "standalone": ["control"], "google": ["control", "control_cert"]}
 
 
 def expected_refusal(mode: str, case: str, method: str, path: str, tls_ext) -> int | str:
@@ -485,7 +550,7 @@ def expected_refusal(mode: str, case: str, method: str, path: str, tls_ext) -> i
     if case.startswith("origin_"):
         return 403
     if mode == "proxy":
-        return 403 if case == "wrong_secret" else 401
+        return 401 if case in ("none", "old_header", "standalone_creds") else 403  # no secret: 401
     if (mode == "google" and method == "GET" and tls_ext is not None
             and not path.startswith(("/api/", "/ws/"))):
         return 401  # a browser navigation gets the login page (P43)
@@ -606,8 +671,8 @@ def test_route_refuses(world, mode, method, path, case):
     if case.startswith("control"):
         assert r.reached and r.status == (200 if method != "WS" else "accept"), r
         state = world.probes[mode].reached[-1][3]
-        want = {"proxy": "unknown", "standalone": "cert:alice"}.get(mode, ALICE if case == "control" else "cert:alice")
-        assert state["identity"] == want, state
+        want = "cert:alice" if mode == "standalone" or case == "control_cert" else ALICE
+        assert state["identity"] == want and state["scope"] == "full", state
         return
     assert not r.reached, f"{case} got past the gate on {method} {path}"
     want = expected_refusal(mode, case, method, path, tls_ext)
@@ -621,6 +686,140 @@ def test_route_refuses(world, mode, method, path, case):
         assert_refusal_page(world, r.body, sent=bool(tls_ext["client_cert_chain"]) or tls_ext["client_cert_error"] is not None)
     elif kind == "json":
         assert json.loads(r.body) == {"detail": "forbidden"}, r.body
+
+
+# ------------------------------------------------------------------ a decisions certificate (OU=decisions)
+
+DECISION_KEYS = {"GET /api/decisions", "GET /api/decisions/{did}", "POST /api/decisions/{did}/answer",
+                 "POST /api/decisions/{did}/object"}
+DID = "20261124-120000-abcdef"
+# The decision routes that have no handler yet: the gate already lets a decisions certificate reach them.
+COMING = [("POST", "/api/decisions"), ("DELETE", f"/api/decisions/{DID}")]
+# Paths and methods next to the decision routes that a decisions certificate must not reach.
+NEAR_MISSES = [
+    ("GET", "/api/decisions/"), ("GET", "/api/decisions/1"), ("GET", f"/api/decisions/{DID}/"),
+    ("GET", f"/api/decisions/{DID.upper()}"), ("GET", f"/api/decisions/{DID}x"), ("GET", "/api/decisionsx"),
+    ("GET", f"/api/decisions/{DID}/answer"), ("POST", f"/api/decisions/{DID}"), ("POST", f"/api/decisions/{DID}/answer/"),
+    ("POST", f"/api/decisions/{DID}/other"), ("POST", f"/api/decisions/{DID}/answer/x"), ("PUT", f"/api/decisions/{DID}"),
+    ("PATCH", f"/api/decisions/{DID}"), ("DELETE", "/api/decisions"), ("HEAD", "/api/decisions"),
+    ("OPTIONS", "/api/decisions"), ("post", f"/api/decisions/{DID}/answer"), ("get", "/api/decisions"),
+    ("GET", f"/api/decisions/{DID}/../../sessions"), ("GET", "/api/decisions/../sessions"), ("GET", "//api/decisions"),
+    ("GET", "/api//decisions"), ("GET", "/api/decisions%2F"), ("GET", "/api/decisions/%2e%2e"),
+    ("GET", "/API/decisions"), ("GET", "/api/decisions\n"), ("GET", "/api/decisions "), ("WS", "/api/decisions"),
+    ("WS", f"/api/decisions/{DID}"), ("GET", "/code/decisions"), ("GET", "/decisions"),
+]
+SCOPED = {"proxy": ["decisions", "decisions_and_email", "decisions_other_forms"],
+          "standalone": ["decisions"], "google": ["decisions", "decisions_and_session"]}
+
+
+def scoped_creds(w: World, mode: str, case: str) -> list[tuple[dict, dict | None]]:
+    """(headers, tls extension) for a decisions certificate, or for a subject the gate cannot read."""
+    if mode == "proxy":
+        base = {"X-Panescope-Secret": SECRET}
+        if case == "decisions":
+            return [({**base, "X-Auth-Email": "", "X-Auth-Cert-Subject": DECISIONS_DN}, None)]
+        if case == "decisions_and_email":  # an email beside the subject does not widen it
+            return [({**base, "X-Auth-Email": ALICE, "X-Auth-Cert-Subject": DECISIONS_DN}, None)]
+        if case == "decisions_other_forms":  # RDN order, attribute types in lower case or long form
+            return [({**base, "X-Auth-Cert-Subject": dn}, None) for dn in DECISIONS_DNS[1:]]
+        return [({**base, "X-Auth-Email": ALICE, "X-Auth-Cert-Subject": BAD_DNS[case]}, None)]
+    if case == "decisions":
+        return [({}, _tls([w.pems["decisions"]]))]
+    if case == "decisions_and_session":  # a Google session beside the certificate does not widen it
+        return [({"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls([w.pems["decisions"]]))]
+    headers = {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"} if mode == "google" else {}
+    return [(headers, _tls([w.pems[case]]))]
+
+
+def _scoped_params(targets):
+    out = []
+    for mode in ("proxy", "standalone", "google"):
+        for key, method, path in targets:
+            if mode == "google" and key.startswith("AUTH "):
+                continue  # answered by the login code before any certificate is looked at
+            out.append(pytest.param(mode, key, method, path, id=f"{mode}-{method} {path}"))
+    return out
+
+
+def _send(w: World, mode: str, method: str, path: str, headers: dict, tls_ext) -> Result:
+    headers = {**headers, "Origin": ORIGIN, "Accept": "text/html,application/json,*/*", **_ctype(method.upper(), path)}
+    return call(w, mode, method, path, headers, tls_ext)
+
+
+@pytest.mark.parametrize("mode, key, method, path", _scoped_params(ROUTE_TARGETS + AUTH_TARGETS))
+def test_a_decisions_certificate_reaches_the_decision_routes_only(world, mode, key, method, path):
+    """Every route of the app, every websocket and /code/: a decisions certificate reaches the probe on
+    the decision routes and nowhere else; the refusal is the plain 403 (a websocket: closed before accept)."""
+    for case in SCOPED[mode]:
+        for headers, tls_ext in scoped_creds(world, mode, case):
+            r = _send(world, mode, method, path, headers, tls_ext)
+            if key in DECISION_KEYS:
+                assert r.reached and r.status == 200, (case, r)
+                state = world.probes[mode].reached[-1][3]
+                assert state == {"identity": f"cert:{AGENT}", "auth": "cert", "scope": "decisions"}, (case, state)
+                continue
+            assert not r.reached, f"{case} got past the gate on {method} {path}"
+            if method == "WS":
+                assert r.status == "close", (case, r)
+                continue
+            assert r.status == 403 and json.loads(r.body) == {"detail": "forbidden"}, (case, r.status, r.body)
+            assert_p55(mode, path, r.headers)
+
+
+@pytest.mark.parametrize("mode, key, method, path", _scoped_params(ROUTE_TARGETS + AUTH_TARGETS))
+def test_an_unreadable_scope_is_refused_on_every_route(world, mode, key, method, path):
+    """A doubled, unknown, padded or multi-valued OU, a decisions certificate without a device name, and in
+    proxy mode a subject with escapes, quotes, a dotted type or a hex value: refused everywhere, the
+    decision routes included, though an email or a session comes with it."""
+    cases = list(BAD_DNS) if mode == "proxy" else list(BAD_SUBJECTS)
+    for case in cases:
+        for headers, tls_ext in scoped_creds(world, mode, case):
+            r = _send(world, mode, method, path, headers, tls_ext)
+            assert not r.reached, f"{case} got past the gate on {method} {path}"
+            if method == "WS":
+                assert r.status == "close", (case, r)
+            else:
+                assert r.status == expected_refusal(mode, case, method, path, tls_ext), (case, r.status)
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_the_gate_names_the_decision_routes_to_come(world, mode):
+    """Posting and withdrawing need no change of the gate when their handlers arrive; the near misses
+    beside the decision routes stay closed to a decisions certificate (and open to a full one, so the
+    refusal is the scope's)."""
+    (headers, tls_ext), = scoped_creds(world, mode, "decisions")
+    for method, path in COMING:
+        r = _send(world, mode, method, path, headers, tls_ext)
+        assert r.reached and r.status == 200, (method, path, r)
+    full_headers, full_tls = creds(world, mode, "control")
+    for method, path in NEAR_MISSES:
+        r = _send(world, mode, method, path, headers, tls_ext)
+        assert not r.reached and r.status in (403, "close"), (method, path, r)
+        if not path.startswith("/api/decisions") or method.upper() != method:
+            continue
+        r = _send(world, mode, method, path, full_headers, full_tls)
+        assert r.reached or (method == "WS" and r.status == "close"), (method, path, r)
+
+
+def test_decision_route_table():
+    from panescope.security import DECISION_ROUTES, decision_route
+    assert DECISION_KEYS <= set(TABLE)
+    for key, method, path in ROUTE_TARGETS:
+        assert decision_route(method, path.split("?", 1)[0]) is (key in DECISION_KEYS), (key, path)
+    assert all(decision_route(m, p) for m, p in COMING) and len(DECISION_ROUTES) == len(DECISION_KEYS) + len(COMING)
+    assert not any(decision_route(m, p) for m, p in NEAR_MISSES)
+
+
+def test_scope_readers():
+    from panescope.security import Unreadable, dn_scope
+    assert dn_scope("CN=alice,O=panescope") == "full" and dn_scope("CN=a b,O=Panel Ltd,C=AZ") == "full"
+    assert all(dn_scope(dn) == "decisions" for dn in DECISIONS_DNS)
+    for case, dn in BAD_DNS.items():
+        if case.startswith("decisions_"):
+            assert dn_scope(dn) == "decisions"  # read in full; the missing device name is refused by the gate
+            continue
+        with pytest.raises(Unreadable):
+            dn_scope(dn)
 
 
 # ------------------------------------------------------------------ P55 beyond the probe's plain answer
@@ -973,7 +1172,8 @@ def _sweep(s: Served, w: World, mode: str, *, ok_ctx, ok_headers, bad_ctx, bad_h
 
 def test_real_server_proxy(world):
     with Served(world.apps["proxy"], tls_on=False) as s:
-        _sweep(s, world, "proxy", ok_ctx=None, ok_headers={"X-Panescope-Secret": SECRET}, bad_ctx=None,
+        _sweep(s, world, "proxy", ok_ctx=None, ok_headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": ALICE},
+               bad_ctx=None,
                bad_headers={"X-Auth-Email": ALICE, "X-Panel-Secret": SECRET}, bad_status=401)
 
 
@@ -1003,6 +1203,31 @@ def test_real_server_standalone(world):
             r = c.get(s.base + "/api/whoami", headers={"Accept": "text/html,*/*"})
             assert r.status_code == 403 and r.json() == {"detail": "forbidden"}
         assert not probe.reached
+
+
+def _decisions_sweep(s: Served, w: World, mode: str, ctx, headers: dict) -> None:
+    probe = w.probes[mode]
+    for key, method, path in ROUTE_TARGETS:
+        probe.reached.clear()
+        if method == "WS":
+            assert s.ws(path, ctx, headers) == 403 and not probe.reached, (mode, path)
+            continue
+        with httpx.Client(verify=ctx or True, timeout=5) as c:
+            r = c.request(method, s.base + path, headers={"Origin": ORIGIN, **_ctype(method, path), **headers})
+        if key in DECISION_KEYS:
+            assert r.status_code == 200 and r.headers.get("x-probe") == "reached", (mode, method, path)
+        else:
+            assert r.status_code == 403 and not probe.reached, (mode, method, path, r.status_code)
+            assert method == "HEAD" or r.json() == {"detail": "forbidden"}, (mode, method, path)
+
+
+def test_real_server_decisions_certificate(world):
+    """Over real TLS (the leaf as the TLS layer hands it over) and through a real proxy-mode server."""
+    with Served(world.apps["standalone"], tls_on=True) as s:
+        _decisions_sweep(s, world, "standalone", _ctx(world, "agent"), {})
+    with Served(world.apps["proxy"], tls_on=False) as s:
+        _decisions_sweep(s, world, "proxy", None, {"X-Panescope-Secret": SECRET, "X-Auth-Email": ALICE,
+                                                   "X-Auth-Cert-Subject": DECISIONS_DN})
 
 
 @pytest.mark.parametrize("mode", ["standalone", "google"])

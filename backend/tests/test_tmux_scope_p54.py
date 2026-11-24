@@ -137,7 +137,7 @@ def app_client(monkeypatch):
     return TestClient(create_app(Settings(secret=SECRET, allowed_origin=ORIGIN)))
 
 
-MUT = {"X-Panescope-Secret": SECRET, "Origin": ORIGIN}
+MUT = {"X-Panescope-Secret": SECRET, "Origin": ORIGIN, "X-Auth-Email": "op@example.test"}
 
 
 def test_route_starts_the_server_through_the_scope(sock, app_client, tmp_path, monkeypatch):

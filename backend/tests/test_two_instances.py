@@ -59,7 +59,7 @@ class Instance:
         def up():
             try:
                 return httpx.get(f"http://127.0.0.1:{self.port}/api/health",
-                                 headers={"X-Panescope-Secret": SECRET}, timeout=1).status_code == 200
+                                 headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}, timeout=1).status_code == 200
             except httpx.HTTPError:
                 return False
         assert wait_for(up, 20), f"{self.name} did not start"
@@ -76,7 +76,7 @@ class Instance:
 
     def terminal(self, pane: str, pin: tuple[int, int] | None = None):
         ws = connect(f"ws://127.0.0.1:{self.port}/ws/term/{pane.lstrip('%')}?cols=80&rows=24", origin=ORIGIN,
-                     additional_headers={"X-Panescope-Secret": SECRET}, open_timeout=5, compression=None).__enter__()
+                     additional_headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}, open_timeout=5, compression=None).__enter__()
         ready = None
         end = time.monotonic() + 5
         while ready is None and time.monotonic() < end:

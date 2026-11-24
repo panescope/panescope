@@ -103,6 +103,9 @@ Systemd stops a user's services at logout unless lingering is on: `sudo loginctl
 
 - 401 on every request: the proxy does not send `X-Panescope-Secret`, or sends a different value from the
   workstation's secret file.
+- 403 on every request, with the right secret: the proxy sends neither `X-Auth-Email` nor
+  `X-Auth-Cert-Subject` (both empty), so the request names nobody. A check that calls the workstation directly
+  must send one of them too.
 - 502 from nginx: the tunnel is down (`systemctl --user status panescope-tunnel` on the workstation) or Panescope is
   not running.
 - A revoked device still gets in: copy the new `crl.pem` to the server and restart nginx ([relay](relay.md)).

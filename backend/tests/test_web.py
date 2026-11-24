@@ -7,7 +7,7 @@ from panescope.config import Settings
 from panescope.main import create_app
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 
 
 @pytest.fixture

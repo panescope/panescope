@@ -13,7 +13,7 @@ from panescope.main import create_app
 from panescope.tmux import cli
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 WS = {**GOOD, "Origin": ORIGIN}
 
 

@@ -12,8 +12,11 @@ browser ──https──▶ nginx on the server (TLS, login, security headers)
                    panescope (mode "proxy", loopback only)
 ```
 
-In proxy mode Panescope does **no login of its own**. It listens on loopback only and admits every request that
-carries the shared secret header; it takes the user's identity from the headers your proxy sets. So the proxy must:
+In proxy mode Panescope does **no login of its own**. It listens on loopback only and admits a request that
+carries the shared secret header and an identity: it takes the user's identity from the headers your proxy sets,
+and refuses (403) a request with neither a non-empty `X-Auth-Email` nor a non-empty `X-Auth-Cert-Subject`. A
+certificate subject with `OU=decisions` reaches the decision routes only, whatever else is sent
+([install](install.md#certificates-for-the-decision-page-only)). So the proxy must:
 
 1. authenticate every request before it reaches Panescope (client certificates, or a login such as oauth2-proxy);
 2. add `X-Panescope-Secret` with the secret, and never let a client's own value through;

@@ -17,7 +17,7 @@ from panescope.tmux import cli
 from panescope.tmux.cli import child_env
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 MUT = {**GOOD, "Origin": ORIGIN}
 
 ROUTES = [
@@ -114,7 +114,7 @@ def test_capture_lines_bounds(app_client):
 
 
 @pytest.mark.parametrize("headers", [
-    {"Origin": ORIGIN}, {"X-Panescope-Secret": "bad", "Origin": ORIGIN}, {"X-Panescope-Secret": SECRET},
+    {"Origin": ORIGIN}, {"X-Panescope-Secret": "bad", "Origin": ORIGIN}, {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"},
     {"X-Panescope-Secret": SECRET, "Origin": "https://evil.example"},
 ])
 def test_ws_events_rejected(app_client, headers):

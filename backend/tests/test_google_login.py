@@ -359,7 +359,7 @@ def test_cert_still_works_with_google_on(g, sa):
     async def send(m):
         out.append(m)
     asyncio.run(mw(_scope(client_cert_chain=[leaf]), None, send))
-    assert out[0]["status"] == 200 and mw_res == [{"identity": "cert:alice", "auth": "cert"}]
+    assert out[0]["status"] == 200 and mw_res == [{"identity": "cert:alice", "auth": "cert", "scope": "full"}]
     asyncio.run(mw(_scope(client_cert_chain=[_pem(sa["revoked"] / "cert.pem")]), None, send))
     assert out[-2]["status"] == 403
 
@@ -380,7 +380,7 @@ def test_proxy_mode_unchanged_with_google_keys(sa, toml, tmp_path):
     assert not config.google_enabled()
     c = TestClient(create_app(Settings(SECRET, ORIGIN)), follow_redirects=False)
     assert c.get("/auth/login").status_code == 401
-    r = c.get("/auth/login", headers={"X-Panescope-Secret": SECRET})
+    r = c.get("/auth/login", headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"})
     assert r.status_code != 302 and "location" not in r.headers
 
 

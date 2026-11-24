@@ -16,7 +16,7 @@ from panescope.projects import classify, docker, git, service
 from tests.conftest import ORIGIN, SECRET
 from tests.projects_tree import GIT_ENV, build_tree, g, init_repo
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 DOCKER_CALLS: list = []
 MUT = {**GOOD, "Origin": ORIGIN, "X-Auth-Email": "op@example.test"}
 

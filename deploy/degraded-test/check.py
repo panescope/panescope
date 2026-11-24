@@ -46,7 +46,7 @@ async def main() -> int:
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--headless=new"])
         for w, h, tag in ((1280, 900, "desktop"), (390, 844, "phone")):
-            ctx = await b.new_context(viewport={"width": w, "height": h}, extra_http_headers={"X-Panescope-Secret": secret})
+            ctx = await b.new_context(viewport={"width": w, "height": h}, extra_http_headers={"X-Panescope-Secret": secret, "X-Auth-Email": "dev@localhost"})
             pg = await ctx.new_page()
             errs: list[str] = []
             pg.on("pageerror", lambda e: errs.append(f"pageerror: {e}"))

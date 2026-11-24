@@ -21,7 +21,11 @@ What it defends against:
     websocket, or, when you turn it on, with a Google login whose email is on your allow-list. Plain HTTP is not
     served. It refuses to start on a non-loopback address unless TLS loads.
   - *proxy*: it binds `127.0.0.1` or `::1` only and refuses every request that lacks the shared secret header
-    `X-Panescope-Secret` (compared in constant time). Your proxy does the login; see [`docs/relay.md`](docs/relay.md).
+    `X-Panescope-Secret` (compared in constant time) or names no user or certificate. Your proxy does the login;
+    see [`docs/relay.md`](docs/relay.md).
+  - In both modes a client certificate with `OU=decisions` in its subject (`panescope cert new <name> --scope
+    decisions`) reaches the decision routes only; terminals, files, the editor and every other route refuse it. A
+    subject with any other or a second `OU` is refused everywhere.
 - **Other websites in your browser.** Websockets and every changing request must come from the configured origin;
   changing requests must send JSON (a few named exceptions, such as uploads, have their own rule). Every `/api`
   and `/ws` request that the browser marks cross-site, or that comes from an opaque origin (`Origin: null`), is

@@ -48,7 +48,7 @@ class Server:
 
     def up(self) -> bool:
         try:
-            return httpx.get(f"http://127.0.0.1:{self.port}/api/health", headers={"X-Panescope-Secret": SECRET},
+            return httpx.get(f"http://127.0.0.1:{self.port}/api/health", headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"},
                              timeout=1).status_code == 200
         except httpx.HTTPError:
             return False

@@ -386,7 +386,7 @@ def test_serve_for_real_on_an_ephemeral_port(home):
                 assert time.monotonic() < deadline, "serve did not come up"
                 time.sleep(0.2)
         assert r.status_code == 401
-        ok = httpx.get(url, headers={"X-Panescope-Secret": secret.read_text().strip()}, timeout=5)
+        ok = httpx.get(url, headers={"X-Panescope-Secret": secret.read_text().strip(), "X-Auth-Email": "op@example.test"}, timeout=5)
         assert ok.status_code == 200 and ok.json()["ok"] is True
         assert "server" not in ok.headers
     finally:

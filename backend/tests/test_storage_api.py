@@ -15,7 +15,7 @@ from panescope.storage.scheduler import Scheduler, parse_docker_df
 from panescope.storage.store import Store, dir_size_rows
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 POST_OK = {**GOOD, "Origin": ORIGIN, "X-Auth-Email": "op@example.test"}
 MIB = 1 << 20
 NOW = int(time.time())

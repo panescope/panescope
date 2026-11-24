@@ -22,7 +22,7 @@ from panescope.system import netdata as nd
 from tests.conftest import ORIGIN, SECRET
 
 FIX = Path(__file__).parent / "fixtures" / "netdata"
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 GPU_0 = "00000000-0000-4000-8000-00000000000a"   # NVML index 0
 GPU_1 = "00000000-0000-4000-8000-00000000000b"   # NVML index 1
 DM0 = "disk.dm-0"

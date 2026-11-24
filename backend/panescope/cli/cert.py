@@ -59,6 +59,7 @@ DNS_RE = re.compile(r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)
 FIRST_CRL_NUMBER = 1000
 ORG = "panescope"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # D66
+SCOPES = ("decisions",)  # OU values the panel's gate knows (security.SCOPE_DECISIONS)
 SERIAL_RE = re.compile(r"[0-9A-Fa-f]{1,40}")
 PW_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # D68: no 0/o, 1/l/i
 MAX_INDEX = 4 * 1024 * 1024
@@ -332,10 +333,17 @@ def init(path: Path | None = None, out=None) -> Path:
     return path
 
 
-def _device_cert(ca: CA, name: str, pub, serial: int, now: dt.datetime, days: int) -> x509.Certificate:
+def _subject(name: str, scope: str | None) -> x509.Name:
+    attrs = [x509.NameAttribute(NameOID.COMMON_NAME, name), x509.NameAttribute(NameOID.ORGANIZATION_NAME, ORG)]
+    if scope is not None:
+        attrs.append(x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, scope))
+    return x509.Name(attrs)
+
+
+def _device_cert(ca: CA, name: str, pub, serial: int, now: dt.datetime, days: int,
+                 scope: str | None = None) -> x509.Certificate:
     return (x509.CertificateBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name),
-                                     x509.NameAttribute(NameOID.ORGANIZATION_NAME, ORG)]))
+            .subject_name(_subject(name, scope))
             .issuer_name(ca.cert.subject).public_key(pub).serial_number(serial)
             .not_valid_before(now).not_valid_after(now + dt.timedelta(days=days))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
@@ -350,6 +358,19 @@ def _device_cert(ca: CA, name: str, pub, serial: int, now: dt.datetime, days: in
             .sign(ca.key, hashes.SHA256()))
 
 
+def _check_scope(cert: x509.Certificate, name: str, scope: str | None) -> None:
+    """Refuse a certificate the panel would read with another scope or name than asked for."""
+    from ..security import SCOPE_FULL, Unreadable, name_scope
+    try:
+        got = name_scope(cert.subject)
+    except Unreadable as e:
+        raise CertError(f"the new certificate's subject would be refused: {e}") from None
+    cns = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    if got != (scope or SCOPE_FULL) or [c.value for c in cns] != [name]:
+        raise CertError(f"the new certificate reads as {got} for {[c.value for c in cns]!r}, "
+                        f"not {scope or SCOPE_FULL} for {name!r}")
+
+
 def make_p12(name: str, key, cert: x509.Certificate, password: str) -> bytes:
     """D68: key + leaf only (no CA), PBE-SHA1-3DES for both, SHA1 MAC, 2048 iterations."""
     enc = (serialization.PrivateFormat.PKCS12.encryption_builder()
@@ -360,9 +381,13 @@ def make_p12(name: str, key, cert: x509.Certificate, password: str) -> bytes:
     return pkcs12.serialize_key_and_certificates(f"{ORG} {name}".encode(), key, cert, None, enc)
 
 
-def new(name: str, days: int = DEVICE_DAYS, out=None) -> dict:
+def new(name: str, days: int = DEVICE_DAYS, out=None, scope: str | None = None) -> dict:
+    """A device certificate; ``scope="decisions"`` adds ``OU=decisions``: the panel then lets it
+    reach the decision routes only (``security.DECISION_ROUTES``)."""
     out = out or sys.stdout
     valid_name(name)
+    if scope is not None and scope not in SCOPES:
+        raise CertError(f"--scope must be one of {', '.join(SCOPES)} (got {scope!r})")
     if not 1 <= days <= MAX_DAYS:
         raise CertError(f"--days must be 1..{MAX_DAYS} (got {days})")
     with open_ca() as ca:
@@ -372,7 +397,8 @@ def new(name: str, days: int = DEVICE_DAYS, out=None) -> dict:
                             f"a {days}-day certificate would outlive it")
         key = ec.generate_private_key(ec.SECP256R1())
         serial = ca.new_serial()
-        cert = _device_cert(ca, name, key.public_key(), serial, now, days)
+        cert = _device_cert(ca, name, key.public_key(), serial, now, days, scope)
+        _check_scope(cert, name, scope)  # read back as the gate reads it, before any file or row
         pem = cert.public_bytes(serialization.Encoding.PEM)
         ddir = _open_dir("devices", ca.fd, f"{ca.path}/devices", create=True)
         try:
@@ -382,9 +408,12 @@ def new(name: str, days: int = DEVICE_DAYS, out=None) -> dict:
             cfd = _open_dir("certs", ca.fd, f"{ca.path}/certs", create=True)
             try:
                 # Recorded before any file: a certificate that exists anywhere is in the index.
-                ca.rows().append({"serial": _hex(serial), "name": name,
-                                  "not_before": cert.not_valid_before_utc.isoformat(),
-                                  "not_after": cert.not_valid_after_utc.isoformat(), "revoked_at": None})
+                row = {"serial": _hex(serial), "name": name,
+                       "not_before": cert.not_valid_before_utc.isoformat(),
+                       "not_after": cert.not_valid_after_utc.isoformat(), "revoked_at": None}
+                if scope is not None:
+                    row["scope"] = scope
+                ca.rows().append(row)
                 ca.save_index()
                 _write(cfd, f"{_hex(serial)}.pem", pem, 0o644, replace=False)
             finally:
@@ -403,6 +432,13 @@ def new(name: str, days: int = DEVICE_DAYS, out=None) -> dict:
         finally:
             os.close(ddir)
         d = ca.path / "devices" / name
+    if scope is not None:
+        print(f"  subject  {cert.subject.rfc4514_string()}\n  serial   {_hex(serial)}\n"
+              f"  expires  {cert.not_valid_after_utc:%Y-%m-%d %H:%M} UTC\n"
+              f"  scope    {scope}: the decision routes only, nothing else of the panel\n\n"
+              f"  cert:  {d}/cert.pem\n  key:   {d}/key.pem (0600)\n"
+              f"  .p12:  {d}/{name}.p12\n  password:  {password}      (shown once, not stored)", file=out)
+        return {"serial": _hex(serial), "dir": d, "password": password}
     print(f"  subject  {cert.subject.rfc4514_string()}\n  serial   {_hex(serial)}\n"
           f"  expires  {cert.not_valid_after_utc:%Y-%m-%d %H:%M} UTC\n\n"
           f"  .p12:      {d}/{name}.p12\n"
@@ -546,7 +582,8 @@ def list_certs(out=None) -> int:
         now = _now()
         print(f"{'SERIAL':<42} {'STATUS':<8} {'EXPIRES':<17} NAME", file=out)
         for r in ca.rows():
-            name = r["name"] + (" (server)" if r.get("kind") == "server" else "")
+            name = r["name"] + (" (server)" if r.get("kind") == "server" else "") + \
+                (f" ({r['scope']})" if r.get("scope") else "")
             print(f"{r['serial']:<42} {_status(r, now):<8} "
                   f"{dt.datetime.fromisoformat(r['not_after']):%Y-%m-%d %H:%M} {name}", file=out)
     return 0
@@ -604,7 +641,7 @@ def run(args) -> int:
         if args.action == "init":
             init()
         elif args.action == "new":
-            new(args.device, args.days)
+            new(args.device, args.days, scope=args.scope)
         elif args.action == "server":
             server(args.name or [], args.days)
         elif args.action == "list":

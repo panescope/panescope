@@ -96,6 +96,18 @@ certificate gets a page that says so and how to install one.
 
 `panescope cert list` shows every certificate issued. Certificates last 730 days by default (`--days`, at most 1100).
 
+### Certificates for the decision page only
+
+```bash
+panescope cert new build-box --scope decisions   # OU=decisions in the subject
+```
+
+Such a certificate reaches the decision routes and nothing else: listing, reading, posting, withdrawing,
+answering and objecting under `/api/decisions`. Every other route, every websocket (terminals included) and the
+editor under `/code/` answer 403. Use it for a machine that posts questions to the decision page; its key and
+certificate are `key.pem` and `cert.pem` in `~/.config/panescope/ca/devices/<name>/`. A certificate whose subject
+has any other `OU`, or more than one, is refused everywhere.
+
 **Guard `ca/ca.key`.** The CA signs the server certificate too, so a device that trusts the CA would accept a
 certificate for any site signed with a leaked key. Keep it on this machine only, mode `0600`.
 

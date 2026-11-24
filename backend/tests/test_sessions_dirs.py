@@ -16,7 +16,7 @@ from panescope.routers import sessions
 from panescope.routers.sessions import _accepted, suggest_dirs
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 
 
 @pytest.fixture

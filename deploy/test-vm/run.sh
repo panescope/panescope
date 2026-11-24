@@ -116,7 +116,7 @@ as_demo() { vssh demo "$1"; }
 as_root() { vssh debian "sudo bash -c $(printf '%q' "$1")"; }
 # HTTP status of /api/health inside the guest; the secret goes through stdin, never argv.
 health() {  # $1 = with|without
-  local h='printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)"'
+  local h='printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)"'
   [ "$1" = without ] && h='printf "X-Nothing: 1\n"'
   as_demo "$h | curl -s -o /dev/null -w '%{http_code}' -m 5 -H @- http://127.0.0.1:8765/api/health" 2>/dev/null
 }
@@ -318,7 +318,7 @@ step "the Playwright view pass over every view (via the guest's SOCKS relay)"
 ( umask 077; as_demo 'cat ~/.config/panescope/secret' > "$work/secret" )
 # Preflight: through the relay, the guest's panel answers 200 to the guest's secret (the
 # host's panel would answer 401), so Chrome is pointed at the right machine.
-c=$(printf 'X-Panescope-Secret: %s\n' "$(cat "$work/secret")" | curl -s -o /dev/null -w '%{http_code}' -m 5 \
+c=$(printf 'X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n' "$(cat "$work/secret")" | curl -s -o /dev/null -w '%{http_code}' -m 5 \
     --socks5 "127.0.0.1:$SOCKS" -H @- http://127.0.0.1:8765/api/health)
 if [ "$c" = 200 ]; then
   ok "relay preflight: 200 from the guest's panel"
@@ -338,8 +338,8 @@ as_demo 'panescope doctor'; rc=$?
 step "an old Word file without the converters' sandbox or LibreOffice: \"missing\", never a plain run"
 # The base has neither bubblewrap nor LibreOffice: the route must name what is missing and run nothing.
 as_demo 'printf "\320\317\021\340 not really a document" > ~/Projects/old.doc'
-cv=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/convert?path=old.doc"' 2>/dev/null)
-inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
+cv=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/convert?path=old.doc"' 2>/dev/null)
+inst=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
 na=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["libreoffice"]["ok"])' "$inst" 2>/dev/null)
 case "$cv" in
   *'"why":"missing"'*' 503') ok "convert without the sandbox: 503 missing (${cv:0:120}); instance bwrap/libreoffice ok: $na" ;;
@@ -353,9 +353,9 @@ as_demo 'rm -f ~/Projects/old.doc'
 step "a PDF without the sandbox: \"missing\", never a plain run of poppler"
 # The base has no bubblewrap (poppler may or may not be there): both PDF routes name what is missing.
 as_demo 'printf "%%PDF-1.7 not really a document" > ~/Projects/paper.pdf'
-pi=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/pdf?path=paper.pdf"' 2>/dev/null)
-pp=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/pdf/page?path=paper.pdf&page=1&size=800"' 2>/dev/null)
-inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
+pi=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/pdf?path=paper.pdf"' 2>/dev/null)
+pp=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/pdf/page?path=paper.pdf&page=1&size=800"' 2>/dev/null)
+inst=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
 np=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["poppler"]["ok"], f["poppler"].get("detail", ""))' "$inst" 2>/dev/null)
 case "$pi|$pp" in
   *'"why":"missing"'*' 503|'*'"why":"missing"'*' 503') ok "PDF without the sandbox: 503 missing on both routes (${pi:0:110}); instance bwrap/poppler: $np" ;;
@@ -368,9 +368,9 @@ step "a video the browser cannot play, without the sandbox: \"missing\", never a
 # The base has no bubblewrap (ffmpeg may or may not be there): both video routes name what is missing.
 # The stream belongs to a signed-in user (it refuses an unnamed caller first), so it names one.
 as_demo 'printf "not really a film" > ~/Projects/film.mkv'
-vi_=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/video?path=film.mkv&start=0&can=h264,aac"' 2>/dev/null)
-vs=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- -H "X-Auth-Email: demo@example.test" "http://127.0.0.1:8765/api/files/video/stream?path=film.mkv&id=vmcheck01&start=0&can=h264,aac"' 2>/dev/null)
-inst=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
+vi_=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- "http://127.0.0.1:8765/api/files/video?path=film.mkv&start=0&can=h264,aac"' 2>/dev/null)
+vs=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -w " %{http_code}" -m 20 -H @- -H "X-Auth-Email: demo@example.test" "http://127.0.0.1:8765/api/files/video/stream?path=film.mkv&id=vmcheck01&start=0&can=h264,aac"' 2>/dev/null)
+inst=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -m 20 -H @- "http://127.0.0.1:8765/api/instance?recheck=1"' 2>/dev/null)
 nv=$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])["features"]; print(f["bwrap"]["ok"], f["ffmpeg"]["ok"], f["ffmpeg"].get("detail") or f["ffmpeg"].get("note", ""))' "$inst" 2>/dev/null)
 case "$vi_|$vs" in
   *'"why":"missing"'*' 503|'*'"why":"missing"'*' 503') ok "video without the sandbox: 503 missing on both routes (${vi_:0:110}); instance bwrap/ffmpeg: $nv" ;;
@@ -393,7 +393,7 @@ step "systemctl --user restart panescope keeps a tmux server the panel started (
 # demo's server came from ssh (the session above), which would hide the fault: end it on demo's own socket,
 # let the panel start a new one through POST /api/sessions, then restart the unit.
 as_demo 'tmux kill-server 2>/dev/null; tmux has-session 2>/dev/null' && bad "tmux kill-server: a server still answers"
-c=$(as_demo 'printf "X-Panescope-Secret: %s\n" "$(cat ~/.config/panescope/secret)" | curl -s -o ~/.restart-check.json -w "%{http_code}" -m 10 -H @- -H "Origin: http://127.0.0.1:8765" -H "X-Auth-Email: demo@example.test" -H "Content-Type: application/json" -d "{\"name\":\"restart-check\"}" http://127.0.0.1:8765/api/sessions' 2>/dev/null)
+c=$(as_demo 'printf "X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n" "$(cat ~/.config/panescope/secret)" | curl -s -o ~/.restart-check.json -w "%{http_code}" -m 10 -H @- -H "Origin: http://127.0.0.1:8765" -H "X-Auth-Email: demo@example.test" -H "Content-Type: application/json" -d "{\"name\":\"restart-check\"}" http://127.0.0.1:8765/api/sessions' 2>/dev/null)
 spid=$(as_demo 'tmux display-message -p -t restart-check "#{pid}"' 2>/dev/null)
 cg1=$(as_demo "cat /proc/$spid/cgroup" 2>/dev/null)
 ucg=$(as_demo 'systemctl --user show -p ControlGroup --value panescope.service')

@@ -18,7 +18,7 @@ from panescope.files.ops import version_of
 from panescope.main import create_app
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 MUT = {**GOOD, "Origin": ORIGIN, "X-Auth-Email": "op@example.test"}
 MIB = 1 << 20
 

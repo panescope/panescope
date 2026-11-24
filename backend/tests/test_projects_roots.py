@@ -14,7 +14,7 @@ from panescope.projects import classify, overrides
 from panescope.routers import sessions as sess
 from tests.conftest import ORIGIN, SECRET
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 MUT = {**GOOD, "Origin": ORIGIN, "X-Auth-Email": "op@example.test"}
 
 

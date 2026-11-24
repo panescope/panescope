@@ -13,7 +13,7 @@ from tests.conftest import ORIGIN, SECRET
 from tests.procfake import BOOT_ID
 from tests.test_procs_recorder import mkrow
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 NOW = (int(time.time()) // 300) * 300
 WEIRD = "bash -c 'echo ünïcødé'; DROP TABLE procs; --"
 

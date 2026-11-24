@@ -116,7 +116,7 @@ def _leaf(sa, cn="alice", *, days=(-1, 30), eku=ExtendedKeyUsageOID.CLIENT_AUTH,
 
 def test_device_cert_passes_with_identity(sa):
     st = _run(STANDALONE, _scope(client_cert_chain=[_pem(sa["device"] / "cert.pem")]))
-    assert st == (200, {"identity": "cert:alice", "auth": "cert"})
+    assert st == (200, {"identity": "cert:alice", "auth": "cert", "scope": "full"})
 
 
 def test_proxy_headers_are_ignored_in_standalone(sa):
@@ -246,8 +246,10 @@ def test_proxy_mode_never_reads_the_tls_extension(sa):
     proxy = Settings(secret=SECRET, allowed_origin=ORIGIN)
     leaf = [_pem(sa["device"] / "cert.pem")]
     assert _run(proxy, _scope(client_cert_chain=leaf))[0] == 401
-    assert _run(proxy, _scope(headers={"X-Panescope-Secret": SECRET}, client_cert_chain=leaf)) == \
-        (200, {"identity": "unknown", "auth": "unknown"})
+    # the secret alone names nobody: refused (no identity header); the certificate in the scope adds nothing
+    assert _run(proxy, _scope(headers={"X-Panescope-Secret": SECRET}, client_cert_chain=leaf))[0] == 403
+    assert _run(proxy, _scope(headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "a@b.c"},
+                              client_cert_chain=leaf)) == (200, {"identity": "a@b.c", "auth": "google", "scope": "full"})
 
 
 def test_auth_from_scope_reads_the_gate_state_never_headers():

@@ -25,12 +25,12 @@ restart_panel() {
   for _ in $(seq 1 30); do [ "$(api_code)" = 200 ] && return 0; sleep 1; done; return 1
 }
 api_code() {
-  printf 'X-Panescope-Secret: %s\n' "$(cat /home/demo/.config/panescope/secret)" \
+  printf 'X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n' "$(cat /home/demo/.config/panescope/secret)" \
     | curl -s -o /dev/null -w '%{http_code}' -m 5 -H @- http://127.0.0.1:8765/api/health
 }
 state() {  # the memory_actions object of GET /api/instance?recheck=1, as "state: detail"
   sleep 6  # a recheck probes again at most every 5 s (instance.RECHECK_MIN)
-  printf 'X-Panescope-Secret: %s\n' "$(cat /home/demo/.config/panescope/secret)" \
+  printf 'X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n' "$(cat /home/demo/.config/panescope/secret)" \
     | curl -s -m 20 -H @- 'http://127.0.0.1:8765/api/instance?recheck=1' \
     | python3 -c 'import json,sys; m=json.load(sys.stdin)["memory_actions"]; print(m["state"] + ": " + m["detail"])'
 }
@@ -44,7 +44,7 @@ field() {  # NAME: that field of the JSON line on stdin
 result_of() { python3 -c 'import json,sys; d=json.loads(sys.stdin.read().strip().splitlines()[-1]); print(d["result"] + " | " + d["detail"])'; }
 sudo_calls() { journalctl -q --no-pager -o cat _COMM=sudo | grep -c '^ *demo :' || true; }
 route() {  # "Clear RAM cache" through the installed panel (POST, demo's secret): prints the JSON answer
-  printf 'X-Panescope-Secret: %s\n' "$(cat /home/demo/.config/panescope/secret)" \
+  printf 'X-Panescope-Secret: %s\nX-Auth-Email: vm-check@example.test\n' "$(cat /home/demo/.config/panescope/secret)" \
     | curl -s -m 150 -H @- -H 'Origin: http://127.0.0.1:8765' -H 'X-Auth-Email: vm-check@example.test' \
         -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8765/api/system/memory/drop-caches
 }

@@ -14,7 +14,7 @@ from tests.conftest import ORIGIN, SECRET
 from tests.procfake import BOOT_ID, BTIME, FakeProc
 from tests.test_procs_recorder import mkrow
 
-GOOD = {"X-Panescope-Secret": SECRET}
+GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
 KB = 1024
 
 MEMINFO = """MemTotal:       263741404 kB

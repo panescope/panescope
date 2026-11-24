@@ -370,7 +370,8 @@ def test_proxy_mode_has_no_watcher_and_passes_receive_send_through():
     mw = GateMiddleware(app, Settings(secret=SECRET, allowed_origin=ORIGIN))
     assert mw._watcher is None
     scope = {"type": "websocket", "path": "/ws/x", "client": ("127.0.0.1", 1),
-             "headers": [(b"x-panescope-secret", SECRET.encode()), (b"origin", ORIGIN.encode())]}
+             "headers": [(b"x-panescope-secret", SECRET.encode()), (b"origin", ORIGIN.encode()),
+                         (b"x-auth-email", b"op@example.test")]}
     asyncio.run(mw(scope, receive, send))
     assert seen == {"receive": receive, "send": send}
 

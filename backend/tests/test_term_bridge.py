@@ -113,7 +113,7 @@ class Term:
     def __init__(self, base: str, pane: str, cols: int = 80, rows: int = 24, headers=None, origin=ORIGIN):
         n = pane.lstrip("%")
         self.ws = connect(f"{base}/ws/term/{n}?cols={cols}&rows={rows}", origin=origin,
-                          additional_headers=headers if headers is not None else {"X-Panescope-Secret": SECRET},
+                          additional_headers=headers if headers is not None else {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"},
                           open_timeout=5, compression=None).__enter__()
         self.buf = bytearray()
         self.texts: list[dict] = []
@@ -530,7 +530,7 @@ def test_max_concurrent(server, tsession, monkeypatch):
 def test_rejects_bad_auth_at_handshake(server, tsession):
     _, panes, _ = tsession
     for headers, origin in [({}, ORIGIN), ({"X-Panescope-Secret": "nope"}, ORIGIN),
-                            ({"X-Panescope-Secret": SECRET}, "https://evil.example")]:
+                            ({"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}, "https://evil.example")]:
         with pytest.raises(InvalidStatus) as exc:
             Term(server, panes[0], headers=headers, origin=origin)
         assert exc.value.response.status_code == 403

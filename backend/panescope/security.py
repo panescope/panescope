@@ -55,8 +55,18 @@ mode adds nothing: the proxy owns these headers.
   oauth2-proxy (``X-Auth-Email``), or ``cert:<device>`` from a verified client
   certificate (``X-Auth-Cert-Subject`` = nginx ``$ssl_client_s_dn``, sent only when
   ``$ssl_client_verify = SUCCESS``; D7, D71). ``request.state.auth`` says which.
+  A request with the secret but neither identity header is refused (403).
 * Mutating requests are logged with that identity (``audit`` for explicit
   per-action records from routers).
+
+Both modes, the certificate's scope: a client certificate whose subject has exactly one
+``OU=decisions`` (``panescope cert new <device> --scope decisions``) reaches ``DECISION_ROUTES``
+only (exact method and decoded path); every other route, every websocket and ``/code/`` answer 403
+(a websocket is closed before accept). A subject without an OU has full access. Any other OU, two
+of them, a multi-valued part, or (proxy mode) a subject string with escapes or a dotted type is
+refused on every route, and so is a decisions certificate without a readable device name. The
+scope is read from the leaf in standalone and from ``X-Auth-Cert-Subject`` in proxy mode, where it
+wins over ``X-Auth-Email``; it is put on ``request.state.scope`` (``full`` or ``decisions``).
 
 Implemented as a pure ASGI middleware so it covers websockets too (Starlette's
 BaseHTTPMiddleware does not see websocket scopes).
@@ -72,6 +82,7 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .config import Settings
+from .decisions.schema import ID_RE
 
 log = logging.getLogger("panescope.security")
 audit_log = logging.getLogger("panescope.audit")
@@ -133,16 +144,99 @@ def cert_device(dn: str) -> str:
     return "?"
 
 
-def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str]:
-    """Proxy mode only (D8, D71): (identity, method) from the headers the reverse proxy sets.
-    Never called in standalone, where a client could forge them (P42)."""
+# -- certificate scope ------------------------------------------------------------------------
+# A client certificate whose subject carries exactly one ``OU=decisions`` is a decisions
+# certificate: it reaches DECISION_ROUTES and nothing else. No OU at all: full access. Any other
+# OU (another value, two of them, an OU inside a multi-valued RDN) or a subject that cannot be read
+# in full refuses the request (fail closed), so a CA that drops or mangles the field never turns
+# into full access by accident.
+
+SCOPE_FULL = "full"
+SCOPE_DECISIONS = "decisions"
+_ID = ID_RE.pattern
+# (method, exact decoded path) of everything a decisions certificate may reach. The router matches
+# the same decoded path, so the gate and the router never judge two different paths.
+DECISION_ROUTES = (
+    ("GET", re.compile(r"/api/decisions")),                    # list
+    ("POST", re.compile(r"/api/decisions")),                   # post
+    ("GET", re.compile(rf"/api/decisions/{_ID}")),             # get
+    ("DELETE", re.compile(rf"/api/decisions/{_ID}")),          # withdraw
+    ("POST", re.compile(rf"/api/decisions/{_ID}/answer")),
+    ("POST", re.compile(rf"/api/decisions/{_ID}/object")),
+)
+_OU_TYPES = ("OU", "ORGANIZATIONALUNITNAME")
+# One RDN of an RFC 4514 DN as nginx prints it ($ssl_client_s_dn): a named type (a dotted OID could
+# hide an OU) and a value with no escape, quote, '+' (multi-valued RDN), '#' (hex form) or other
+# special character. Anything else is a subject this gate does not read.
+_DN_PART = re.compile(r"([A-Za-z][A-Za-z0-9-]*)=([^\\\"+;<>=#][^\\\"+;<>=]*|)")
+
+
+class Unreadable(ValueError):
+    """A certificate subject whose scope cannot be read in full."""
+
+
+def _scope_of(ous: list) -> str:
+    if not ous:
+        return SCOPE_FULL
+    if len(ous) == 1 and ous[0] == SCOPE_DECISIONS:
+        return SCOPE_DECISIONS
+    raise Unreadable(f"organizational unit {[str(o)[:40] for o in ous]!r}")
+
+
+def dn_scope(dn: str) -> str:
+    """The scope of an RFC 4514 DN such as ``CN=box,OU=decisions,O=panescope`` (proxy mode)."""
+    ous = []
+    for part in dn.split(","):
+        m = _DN_PART.fullmatch(part)
+        if m is None:
+            raise Unreadable(f"subject part {part[:40]!r}")
+        if m.group(1).upper() in _OU_TYPES:
+            ous.append(m.group(2))
+    return _scope_of(ous)
+
+
+def name_scope(name) -> str:
+    """The scope of a parsed ``x509.Name`` (standalone mode, and ``panescope cert new``)."""
+    from cryptography.x509.oid import NameOID
+    ous = []
+    for rdn in name.rdns:
+        attrs = list(rdn)
+        if len(attrs) != 1:
+            raise Unreadable("multi-valued subject part")
+        if attrs[0].oid == NameOID.ORGANIZATIONAL_UNIT_NAME:
+            ous.append(attrs[0].value)
+    return _scope_of(ous)
+
+
+def decision_route(method: str, path: str) -> bool:
+    """Whether a decisions certificate may send ``method`` (exact, upper case) to the decoded ``path``."""
+    return any(method == m and rx.fullmatch(path) for m, rx in DECISION_ROUTES)
+
+
+def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str, str]:
+    """Proxy mode only (D8, D71): (identity, method, scope) from the headers the reverse proxy
+    sets, or ``_Refused``. Never called in standalone, where a client could forge them (P42).
+
+    A request with neither header is refused: a proxy that lost them must not let anyone in. A
+    certificate subject is read whenever it is sent, beside an email too; a decisions certificate
+    is always that certificate's identity, so no other header widens it."""
     email = (_header(scope, EMAIL_HEADER) or "").strip()
-    if email:
-        return email, "google"
     dn = (_header(scope, CERT_HEADER) or "").strip()
     if dn:
-        return f"cert:{cert_device(dn)}", "cert"
-    return "unknown", "unknown"
+        try:
+            reach = dn_scope(dn)
+        except Unreadable as e:
+            raise _Refused(403, f"client certificate subject unreadable: {e}") from None
+        if reach == SCOPE_DECISIONS:
+            device = cert_device(dn)
+            if device == "?":
+                raise _Refused(403, "decisions certificate without a device name")
+            return f"cert:{device}", "cert", reach
+    if email:
+        return email, "google", SCOPE_FULL
+    if dn:
+        return f"cert:{cert_device(dn)}", "cert", SCOPE_FULL
+    raise _Refused(403, "no identity header")
 
 
 def auth_from_scope(scope: Scope) -> tuple[str, str]:
@@ -225,15 +319,16 @@ class GateMiddleware:
         tls = ext.get("tls") if isinstance(ext, dict) else None
         return tls if isinstance(tls, dict) else None
 
-    def _authenticate(self, scope: Scope) -> tuple[str, str, str | None]:
-        """(identity, method, Google session id or None), or ``_Refused``."""
+    def _authenticate(self, scope: Scope) -> tuple[str, str, str | None, str]:
+        """(identity, method, Google session id or None, certificate scope), or ``_Refused``."""
         if self._mode == "proxy":
             ok = self._secret_ok(scope)
             if ok is None:
                 raise _Refused(401, "missing secret")
             if ok is False:
                 raise _Refused(403, "bad secret")
-            return (*_auth_from_proxy_headers(scope), None)
+            identity, method, reach = _auth_from_proxy_headers(scope)
+            return identity, method, None, reach
         # standalone: X-Panescope-Secret and X-Auth-* are never looked at.
         tls = self._tls(scope)
         if tls is None:
@@ -245,14 +340,24 @@ class GateMiddleware:
             session = self._google.session(scope) if self._google is not None else None
             if session is None:
                 raise _Refused(403, "no client certificate or session")
-            return session[0], "google", session[1]
+            return session[0], "google", session[1], SCOPE_FULL
         leaf = chain[0]
         if not isinstance(leaf, str):
             raise _Refused(403, "client certificate not PEM")
         why = self._revocation.check(leaf)
         if why is not None:
             raise _Refused(403, why)
-        return f"cert:{self._revocation.device(leaf)}", "cert", None
+        from .revocation import _parse_leaf
+        try:
+            reach = name_scope(_parse_leaf(leaf).subject)
+        except Unreadable as e:
+            raise _Refused(403, f"client certificate subject unreadable: {e}") from None
+        except Exception:  # noqa: BLE001 - check() parsed it; anything odd here refuses
+            raise _Refused(403, "client certificate subject unreadable") from None
+        device = self._revocation.device(leaf)
+        if reach == SCOPE_DECISIONS and device == "?":
+            raise _Refused(403, "decisions certificate without a device name")
+        return f"cert:{device}", "cert", None, reach
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         kind = scope["type"]
@@ -279,11 +384,21 @@ class GateMiddleware:
             await self._google.handle(scope, receive, send)  # P43: before auth, TLS only (P38 b)
             return
         try:
-            identity, method, sid = self._authenticate(scope)
+            identity, method, sid, reach = self._authenticate(scope)
             refused = None
         except _Refused as r:
             refused = r
+        # A decisions certificate reaches the decision routes only: every other path, every
+        # websocket and /code/ are refused here, so a new route is closed to it by default.
+        outside = (refused is None and reach != SCOPE_FULL
+                   and (reach != SCOPE_DECISIONS or kind != "http"
+                        or not decision_route(str(scope.get("method") or ""), path)))  # exact case
 
+        if kind == "http" and outside:
+            log.warning("reject http %s %s from %s: %s certificate %s", scope.get("method"), path, client[0],
+                        reach, identity)
+            await _plain(send, 403, "forbidden")
+            return
         if kind == "http":
             if refused is not None:
                 log.warning("reject http %s %s from %s: %s", scope.get("method"), path, client[0], refused.reason)
@@ -324,6 +439,8 @@ class GateMiddleware:
         else:  # websocket
             origin = (_header(scope, b"origin") or "").rstrip("/")
             reason = refused.reason if refused is not None else cross_site(scope)
+            if reason is None and outside:
+                reason = f"{reach} certificate {identity}"
             if reason is None and not hmac.compare_digest(origin.encode("latin-1"), self._origin.encode("latin-1")):
                 reason = f"bad origin {origin!r}"
             if reason:
@@ -336,6 +453,7 @@ class GateMiddleware:
         state = scope.setdefault("state", {})
         state["identity"] = identity
         state["auth"] = method
+        state["scope"] = reach  # "full" or "decisions": the routers may read it, the gate enforces it
         if kind == "http" and _mutating(scope) and not path.startswith(CODE_PREFIX):
             audit_log.info("%s %s %s", identity, scope.get("method"), path)
         if kind == "websocket" and self._watcher is not None and method in ("cert", "google"):

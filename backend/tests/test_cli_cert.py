@@ -230,6 +230,62 @@ def test_device_profile(ca):
     assert b"BEGIN PRIVATE KEY" in key  # PKCS#8, unencrypted, 0600 in a 0700 dir
 
 
+def test_decisions_scope_profile(ca, capsys):
+    """``--scope decisions``: the device profile plus exactly one OU=decisions, which the gate reads as the
+    decisions scope; the index row and ``list`` name the scope; a revoke by name covers it."""
+    from panescope.security import dn_scope, name_scope
+    assert main(["cert", "new", "agent-box", "--scope", "decisions"]) == 0
+    out = capsys.readouterr().out
+    assert "scope    decisions" in out and "Android" not in out
+    d = ca / "devices" / "agent-box"
+    c = _load(d / "cert.pem")
+    c.verify_directly_issued_by(_load(ca / "ca.crt"))
+    assert c.subject.rfc4514_string() == "OU=decisions,O=panescope,CN=agent-box"
+    assert [a.value for a in c.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)] == ["decisions"]
+    assert name_scope(c.subject) == "decisions" and dn_scope(c.subject.rfc4514_string()) == "decisions"
+    assert list(_ext(c, x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.CLIENT_AUTH]
+    assert (d / "key.pem").exists() and _mode(d / "key.pem") == 0o600 and (d / "agent-box.p12").exists()
+    rows = json.loads((ca / "index.json").read_text())["certs"]
+    assert [(r["name"], r.get("scope")) for r in rows] == [("agent-box", "decisions")]
+    _new("alice")  # a plain device keeps its subject and has no scope in its row
+    rows = json.loads((ca / "index.json").read_text())["certs"]
+    assert "scope" not in rows[1] and name_scope(_load(ca / "devices" / "alice" / "cert.pem").subject) == "full"
+    lst = io.StringIO()
+    cert.list_certs(out=lst)
+    assert re.search(r"valid .* agent-box \(decisions\)$", lst.getvalue(), re.M), lst.getvalue()
+    assert re.search(r" alice$", lst.getvalue(), re.M)
+    assert cert.revoke("agent-box", out=io.StringIO()) == [rows[0]["serial"]]
+
+
+@pytest.mark.parametrize("scope", ["agent", "Decisions", "", "decisions,admin"])
+def test_unknown_scope_refused(ca, capsys, scope):
+    with pytest.raises(cert.CertError, match="--scope"):
+        cert.new("agent-box", out=io.StringIO(), scope=scope)
+    with pytest.raises(SystemExit) as e:  # argparse: not one of the choices
+        main(["cert", "new", "agent-box", "--scope", scope])
+    assert e.value.code == 2 and "--scope" in capsys.readouterr().err
+    assert json.loads((ca / "index.json").read_text())["certs"] == []
+    assert not (ca / "devices" / "agent-box").exists()
+
+
+@pytest.mark.parametrize("subject", [
+    lambda name, scope: x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]),  # the OU dropped
+    lambda name, scope: x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name),
+                                   x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "decisions"),
+                                   x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "decisions")]),  # doubled
+    lambda name, scope: x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "other"),
+                                   x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "decisions")]),  # another CN
+], ids=["dropped", "doubled", "other-cn"])
+def test_a_subject_that_reads_otherwise_is_never_written(ca, monkeypatch, subject):
+    """The new certificate is read back as the gate reads it before any row or file: a subject that
+    would lose its scope (a full-access certificate by mistake) or name another device is refused."""
+    monkeypatch.setattr(cert, "_subject", subject)
+    with pytest.raises(cert.CertError, match="reads as|would be refused"):
+        cert.new("agent-box", out=io.StringIO(), scope="decisions")
+    assert json.loads((ca / "index.json").read_text())["certs"] == []
+    assert not (ca / "devices" / "agent-box").exists() and not list((ca / "certs").iterdir())
+
+
 @pytest.mark.parametrize("days", [0, -1, 1101, 5000])
 def test_days_out_of_range_refused(ca, days):
     with pytest.raises(cert.CertError, match="1..1100"):
