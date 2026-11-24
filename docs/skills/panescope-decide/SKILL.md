@@ -86,7 +86,8 @@ A **flag** has exactly these fields:
 
 Every kind may also carry `"folder"` (an absolute path; the same as `--folder`, see below). Any other field is
 refused, and so is anything that looks like an answer: only the page records answers. The refusal names the
-field; fix it and post again. A post is at most 64 KiB.
+field; fix it and post again. A post is at most 64 KiB. On Windows, post from a file, not through a PowerShell
+pipe: the pipe adds its own byte-order marks and the post is refused.
 
 ## Folders
 
