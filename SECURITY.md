@@ -23,8 +23,9 @@ What it defends against:
   - *proxy*: it binds `127.0.0.1` or `::1` only and refuses every request that lacks the shared secret header
     `X-Panescope-Secret` (compared in constant time). Your proxy does the login; see [`docs/relay.md`](docs/relay.md).
 - **Other websites in your browser.** Websockets and every changing request must come from the configured origin;
-  changing requests must send JSON (a few named exceptions, such as uploads, have their own rule). This stops
-  cross-site request forgery.
+  changing requests must send JSON (a few named exceptions, such as uploads, have their own rule). Every `/api`
+  and `/ws` request that the browser marks cross-site, or that comes from an opaque origin (`Origin: null`), is
+  refused. This stops cross-site request forgery.
 - **Lost devices.** `panescope cert revoke <device>` takes effect without a restart: the device's next request is
   refused, and its open terminals and event streams close within about two seconds.
 - **Mistakes in the file browser.** File routes resolve every path on the server and refuse anything outside the
@@ -34,8 +35,10 @@ What it defends against:
 - **Silent changes.** Every changing request is written to the audit log (the `panescope.audit` logger, in the
   service's journal) with the identity that made it. Text typed or pasted into a terminal is never logged.
 - **Clickjacking and content sniffing.** In standalone mode every response carries `X-Content-Type-Options:
-  nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY` and a `frame-ancestors 'none'` policy. In proxy
-  mode your proxy must set them.
+  nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY` and a `frame-ancestors 'none'` policy, except
+  `/api/files/html/body` (an HTML file's Run), which only the panel's own run page may frame and so sends
+  `SAMEORIGIN` and `frame-ancestors 'self'`. In proxy mode your proxy must set them, but must not force `DENY` or
+  `frame-ancestors 'none'` on `/api/files/html/body`, or Run stops working.
 
 What it does not defend against:
 
