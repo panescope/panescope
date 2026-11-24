@@ -16,6 +16,7 @@ describe("file icons", () => {
     expect(iconGroup("faces.tar.gz")).toBe("archive");
     expect(iconGroup("best.pth")).toBe("binary");
     expect(iconGroup("ca.pem")).toBe("key");
+    expect(iconGroup("server.key")).toBe("key");
     expect(iconGroup("clip.mkv")).toBe("video");
     expect(iconGroup("scan.tiff")).toBe("image");
     expect(iconGroup("page.html")).toBe("web");
@@ -37,5 +38,7 @@ describe("file icons", () => {
   });
   it("has an icon for every group", () => {
     for (const v of Object.values(ICONS)) expect(v.Icon).toBeTruthy();
+    const docs = (["pdf", "word", "markdown", "text"] as const).map((g) => ICONS[g].Icon);
+    expect(new Set(docs).size).toBe(4); // told apart by shape, not by colour alone
   });
 });

@@ -2,6 +2,7 @@
 // long name is cut short. Independent of fileKind (how a file opens): code, data and archives all open
 // as text or download, but they look different here.
 import {
+  BookOpenText,
   Database,
   File,
   FileArchive,
@@ -9,6 +10,7 @@ import {
   FileCog,
   FileJson,
   FileKey,
+  FilePen,
   FileSpreadsheet,
   FileTerminal,
   FileText,
@@ -18,6 +20,7 @@ import {
   Music,
   NotebookText,
   Presentation,
+  ScrollText,
   type LucideIcon,
 } from "lucide-react";
 
@@ -32,7 +35,7 @@ const GROUPS: [IconGroup, string[]][] = [
   ["pdf", ["pdf"]],
   ["word", ["doc", "docx", "odt", "rtf"]],
   ["sheet", ["xls", "xlsx", "ods", "csv", "tsv"]],
-  ["slides", ["ppt", "pptx", "odp", "key"]],
+  ["slides", ["ppt", "pptx", "odp"]],
   ["markdown", ["md", "markdown", "mdown", "mkd"]],
   ["text", ["txt", "log", "rst", "tex", "bib"]],
   ["web", ["html", "htm", "css", "scss"]],
@@ -69,12 +72,12 @@ export const ICONS: Record<IconGroup, { Icon: LucideIcon; cls: string }> = {
   image: { Icon: Image, cls: "text-violet-600 dark:text-violet-400" },
   video: { Icon: Film, cls: "text-rose-600 dark:text-rose-400" },
   audio: { Icon: Music, cls: "text-amber-600 dark:text-amber-400" },
-  pdf: { Icon: FileText, cls: "text-red-600 dark:text-red-400" },
-  word: { Icon: FileText, cls: "text-blue-600 dark:text-blue-400" },
+  pdf: { Icon: BookOpenText, cls: "text-red-600 dark:text-red-400" },
+  word: { Icon: FilePen, cls: "text-blue-600 dark:text-blue-400" },
   sheet: { Icon: FileSpreadsheet, cls: "text-green-600 dark:text-green-400" },
   slides: { Icon: Presentation, cls: "text-orange-600 dark:text-orange-400" },
   markdown: { Icon: FileText, cls: "text-emerald-600 dark:text-emerald-400" },
-  text: { Icon: FileText, cls: "text-slate-500 dark:text-slate-400" },
+  text: { Icon: ScrollText, cls: "text-slate-500 dark:text-slate-400" },
   web: { Icon: FileCode, cls: "text-orange-600 dark:text-orange-400" },
   code: { Icon: FileCode, cls: "text-indigo-600 dark:text-indigo-400" },
   shell: { Icon: FileTerminal, cls: "text-lime-700 dark:text-lime-400" },
