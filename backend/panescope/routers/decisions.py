@@ -88,10 +88,27 @@ def _refusal(e: ValidationError) -> str:
     return "invalid body: " + ", ".join(schema._safe(f) for f in fields)
 
 
+async def _read(request: Request) -> bytes:
+    """The body, never more than BODY_MAX of it in memory: a Content-Length over the cap is refused
+    before anything is read, and the stream is cut off at the cap, so a body sent without a length
+    (chunked) or with a false one stops there too."""
+    cl = request.headers.get("content-length")
+    if cl is not None:
+        cl = cl.strip()
+        if not (cl.isascii() and cl.isdigit()):
+            raise HTTPException(400, "invalid Content-Length")
+        if int(cl) > BODY_MAX:
+            raise HTTPException(413, "body too large")
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > BODY_MAX:
+            raise HTTPException(413, "body too large")
+    return bytes(buf)
+
+
 async def _body(request: Request, model: type[BaseModel] = AnswerBody):
-    raw = await request.body()
-    if len(raw) > BODY_MAX:
-        raise HTTPException(413, "body too large")
+    raw = await _read(request)
     try:
         obj = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -154,9 +171,7 @@ def _invalid(e: Exception) -> str:
 @api.post("", status_code=201)
 async def decision_post(request: Request) -> dict:
     identity, machine = _who(request)
-    raw = await request.body()
-    if len(raw) > BODY_MAX:
-        raise HTTPException(413, "body too large")
+    raw = await _read(request)
     try:
         obj = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):

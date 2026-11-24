@@ -3,7 +3,10 @@
 Every path goes through ``normalize``: a post's ``folder``, ``--folder``, ``?folder=``,
 ``[decisions] unfiled_folder`` and the home folder. It requires an absolute path, applies
 ``os.path.normpath``, folds a leading ``//`` to ``/`` and never resolves symlinks: a folder is
-matched as text and never opened, so no client string reaches the file system.
+matched as text and never opened, so no client string reaches the file system. A Windows folder has
+one form, ``/C:/Users/...`` (``WINDOWS``): a path whose first part is a drive (``/c:``, or ``/C:``
+followed by backslashes) gets its letter in upper case and forward slashes, so ``/c:/Users/bob`` and
+the backslash form of ``/C:/Users/bob`` are the same folder as ``/C:/Users/bob``. Other paths keep a backslash as an ordinary character.
 
 The rule (``connected``): from a folder F, a decision with folder G is shown when G is F, G lies
 below F, or G lies above F and is the home folder or below it. "Below" compares whole path parts,
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 
 FOLDER_MAX = 1024
 # Invisible format characters that can make shown text differ from stored text: bidi embeddings,
@@ -23,13 +27,18 @@ INVISIBLE = frozenset(range(0x200B, 0x2010)) | frozenset(range(0x202A, 0x202F)) 
     | frozenset(range(0x2066, 0x206A)) | {0xFEFF}
 
 
+# A folder on a Windows drive, as a client sends it: ``/`` then the drive, then the end or a separator.
+WINDOWS = re.compile(r"/([A-Za-z]):(?=[/\\]|$)")
+
+
 class BadFolder(ValueError):
     """A path that fails the normalizer; the message names the field, never the value."""
 
 
 def normalize(v: object, name: str = "folder") -> str:
     """The one normalizer: one line, at most FOLDER_MAX characters, no control or invisible format
-    characters, no lone surrogates, absolute; ``normpath`` with ``//`` folded to ``/``."""
+    characters, no lone surrogates, absolute; a Windows drive's folder in its one form (the module
+    doc); ``normpath`` with ``//`` folded to ``/``."""
     if not isinstance(v, str):
         raise BadFolder(f"{name}: expected a string")
     if len(v) > FOLDER_MAX:
@@ -42,6 +51,9 @@ def normalize(v: object, name: str = "folder") -> str:
         raise BadFolder(f"{name}: invisible format characters")
     if not v.startswith("/"):
         raise BadFolder(f"{name}: must be an absolute path")
+    m = WINDOWS.match(v)
+    if m:
+        v = f"/{m.group(1).upper()}:" + v[m.end():].replace("\\", "/")
     n = os.path.normpath(v)
     if n.startswith("//"):
         n = "/" + n.lstrip("/")

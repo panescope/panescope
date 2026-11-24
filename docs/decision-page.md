@@ -34,7 +34,8 @@ Decisions posted before folders existed have none: only `--all` and the page's "
 An agent on another machine posts over the API with a certificate for the decision page only
 (`panescope cert new <name> --scope decisions`, [install.md](install.md)). It sends the same JSON as
 `panescope decide post`, with `"folder"` set to the folder on that machine (a Windows folder as `/C:/Users/…`:
-forward slashes, the drive first):
+forward slashes, the drive first; the panel stores `/c:\Users\…` in that form too, with the drive letter in
+upper case):
 
 | Route | What it does |
 |---|---|

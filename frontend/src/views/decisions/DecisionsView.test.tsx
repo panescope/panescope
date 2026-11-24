@@ -27,6 +27,8 @@ describe("decisions page: machines", () => {
   let root: Root;
   let prev: Transport;
   let calls: string[];
+  // when set, the server reports this machine's answers as unverified (their audit record is gone)
+  let unverify: string | null;
 
   beforeEach(() => {
     localStorage.clear();
@@ -35,14 +37,24 @@ describe("decisions page: machines", () => {
     document.body.appendChild(host);
     root = createRoot(host);
     calls = [];
+    unverify = null;
     const mock = createDecisionsMock();
     prev = transport();
+    type Row = { machine?: string | null; status: string; answer: unknown };
+    const drop = (d: Row) => {
+      if (d.machine === unverify && d.answer && d.status === "answered") d.status = "unverified";
+    };
     setTransport({
       ...prev,
       fetch: async (p: string, init?: RequestInit) => {
         calls.push(p);
         const url = new URL(p, "http://x");
-        return mock.handle(init?.method ?? "GET", url, init?.body ? JSON.parse(String(init.body)) : {}) ?? new Response("{}", { status: 404 });
+        const res = mock.handle(init?.method ?? "GET", url, init?.body ? JSON.parse(String(init.body)) : {}) ?? new Response("{}", { status: 404 });
+        if (!unverify || !res.ok) return res;
+        const body = await res.json();
+        if (Array.isArray(body.decisions)) (body.decisions as Row[]).forEach(drop);
+        else drop(body as Row);
+        return new Response(JSON.stringify(body), { status: res.status, headers: { "content-type": "application/json" } });
       },
     } as Transport);
   });
@@ -116,5 +128,47 @@ describe("decisions page: machines", () => {
     expect(box).toContain("Answered by the machine lab-laptop, not by you");
     expect(host.textContent).not.toContain("Your answer");
     expect(host.textContent).toContain("lab-laptop's answer");
+  });
+
+  it("keeps an unverified answer of a machine the machine's on the list", async () => {
+    unverify = "lab-laptop";
+    await show();
+    const marks = host.querySelectorAll("[data-machine-answer]");
+    expect(marks).toHaveLength(1);
+    const row = marks[0]!.closest("a")!;
+    expect(row.textContent).toContain("Keep the notes vault in OneDrive");
+    expect(row.textContent).toContain("Answer not confirmed");
+    expect(row.textContent).not.toContain("answered “");
+  });
+
+  it("never shows an unverified answer of a machine as yours on its page", async () => {
+    unverify = "lab-laptop";
+    await show();
+    const href = host.querySelector("[data-machine-answer]")!.closest("a")!.getAttribute("href")!;
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show(href);
+    await vi.waitFor(() => expect(host.querySelector("[role=alert]")).not.toBeNull());
+    expect(host.textContent).toContain("Answer not confirmed");
+    expect(host.textContent).not.toContain("Your answer");
+    expect(host.querySelector("[data-machine-answered]")).toBeNull();
+    expect(host.querySelector("[data-machine-answer]")).not.toBeNull();
+    expect(host.querySelector("[data-unconfirmed-choice]")!.textContent).toBe("lab-laptop's answer, not confirmed");
+    expect(host.querySelector("[role=alert]")!.textContent).toContain("by the machine lab-laptop, not you");
+  });
+
+  it("does not call an unverified answer of yours confirmed", async () => {
+    await show();
+    const row = [...host.querySelectorAll("a[href*='id=']")].find((a) => a.textContent!.includes("nightly eval from GPU 1"))!;
+    expect(row.querySelector("[data-machine-answer]")).toBeNull();
+    const href = row.getAttribute("href")!;
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show(href);
+    await vi.waitFor(() => expect(host.querySelector("[role=alert]")).not.toBeNull());
+    expect(host.textContent).not.toContain("Your answer");
+    expect(host.querySelector("[data-machine-answer]")).toBeNull();
+    expect(host.querySelector("[data-unconfirmed-choice]")!.textContent).toBe("On file, not confirmed");
+    expect(host.querySelector("[role=alert]")!.textContent).toContain("by bob@example.org");
   });
 });

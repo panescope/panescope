@@ -259,7 +259,8 @@ function DecisionsList() {
             )}
             {list.decisions.map((d) => {
               const url = hrefOf(search, d.id);
-              const bot = d.status === "answered" ? machineAnswer(d.answer) : null;
+              // whose answer it is comes from its scope, whatever the status: an unverified one stays the machine's
+              const bot = machineAnswer(d.answer);
               return (
                 <a key={d.id} href={url} onClick={(e) => linkClick(e, url)} className="block px-3 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50">
                   <div className="flex items-start gap-2">
@@ -336,7 +337,7 @@ function FlagCard({ f, now, onChange }: { f: FlagView; now: number; onChange: (n
     <article className={card + " space-y-1.5 p-3"} data-flag={f.status}>
       <div className="flex items-start gap-2">
         <span className={"shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold " + FLAG_CLS[f.status]}>{FLAG_STATUS_TEXT[f.status]}</span>
-        <MachineMark who={f.status === "objected" ? machineAnswer(f.objection) : null} what="objection" />
+        <MachineMark who={machineAnswer(f.objection)} what="objection" />
         <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm font-medium">{f.chosen}</span>
       </div>
       <p className="whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-300">{f.why}</p>
@@ -475,7 +476,8 @@ function DecisionPage({ id }: { id: string }) {
     );
 
   const labelOf = (key: string) => d.options.find((o) => o.key === key)?.label ?? key;
-  const bot = d.status === "answered" ? machineAnswer(d.answer) : null;
+  const bot = machineAnswer(d.answer); // from the scope, whatever the status
+  const confirmed = d.status === "answered";
   const cErr = commentError(comment, COMMENT_MAX);
   const confirm = async () => {
     if (!pick) return;
@@ -523,13 +525,19 @@ function DecisionPage({ id }: { id: string }) {
             {d.options.map((o) => {
               const rec = o.key === d.recommendation;
               const chosen = d.answer?.option === o.key;
+              const border = chosen && !confirmed ? "border-amber-500 dark:border-amber-600" : chosen && bot ? "border-violet-500 dark:border-violet-600" : chosen ? "border-emerald-500 dark:border-emerald-600" : rec ? "border-sky-400 dark:border-sky-700" : "border-slate-200 dark:border-slate-800";
               return (
-                <div key={o.key} className={"rounded-md border p-2.5 " + (chosen && bot ? "border-violet-500 dark:border-violet-600" : chosen ? "border-emerald-500 dark:border-emerald-600" : rec ? "border-sky-400 dark:border-sky-700" : "border-slate-200 dark:border-slate-800")}>
+                <div key={o.key} className={"rounded-md border p-2.5 " + border}>
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                     <span className="min-w-0 break-words font-medium">{o.label}</span>
                     {rec && <span className="rounded bg-sky-600 px-1.5 text-[11px] font-semibold text-white">Recommended</span>}
-                    {chosen && !bot && <span className="rounded bg-emerald-600 px-1.5 text-[11px] font-semibold text-white">Your answer</span>}
-                    {chosen && bot && <span className="rounded bg-violet-600 px-1.5 text-[11px] font-semibold text-white">{`${bot}'s answer`}</span>}
+                    {chosen && confirmed && !bot && <span className="rounded bg-emerald-600 px-1.5 text-[11px] font-semibold text-white">Your answer</span>}
+                    {chosen && confirmed && bot && <span className="rounded bg-violet-600 px-1.5 text-[11px] font-semibold text-white">{`${bot}'s answer`}</span>}
+                    {chosen && !confirmed && (
+                      <span className="rounded bg-amber-500 px-1.5 text-[11px] font-semibold text-white" data-unconfirmed-choice>
+                        {bot ? `${bot}'s answer, not confirmed` : "On file, not confirmed"}
+                      </span>
+                    )}
                   </div>
                   <Points items={o.pluses} sign="+" cls="text-emerald-600 dark:text-emerald-400" />
                   <Points items={o.minuses} sign="−" cls="text-red-600 dark:text-red-400" />
@@ -571,7 +579,7 @@ function DecisionPage({ id }: { id: string }) {
               <span className="min-w-0 break-words">
                 An answer is on file, but the panel could not confirm it against its audit log, so it does not count.
                 {d.answer
-                  ? ` It says: ${d.answer.label ?? labelOf(d.answer.option)}, by ${machineAnswer(d.answer) ? `the machine ${machineAnswer(d.answer)}` : d.answer.identity}, ${formatWhen(d.answer.at, now)}.`
+                  ? ` It says: ${d.answer.label ?? labelOf(d.answer.option)}, by ${bot ? `the machine ${bot}, not you` : d.answer.identity}, ${formatWhen(d.answer.at, now)}.`
                   : " The answer file cannot be read."}
               </span>
             </p>

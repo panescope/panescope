@@ -141,12 +141,102 @@ def test_a_windows_folder_is_kept_in_its_stored_form(api, ddir):
     assert r.status_code == 201 and r.json()["folder"] == "/C:/Users/demo/proj"
 
 
+@pytest.mark.parametrize("given, stored", [
+    ("/c:/Users/demo/proj", "/C:/Users/demo/proj"), ("/C:\\Users\\demo\\proj", "/C:/Users/demo/proj"),
+    ("/d:\\Users/demo\\proj\\", "/D:/Users/demo/proj"), ("/c:", "/C:"), ("/c:\\", "/C:"),
+    ("/C:/Users//demo/./proj", "/C:/Users/demo/proj"),
+    # not a drive: a backslash stays an ordinary character of the name
+    ("/home/demo/a\\b", "/home/demo/a\\b"), ("/cc:/x", "/cc:/x"), ("/c:x\\y", "/c:x\\y"), ("/1:\\x", "/1:\\x"),
+])
+def test_a_windows_folder_has_one_form(given, stored):
+    assert folders.normalize(given) == stored
+
+
+def test_both_doors_store_and_find_a_windows_folder_in_one_form(api, ddir, tmp_path):
+    one = post(api, body(folder="/c:/Users/demo/proj"), machine()).json()
+    two = post(api, body(folder="/C:\\Users\\demo\\proj"), machine()).json()
+    assert one["folder"] == two["folder"] == "/C:/Users/demo/proj"
+    assert json.loads((ddir / f"{two['id']}.json").read_text())["folder"] == "/C:/Users/demo/proj"
+    assert folders.machine_home(two["folder"]) == "/C:/Users/demo"
+    for q in ("/C:/Users/demo/proj", "/c:/Users/demo/proj", "/C:%5CUsers%5Cdemo%5Cproj%5Cdeep"):
+        r = api.get(f"/api/decisions?machine={BOX}&folder={q}", headers=READ)
+        assert sorted(x["id"] for x in r.json()["decisions"]) == sorted([one["id"], two["id"]]), q
+    did = decide.post(body(folder="/c:\\Users\\demo\\proj"), tmp_path / "cli")
+    assert decide.state(tmp_path / "cli", did)["folder"] == "/C:/Users/demo/proj"
+
+
 @pytest.mark.parametrize("raw, code", [(b"not json", 422), (b"\xff", 422), (b"[" * 100_000, 413),
                                        (json.dumps(body(context="x" * 70_000)).encode(), 413)])
 def test_malformed_and_oversized_bodies(api, ddir, raw, code):
     r = api.post("/api/decisions", headers=machine(), content=raw)
     assert r.status_code == code, r.text
     assert "x" * 50 not in r.text  # never echoed
+
+
+def _raw(app, path: str, headers: dict, length: str | None, chunks: int, size: int = 4096):
+    """Send ``chunks`` chunks of ``size`` bytes straight to the ASGI app (no test client in between,
+    so a false or missing Content-Length reaches it as sent); returns (status, bytes it pulled)."""
+    import asyncio
+
+    pulled = 0
+    sent = 0
+    status: list[int] = []
+    hdrs = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+    if length is not None:
+        hdrs.append((b"content-length", length.encode()))
+    else:
+        hdrs.append((b"transfer-encoding", b"chunked"))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+             "root_path": "", "headers": hdrs, "client": ("127.0.0.1", 5), "server": ("127.0.0.1", 80)}
+
+    async def receive():
+        nonlocal pulled, sent
+        if sent >= chunks:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent += 1
+        pulled += size
+        return {"type": "http.request", "body": b"[" * size, "more_body": sent < chunks}
+
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            status.append(msg["status"])
+
+    asyncio.run(app(scope, receive, send))
+    return status[0], pulled
+
+
+def _answer_path(api) -> str:
+    r = post(api, body())
+    assert r.status_code == 201, r.text
+    return f"/api/decisions/{r.json()['id']}/answer"
+
+
+@pytest.mark.parametrize("who", ["machine", "full"])
+@pytest.mark.parametrize("route", ["post", "answer"])
+def test_a_body_over_the_cap_is_never_read_whole(api, ddir, who, route):
+    from panescope.routers import decisions as router
+
+    h = machine() if who == "machine" else FULL
+    path = "/api/decisions" if route == "post" else _answer_path(api)
+    many = 10_000  # 40 MB if it were all read
+    # a declared length over the cap: refused before a byte is read
+    assert _raw(api.app, path, h, str(router.BODY_MAX + 1), many) == (413, 0)
+    # no length, and a false one: cut off at the cap
+    for length in (None, "10"):
+        code, pulled = _raw(api.app, path, h, length, many)
+        assert code == 413 and pulled <= router.BODY_MAX + 4096, (length, pulled)
+    # a length that is not a number
+    assert _raw(api.app, path, h, "1e3", 1)[0] == 400
+    assert not list(ddir.glob("*.answer.json"))
+    if route == "post":
+        assert not ddir.exists() or not list(ddir.glob("*.json"))
+
+
+def test_a_body_under_the_cap_still_reads_in_chunks(api, ddir):
+    raw = json.dumps(body()).encode()
+    r = api.post("/api/decisions", headers=machine(), content=iter([raw[:10], raw[10:]]))
+    assert r.status_code == 201, r.text
 
 
 def test_posting_needs_the_origin_and_json(api, ddir):

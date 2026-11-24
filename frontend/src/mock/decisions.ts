@@ -101,7 +101,7 @@ export function createDecisionsMock() {
   ];
   flags.push({ ...flag(3 * 3600, "f1a902", "The render cache lives on the scratch disk of build-box", "It is rebuilt in ten minutes."), machine: "build-box", folder: "/home/bob/Projects/render", asked_by: { phase: "render", step: "batch 2" } });
   Object.assign(flags[1]!, { folder: `${PROJ}/webapp`, status: "objected", objection: { id: flags[1]!.id, objection: true, decision_sha256: flags[1]!.sha256, comment: "Keep 04:00; move the scan instead.", identity: "alice@example.org", at: iso(4 * 86400) } });
-  const flagSummary = (f: Flag): FlagSummary => ({ ...f, sha256: f.sha256 ?? "", objection: f.objection && { identity: f.objection.identity, at: f.objection.at } });
+  const flagSummary = (f: Flag): FlagSummary => ({ ...f, sha256: f.sha256 ?? "", objection: f.objection && { identity: f.objection.identity, at: f.objection.at, ...(f.objection.scope ? { scope: f.objection.scope } : {}) } });
   setTimeout(() => all.push(make(0, "ffee01", "ml-train", "sweep 5", "A new question arrived while you watched: pin timm to 1.0 in ml-train?")), 45_000);
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
