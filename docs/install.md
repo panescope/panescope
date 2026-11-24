@@ -106,7 +106,8 @@ Such a certificate reaches the decision routes and nothing else: listing, readin
 answering and objecting under `/api/decisions`. Every other route, every websocket (terminals included) and the
 editor under `/code/` answer 403. Use it for a machine that posts questions to the decision page (the routes:
 [decision-page.md](decision-page.md#posts-from-other-machines)); its key and
-certificate are `key.pem` and `cert.pem` in `~/.config/panescope/ca/devices/<name>/`. A certificate whose subject
+certificate are `key.pem` and `cert.pem` in `~/.config/panescope/ca/devices/<name>/`. The client that uses them on
+that machine is one Python file in the decision skill's folder ([set up a machine](decision-page.md#set-up-a-machine)). A certificate whose subject
 has any other `OU`, or more than one, is refused everywhere.
 
 **Guard `ca/ca.key`.** The CA signs the server certificate too, so a device that trusts the CA would accept a
