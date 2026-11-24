@@ -141,6 +141,15 @@ def test_cert_device(dn, device):
     assert cert_device(dn) == device
 
 
+@pytest.mark.parametrize("dn", ["O=panescope,CN=Alice Laptop", "O=panescope", "O=panescope,CN=a,CN=b",
+                                "CN=oddbox\\,OU=decisions,O=panescope", "CN=oddbox/OU=decisions,O=panescope"])
+@pytest.mark.parametrize("email", ["", "op@example.test"])
+def test_proxy_refuses_a_certificate_without_a_device_name(client: TestClient, dn, email):
+    """Fail closed, as standalone does: never ``cert:?``, and an email beside it does not rescue it."""
+    r = client.get("/api/whoami", headers={**BARE, "X-Auth-Email": email, "X-Auth-Cert-Subject": dn})
+    assert r.status_code == 403, r.text
+
+
 def test_cert_identity_in_audit(client: TestClient, caplog):
     h = {**BARE, "Origin": ORIGIN, "X-Auth-Cert-Subject": "O=panescope,CN=alice-laptop"}
     with caplog.at_level("INFO", logger="panescope.audit"):

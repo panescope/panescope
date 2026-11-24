@@ -55,17 +55,36 @@ def below(child: str, parent: str) -> bool:
     return child.startswith(parent + "/")
 
 
-def connected(f: str, g: str | None, home: str) -> bool:
-    """The rule of the module doc; ``g`` None (no folder) is never connected."""
+def connected(f: str, g: str | None, home: str | None) -> bool:
+    """The rule of the module doc; ``g`` None (no folder) is never connected; ``home`` None: no
+    folder above ``f`` is."""
     if g is None:
         return False
     if g == f or below(g, f):
         return True
-    return below(f, g) and (g == home or below(g, home))
+    return home is not None and below(f, g) and (g == home or below(g, home))
+
+
+def machine_home(folder: str) -> str | None:
+    """The home folder of another machine, from the shape of a folder there: ``/home/<user>``,
+    ``/Users/<user>``, ``/<drive>:/Users/<user>`` (a Windows folder as the client stores it) or
+    ``/root``; None when ``folder`` lies in none of them (then no folder above it is shown)."""
+    p = folder.split("/")
+    if len(p) >= 3 and p[1] in ("home", "Users") and p[2]:
+        return "/".join(p[:3])
+    if len(p) >= 4 and len(p[1]) == 2 and p[1][1] == ":" and p[1][0].isalpha() and p[2] == "Users" and p[3]:
+        return "/".join(p[:4])
+    if len(p) >= 2 and p[1] == "root":
+        return "/root"
+    return None
 
 
 def effective(dec: dict, unfiled: str | None) -> str | None:
-    """The folder a decision counts as: its own, else ``unfiled_folder``, else None."""
+    """The folder a decision counts as: its own, else ``unfiled_folder``, else None. Only the
+    server's own posts count as ``unfiled_folder``: a folder of the server says nothing about
+    another machine's."""
+    if "machine" in dec:
+        return dec.get("folder")
     return dec.get("folder") or unfiled
 
 
@@ -90,6 +109,20 @@ def current_folder() -> str:
     return normalize(cwd, "the current folder")
 
 
-def shown(dec: dict, folder: str | None, home: str, unfiled: str | None) -> bool:
-    """Whether a list from ``folder`` (None = all) shows ``dec``: the CLI and the API both ask this."""
-    return folder is None or connected(folder, effective(dec, unfiled), home)
+ANY = object()  # ``shown``'s machine: none named
+
+
+def shown(dec: dict, folder: str | None, home: str, unfiled: str | None, machine: object = ANY) -> bool:
+    """Whether a list from ``folder`` (None = all) of ``machine`` shows ``dec``: the CLI and the API
+    both ask this. Machines are kept apart: a folder is a folder of one machine, ``machine`` (a
+    name, or None for the server itself) when given, else the server's. Only the server's own posts
+    count an absent folder as ``unfiled``; another machine's home is read from the folder
+    (``machine_home``)."""
+    own = dec.get("machine")
+    if machine is not ANY and own != machine:
+        return False
+    if folder is None:
+        return True
+    if own != (None if machine is ANY else machine):
+        return False
+    return connected(folder, effective(dec, unfiled), home if own is None else machine_home(folder))

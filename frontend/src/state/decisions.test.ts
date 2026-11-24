@@ -69,8 +69,8 @@ describe("decisions: route and mock", () => {
     const m = createDecisionsMock();
     const u = (p: string) => new URL(p, "http://mock");
     const list = await m.handle("GET", u("/api/decisions"), {})!.json();
-    expect(list.open).toBe(2);
-    expect(list.decisions.slice(0, 2).every((d: DecisionSummary) => d.status === "open")).toBe(true);
+    expect(list.open).toBe(3); // one of them from another machine (build-box)
+    expect(list.decisions.slice(0, 3).every((d: DecisionSummary) => d.status === "open")).toBe(true);
     const id = list.decisions[0].id as string;
     expect(m.handle("POST", u(`/api/decisions/${id}/answer`), { option: "zzz", comment: "" })!.status).toBe(422);
     expect(m.handle("POST", u(`/api/decisions/${id}/answer`), { option: "seven", comment: "", sha256: "0".repeat(64) })!.status).toBe(409);
@@ -80,7 +80,7 @@ describe("decisions: route and mock", () => {
     expect(body.answer.comment).toBe("fine");
     expect(body.answer.label).toBe("Keep seven");
     expect(m.handle("POST", u(`/api/decisions/${id}/answer`), { option: "thirty", comment: "" })!.status).toBe(409);
-    expect((await m.handle("GET", u("/api/decisions"), {})!.json()).open).toBe(1);
+    expect((await m.handle("GET", u("/api/decisions"), {})!.json()).open).toBe(2);
   });
 });
 
@@ -102,15 +102,15 @@ describe("decisions: kinds", () => {
     expect(expiresText("soon", t)).toBe("soon");
   });
 
-  it("the mock has a risk and two flags; flags stay out of the count and take one objection", async () => {
+  it("the mock has a risk and three flags; flags stay out of the count and take one objection", async () => {
     const m = createDecisionsMock();
     const u = (p: string) => new URL(p, "http://mock");
     const list = await m.handle("GET", u("/api/decisions"), {})!.json();
-    expect(list.open).toBe(2);
+    expect(list.open).toBe(3);
     expect(list.decisions.some((d: DecisionSummary) => d.kind === "risk")).toBe(true);
-    expect(list.flags).toHaveLength(2);
-    expect(list.flags_open).toBe(1);
-    const open = list.flags.find((f: { status: string }) => f.status === "open");
+    expect(list.flags).toHaveLength(3);
+    expect(list.flags_open).toBe(2);
+    const open = list.flags.find((f: { status: string; machine?: string | null }) => f.status === "open" && !f.machine);
     const risk = list.decisions.find((d: DecisionSummary) => d.kind === "risk");
     expect(m.handle("POST", u(`/api/decisions/${open.id}/answer`), { option: "a", comment: "" })!.status).toBe(422);
     expect(m.handle("POST", u(`/api/decisions/${risk.id}/object`), { comment: "" })!.status).toBe(422);
@@ -119,7 +119,7 @@ describe("decisions: kinds", () => {
     expect((await ok.json()).status).toBe("objected");
     expect(m.handle("POST", u(`/api/decisions/${open.id}/object`), { comment: "" })!.status).toBe(409);
     const after = await m.handle("GET", u("/api/decisions"), {})!.json();
-    expect(after.flags_open).toBe(0);
-    expect(after.open).toBe(2);
+    expect(after.flags_open).toBe(1);
+    expect(after.open).toBe(3);
   });
 });

@@ -234,6 +234,8 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "files.upload_max": ("PANESCOPE_UPLOAD_MAX", _int(1), None),
     # the folder decisions without a ``folder`` count as; unset = no folder filter shows them
     "decisions.unfiled_folder": (None, _folder, None),
+    # open posts one machine (a decisions certificate) may have, and posts per hour it may make
+    "decisions.max_open_per_machine": (None, _int(1, 10_000), 50),
 }
 
 

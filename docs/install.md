@@ -104,7 +104,8 @@ panescope cert new build-box --scope decisions   # OU=decisions in the subject
 
 Such a certificate reaches the decision routes and nothing else: listing, reading, posting, withdrawing,
 answering and objecting under `/api/decisions`. Every other route, every websocket (terminals included) and the
-editor under `/code/` answer 403. Use it for a machine that posts questions to the decision page; its key and
+editor under `/code/` answer 403. Use it for a machine that posts questions to the decision page (the routes:
+[decision-page.md](decision-page.md#posts-from-other-machines)); its key and
 certificate are `key.pem` and `cert.pem` in `~/.config/panescope/ca/devices/<name>/`. A certificate whose subject
 has any other `OU`, or more than one, is refused everywhere.
 

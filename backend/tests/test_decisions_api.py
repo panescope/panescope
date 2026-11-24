@@ -172,10 +172,11 @@ def test_unknown_id(api, ddir):
     assert list(ddir.iterdir()) == []
 
 
-def test_no_route_creates_a_decision(api):
-    r = api.post("/api/decisions", headers=POST_H, json=decision())
-    assert r.status_code == 405
+def test_no_route_replaces_a_decision(api):
+    """Posting has its own route (``test_decisions_post.py``); nothing writes over a decision."""
     r = api.put(f"/api/decisions/{ID}", headers=POST_H, json=decision())
+    assert r.status_code == 405
+    r = api.post(f"/api/decisions/{ID}", headers=POST_H, json=decision())
     assert r.status_code == 405
 
 

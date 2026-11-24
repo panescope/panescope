@@ -128,7 +128,9 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "GET /api/code/status": None,
     "POST /api/code/stop": None,
     "GET /api/decisions": [("GET", "/api/decisions"), ("GET", "/api/decisions?folder=/home/demo/x")],  # the folder filter
+    "POST /api/decisions": None,  # a post from another machine's decisions certificate
     "GET /api/decisions/{did}": [("GET", "/api/decisions/20261124-120000-abcdef")],  # a real id's shape
+    "DELETE /api/decisions/{did}": [("DELETE", "/api/decisions/20261124-120000-abcdef")],  # withdraw
     "POST /api/decisions/{did}/answer": [("POST", "/api/decisions/20261124-120000-abcdef/answer")],
     "POST /api/decisions/{did}/object": [("POST", "/api/decisions/20261124-120000-abcdef/object")],  # a flag's objection
     "MOUNT /code": [("GET", "/code/"), ("POST", "/code/stable-x/upload"), ("WS", "/code/stable-x")],  # D78
@@ -243,6 +245,11 @@ BAD_SUBJECTS = {  # case: the RDNs, each a list of (oid, value)
     "ou_padded": [[(_CN, AGENT)], [(_O, "panescope")], [(_OU, "decisions ")]],
     "ou_multi": [[(_CN, AGENT), (_OU, "decisions")], [(_O, "panescope")]],
     "decisions_no_name": [[(_CN, "Agent Box")], [(_O, "panescope")], [(_OU, "decisions")]],
+    # no device name, whatever the scope: never "cert:?" (the OU text inside the CN is no OU field)
+    "full_no_name": [[(_CN, "Agent Box")], [(_O, "panescope")]],
+    "full_cn_holds_ou": [[(_CN, "oddbox,OU=decisions")], [(_O, "panescope")]],
+    "full_cn_holds_ou_slash": [[(_CN, "oddbox/OU=decisions")], [(_O, "panescope")]],
+    "full_no_cn": [[(_O, "panescope")]],
 }
 # The same in proxy mode, as nginx's $ssl_client_s_dn (RFC 4514), plus what only a string can carry.
 BAD_DNS = {
@@ -262,7 +269,13 @@ BAD_DNS = {
     "ou_semicolon": f"CN={AGENT};OU=decisions,O=panescope",
     "dn_empty_part": f"CN={AGENT},,O=panescope",
     "dn_no_type": f"CN={AGENT},decisions,O=panescope",
+    "full_no_name": "CN=Agent Box,O=panescope",
+    "full_cn_holds_ou": "CN=oddbox\\,OU=decisions,O=panescope",  # nginx escapes the comma
+    "full_cn_holds_ou_slash": "CN=oddbox/OU=decisions,O=panescope",
+    "full_no_cn": "O=panescope",
 }
+# Subjects read in full whose device name cannot be read: the gate refuses them, not the reader.
+NO_NAME = {"decisions_no_name", "decisions_cn_lower", "decisions_two_cns", "full_no_name", "full_no_cn"}
 DECISIONS_DN = f"CN={AGENT},OU=decisions,O=panescope"
 DECISIONS_DNS = [DECISIONS_DN, f"O=panescope,OU=decisions,CN={AGENT}", f"CN={AGENT},ou=decisions,o=panescope",
                  f"CN={AGENT},organizationalUnitName=decisions,O=panescope"]
@@ -690,11 +703,9 @@ def test_route_refuses(world, mode, method, path, case):
 
 # ------------------------------------------------------------------ a decisions certificate (OU=decisions)
 
-DECISION_KEYS = {"GET /api/decisions", "GET /api/decisions/{did}", "POST /api/decisions/{did}/answer",
-                 "POST /api/decisions/{did}/object"}
+DECISION_KEYS = {"GET /api/decisions", "POST /api/decisions", "GET /api/decisions/{did}",
+                 "DELETE /api/decisions/{did}", "POST /api/decisions/{did}/answer", "POST /api/decisions/{did}/object"}
 DID = "20261124-120000-abcdef"
-# The decision routes that have no handler yet: the gate already lets a decisions certificate reach them.
-COMING = [("POST", "/api/decisions"), ("DELETE", f"/api/decisions/{DID}")]
 # Paths and methods next to the decision routes that a decisions certificate must not reach.
 NEAR_MISSES = [
     ("GET", "/api/decisions/"), ("GET", "/api/decisions/1"), ("GET", f"/api/decisions/{DID}/"),
@@ -768,7 +779,8 @@ def test_a_decisions_certificate_reaches_the_decision_routes_only(world, mode, k
 
 @pytest.mark.parametrize("mode, key, method, path", _scoped_params(ROUTE_TARGETS + AUTH_TARGETS))
 def test_an_unreadable_scope_is_refused_on_every_route(world, mode, key, method, path):
-    """A doubled, unknown, padded or multi-valued OU, a decisions certificate without a device name, and in
+    """A doubled, unknown, padded or multi-valued OU, a certificate of any scope without a readable device
+    name (the OU text inside its CN included), and in
     proxy mode a subject with escapes, quotes, a dotted type or a hex value: refused everywhere, the
     decision routes included, though an email or a session comes with it."""
     cases = list(BAD_DNS) if mode == "proxy" else list(BAD_SUBJECTS)
@@ -783,14 +795,10 @@ def test_an_unreadable_scope_is_refused_on_every_route(world, mode, key, method,
 
 
 @pytest.mark.parametrize("mode", list(CONTROLS))
-def test_the_gate_names_the_decision_routes_to_come(world, mode):
-    """Posting and withdrawing need no change of the gate when their handlers arrive; the near misses
-    beside the decision routes stay closed to a decisions certificate (and open to a full one, so the
-    refusal is the scope's)."""
+def test_the_near_misses_stay_closed(world, mode):
+    """The near misses beside the decision routes stay closed to a decisions certificate (and open to
+    a full one, so the refusal is the scope's)."""
     (headers, tls_ext), = scoped_creds(world, mode, "decisions")
-    for method, path in COMING:
-        r = _send(world, mode, method, path, headers, tls_ext)
-        assert r.reached and r.status == 200, (method, path, r)
     full_headers, full_tls = creds(world, mode, "control")
     for method, path in NEAR_MISSES:
         r = _send(world, mode, method, path, headers, tls_ext)
@@ -806,7 +814,7 @@ def test_decision_route_table():
     assert DECISION_KEYS <= set(TABLE)
     for key, method, path in ROUTE_TARGETS:
         assert decision_route(method, path.split("?", 1)[0]) is (key in DECISION_KEYS), (key, path)
-    assert all(decision_route(m, p) for m, p in COMING) and len(DECISION_ROUTES) == len(DECISION_KEYS) + len(COMING)
+    assert len(DECISION_ROUTES) == len(DECISION_KEYS)
     assert not any(decision_route(m, p) for m, p in NEAR_MISSES)
 
 
@@ -815,8 +823,8 @@ def test_scope_readers():
     assert dn_scope("CN=alice,O=panescope") == "full" and dn_scope("CN=a b,O=Panel Ltd,C=AZ") == "full"
     assert all(dn_scope(dn) == "decisions" for dn in DECISIONS_DNS)
     for case, dn in BAD_DNS.items():
-        if case.startswith("decisions_"):
-            assert dn_scope(dn) == "decisions"  # read in full; the missing device name is refused by the gate
+        if case in NO_NAME:  # read in full; the missing device name is refused by the gate
+            assert dn_scope(dn) == ("decisions" if case.startswith("decisions_") else "full")
             continue
         with pytest.raises(Unreadable):
             dn_scope(dn)

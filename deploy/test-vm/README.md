@@ -71,7 +71,8 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
    (over `ssh.sh`) gets the next fetch refused and every open websocket closed within 2 s, and a
    new context with the same `.p12` is refused.
 6. Switch to proxy: `mode = "proxy"` and `origin = "http://127.0.0.1:8765"` in the toml, restart.
-7. `curl /api/health` inside the guest: 200 with `X-Panescope-Secret`, 401 without (P35).
+7. `curl /api/health` inside the guest: 200 with `X-Panescope-Secret` and an identity header
+   (`X-Auth-Email`; the gate refuses the secret alone), 401 without the secret (P35).
 8. `check.py`: the view pass (`deploy/degraded-test/check.py`) over every view, desktop and phone.
 9. `panescope doctor`; then the memory helper (`memory_guest.sh`, as root in the guest, its output kept in
    `<out-dir>/memory.log`): the state the panel reports with the switch off, on without the helper, and ready;

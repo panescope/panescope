@@ -38,7 +38,9 @@ docker run -d --name "$NAME" -p "127.0.0.1:$PORT:$PORT" \
   "$NAME" bash /inside.sh "$TMUX_BIN" >/dev/null
 
 for _ in $(seq 1 60); do
-  if printf 'X-Panescope-Secret: %s\n' "$(cat "$work/secret")" | curl -sf -H @- "http://127.0.0.1:$PORT/api/health" >/dev/null; then
+  # the secret proves the proxy, an identity header the user: the gate refuses the secret alone
+  if printf 'X-Panescope-Secret: %s\nX-Auth-Email: dev@localhost\n' "$(cat "$work/secret")" \
+      | curl -sf -H @- "http://127.0.0.1:$PORT/api/health" >/dev/null; then
     echo "panescope-degraded ($1) up on http://127.0.0.1:$PORT"; exit 0
   fi
   sleep 1

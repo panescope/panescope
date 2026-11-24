@@ -29,6 +29,33 @@ with your projects named, and narrows the page to one of them by the same rule.
 Decisions posted before folders existed have none: only `--all` and the page's "All folders" show them, unless
 `unfiled_folder` in the `[decisions]` table of `panescope.toml` names the folder they count as.
 
+## Posts from other machines
+
+An agent on another machine posts over the API with a certificate for the decision page only
+(`panescope cert new <name> --scope decisions`, [install.md](install.md)). It sends the same JSON as
+`panescope decide post`, with `"folder"` set to the folder on that machine (a Windows folder as `/C:/Users/…`:
+forward slashes, the drive first):
+
+| Route | What it does |
+|---|---|
+| `POST /api/decisions` | posts; the answer is the decision, with its id. The same checks as `panescope decide post` |
+| `GET /api/decisions?machine=NAME` | that machine's decisions; add `&folder=DIR` for one of its folders |
+| `GET /api/decisions/{id}` | one decision and its answer |
+| `DELETE /api/decisions/{id}` | withdraws a post nobody answered; a machine withdraws only its own |
+
+The panel, not the poster, writes the machine's name (the certificate's) into the decision's `machine` field. A
+folder belongs to one machine: the page's filter and `?folder=` keep machines apart, and `panescope decide list`
+in a folder lists this server's decisions only (`list --all` shows every machine's, the folder as
+`<machine>:<folder>`). For another machine, the folders above a folder are shown up to that machine's home
+folder, read from the path (`/home/<user>`, `/Users/<user>`, `/C:/Users/<user>`).
+
+The certificate may also answer and object. Such an answer is recorded with `"scope": "decisions"` and shown as
+the machine's, on the page and by `panescope decide show`: it is never your answer.
+
+A machine may have at most `max_open_per_machine` open posts in the `[decisions]` table (50 by default), and
+make as many posts per hour; past either the post is refused with 429, so an agent stuck in a loop cannot fill
+the page.
+
 ## The skill for your agent
 
 [`skills/panescope-decide/SKILL.md`](skills/panescope-decide/SKILL.md) tells a coding agent when to post (a choice

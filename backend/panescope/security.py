@@ -64,7 +64,8 @@ Both modes, the certificate's scope: a client certificate whose subject has exac
 only (exact method and decoded path); every other route, every websocket and ``/code/`` answer 403
 (a websocket is closed before accept). A subject without an OU has full access. Any other OU, two
 of them, a multi-valued part, or (proxy mode) a subject string with escapes or a dotted type is
-refused on every route, and so is a decisions certificate without a readable device name. The
+refused on every route, and so is any certificate without a readable device name (one CN of the
+shape the CA issues), whatever its scope and whatever comes beside it. The
 scope is read from the leaf in standalone and from ``X-Auth-Cert-Subject`` in proxy mode, where it
 wins over ``X-Auth-Email``; it is put on ``request.state.scope`` (``full`` or ``decisions``).
 
@@ -227,15 +228,15 @@ def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str, str]:
             reach = dn_scope(dn)
         except Unreadable as e:
             raise _Refused(403, f"client certificate subject unreadable: {e}") from None
+        device = cert_device(dn)
+        if device == "?":  # fail closed, any scope, an email beside it too (as standalone refuses it)
+            raise _Refused(403, "client certificate without a readable device name")
         if reach == SCOPE_DECISIONS:
-            device = cert_device(dn)
-            if device == "?":
-                raise _Refused(403, "decisions certificate without a device name")
             return f"cert:{device}", "cert", reach
     if email:
         return email, "google", SCOPE_FULL
     if dn:
-        return f"cert:{cert_device(dn)}", "cert", SCOPE_FULL
+        return f"cert:{device}", "cert", SCOPE_FULL
     raise _Refused(403, "no identity header")
 
 
@@ -355,8 +356,8 @@ class GateMiddleware:
         except Exception:  # noqa: BLE001 - check() parsed it; anything odd here refuses
             raise _Refused(403, "client certificate subject unreadable") from None
         device = self._revocation.device(leaf)
-        if reach == SCOPE_DECISIONS and device == "?":
-            raise _Refused(403, "decisions certificate without a device name")
+        if device == "?":  # fail closed, any scope: proxy mode refuses the same subject
+            raise _Refused(403, "client certificate without a readable device name")
         return f"cert:{device}", "cert", None, reach
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

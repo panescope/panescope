@@ -156,9 +156,11 @@ def test_leaf_rules(sa, case):
     assert _run(STANDALONE, _scope(client_cert_chain=[_leaf(sa)]))[0] == 200  # the control
 
 
-@pytest.mark.parametrize("cn", ["Alice PC", "a" * 41, "x\x1b[31m"])
-def test_odd_cn_is_question_mark(sa, cn):
-    assert _run(STANDALONE, _scope(client_cert_chain=[_leaf(sa, cn=cn)]))[1]["identity"] == "cert:?"
+@pytest.mark.parametrize("cn", ["Alice PC", "a" * 41, "x\x1b[31m", "oddbox,OU=decisions", "oddbox/OU=decisions"])
+def test_odd_cn_is_refused(sa, cn):
+    """A certificate whose device name cannot be read is refused, as in proxy mode: never ``cert:?``."""
+    st, state = _run(STANDALONE, _scope(client_cert_chain=[_leaf(sa, cn=cn)]))
+    assert st == 403 and state is None, (st, state)
 
 
 def _crl(sa, *, key=None, next_update_days=30, revoked=()):

@@ -20,6 +20,13 @@ is malformed (skipped like any bad file), so it can neither linger nor be read a
 
 Every kind may carry ``folder``: the absolute, normalized folder it was posted from
 (``folders``), allowed only when present, so a file from before it keeps its keys, bytes and hash.
+Likewise ``machine``: the name of the machine that posted it over the API with a decisions
+certificate, written by the server (``posting.post``) and refused in a post. A file without it was
+posted on the server itself.
+
+An answer (objection) given with a decisions certificate carries ``scope``: ``"decisions"``, also
+in its audit record: a machine's answer, never a person's. An answer without it was given with full
+access, so older answers keep their bytes and their records.
 
 Ids are made by ``panescope decide`` (``YYYYMMDD-HHMMSS-<6 hex>``) and every path is built from an id
 only after ``ID_RE`` matched it in full, so no client string is joined into a path unchecked.
@@ -45,6 +52,8 @@ KEY_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 AUDIT_FILE = "audit.jsonl"
 AUDIT_ACTION = "decisions.answer"
 AUDIT_OBJECT = "decisions.object"
+AUDIT_POST = "decisions.post"          # the API's post and withdraw: in the journal only, never in AUDIT_FILE
+AUDIT_WITHDRAW = "decisions.withdraw"
 WITHDRAWN = "withdrawn"
 KINDS = ("decision", "risk", "flag")
 FLAG_DAYS = 15                       # a flag nobody objected to is accepted after this
@@ -57,6 +66,8 @@ COMMENT_MAX = 4000
 QUESTION_MAX, CONTEXT_MAX, WHY_MAX = 500, 8000, 2000
 LABEL_MAX, POINT_MAX, POINTS_MAX = 200, 500, 10
 ASKER_MAX, IDENTITY_MAX = 80, 320
+MACHINE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # a certificate's device name (security._DEVICE_RE)
+SCOPE_DECISIONS = "decisions"  # the one ``scope`` an answer may carry (security.SCOPE_DECISIONS)
 OPTIONS_MIN, OPTIONS_MAX = 2, 8
 RISK_FIELD_MAX = 2000
 
@@ -64,6 +75,7 @@ POST_KEYS = frozenset({"asked_by", "question", "context", "options", "recommenda
 RISK_KEYS = frozenset({"accepted", "could_affect", "protected_by"})
 FLAG_KEYS = frozenset({"kind", "asked_by", "chosen", "why"})
 SET_KEYS = frozenset({"id", "created"})
+SERVER_KEYS = frozenset({"machine"})  # written by the server, never by the poster
 OPTION_KEYS = frozenset({"key", "label", "pluses", "minuses"})
 ASKER_KEYS = frozenset({"phase", "step"})
 ANSWER_KEYS = frozenset({"id", "option", "label", "decision_sha256", "comment", "identity", "at"})
@@ -182,7 +194,7 @@ def kind_of(obj: dict) -> str:
 def post_keys(obj: dict) -> frozenset:
     """The fields an agent writes for this object's kind."""
     k = kind_of(obj)
-    opt = frozenset({"folder"}) if "folder" in obj else frozenset()  # only when present
+    opt = frozenset(k for k in ("folder", "machine") if k in obj)  # only when present
     if k == "flag":
         return FLAG_KEYS | opt
     keys = POST_KEYS | (RISK_KEYS if k == "risk" else frozenset()) | opt
@@ -201,6 +213,12 @@ def check_folder(v: Any) -> str:
     return v
 
 
+def check_machine(v: Any) -> str:
+    if not isinstance(v, str) or not MACHINE_RE.fullmatch(v):
+        raise Invalid("machine: not a machine name")
+    return v
+
+
 def _asker(obj: dict) -> None:
     asker = _keys(obj["asked_by"], "asked_by", ASKER_KEYS)
     for k in ("phase", "step"):
@@ -212,6 +230,8 @@ def _body(obj: dict) -> None:
     _asker(obj)
     if "folder" in obj:
         check_folder(obj["folder"])
+    if "machine" in obj:
+        check_machine(obj["machine"])
     if kind_of(obj) == "flag":
         _text(obj["chosen"], "chosen", QUESTION_MAX, empty=False)
         _text(obj["why"], "why", WHY_MAX, empty=False)
@@ -266,6 +286,8 @@ def validate_post(obj: Any) -> dict:
         raise Invalid(f"a post cannot carry answer fields ({', '.join(carried)}): only the panel records answers")
     if obj.keys() & SET_KEYS:
         raise Invalid("id and created are set when it is posted")
+    if obj.keys() & SERVER_KEYS:
+        raise Invalid("machine is set by the panel, from the certificate that posts")
     _body(_keys(obj, "decision", post_keys(obj)))
     return obj
 
@@ -292,12 +314,17 @@ def flag_expires(flag: dict) -> datetime:
 def validate_answer(obj: Any, decision: dict) -> dict:
     """An answer file; for a flag, an objection: ``{id, objection: true, decision_sha256, comment,
     identity, at}``. Each kind accepts only its own shape."""
+    if not isinstance(obj, dict):
+        raise Invalid("answer: expected an object")
+    scoped = frozenset({"scope"}) if "scope" in obj else frozenset()  # only when present
     if kind_of(decision) == "flag":
-        _keys(obj, "objection", OBJECTION_KEYS)
+        _keys(obj, "objection", OBJECTION_KEYS | scoped)
         if obj["objection"] is not True:
             raise Invalid("objection: must be true")
     else:
-        _keys(obj, "answer", ANSWER_KEYS)
+        _keys(obj, "answer", ANSWER_KEYS | scoped)
+    if scoped and obj["scope"] != SCOPE_DECISIONS:
+        raise Invalid("scope: must be decisions")
     if obj["id"] != decision["id"]:
         raise Invalid("answer id does not match the decision")
     if kind_of(decision) == "flag":
@@ -371,12 +398,17 @@ def load_answer(d: Path, decision: dict) -> dict:
 
 
 def audit_record(answer: dict) -> dict:
-    """The audit record of an answer or an objection: everything but the comment (P56)."""
+    """The audit record of an answer or an objection: everything but the comment (P56); ``scope``
+    only when the answer carries it."""
     if "objection" in answer:
-        return {"action": AUDIT_OBJECT, "id": answer["id"], "decision_sha256": answer["decision_sha256"],
-                "identity": answer["identity"], "at": answer["at"]}
-    return {"action": AUDIT_ACTION, "id": answer["id"], "option": answer["option"], "label": answer["label"],
-            "decision_sha256": answer["decision_sha256"], "identity": answer["identity"], "at": answer["at"]}
+        rec = {"action": AUDIT_OBJECT, "id": answer["id"], "decision_sha256": answer["decision_sha256"],
+               "identity": answer["identity"], "at": answer["at"]}
+    else:
+        rec = {"action": AUDIT_ACTION, "id": answer["id"], "option": answer["option"], "label": answer["label"],
+               "decision_sha256": answer["decision_sha256"], "identity": answer["identity"], "at": answer["at"]}
+    if "scope" in answer:
+        rec["scope"] = answer["scope"]
+    return rec
 
 
 def audit_records(d: Path) -> Iterator[dict]:

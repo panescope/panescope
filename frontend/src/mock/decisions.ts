@@ -4,9 +4,11 @@
 // one arrives 45 s after load, so the count and the browser notification can be seen.
 // The first open one is a risk; two flags (one open, one objected) sit apart and never count.
 // Each sits in an invented folder (one has none); ?folder= applies the backend's rule.
+// Two invented machines posted over the API: one open question and one flag from build-box, and one
+// question from lab-laptop (a Windows folder) that its own certificate answered: a machine's answer.
 import type { Decision, DecisionSummary, Flag, FlagSummary } from "../api/decisions";
 import { COMMENT_MAX } from "../api/decisions";
-import { connected } from "../views/decisions/folderTree";
+import { inPlace } from "../views/decisions/folderTree";
 
 const HOME = "/home/alice";
 const PROJ = `${HOME}/Projects`;
@@ -68,6 +70,16 @@ export function createDecisionsMock() {
       answer: { id: "", option: "b", comment: "", identity: "bob@example.org", at: iso(4 * 86400 - 60) },
       folder: null,
     }),
+    make(40 * 60, "b0b001", "render", "batch 2", "Render the preview frames at half size on build-box?", {
+      machine: "build-box",
+      folder: "/home/bob/Projects/render",
+    }),
+    make(86400, "ca2001", "notes", "sync 1", "Keep the notes vault in OneDrive as well?", {
+      machine: "lab-laptop",
+      folder: "/C:/Users/carol/Projects/notes",
+      status: "answered",
+      answer: { id: "", option: "a", comment: "Answered by the agent itself.", identity: "cert:lab-laptop", at: iso(86400 - 300), scope: "decisions" },
+    }),
   ];
   for (const d of all) if (d.answer) Object.assign(d.answer, { id: d.id, label: d.options.find((o) => o.key === d.answer!.option)!.label, decision_sha256: d.sha256 });
   const flag = (agoS: number, hex: string, chosen: string, why: string): Flag => ({
@@ -87,6 +99,7 @@ export function createDecisionsMock() {
     flag(2 * 86400, "f1a900", "The CUDA role pins the same driver on every lab machine", "Bob's containers need the host's driver; <i>plain text</i> stays plain."),
     flag(5 * 86400, "f1a901", "Backups to backup-host start at 02:30 instead of 04:00", "The 04:00 slot overlaps the weekly storage scan."),
   ];
+  flags.push({ ...flag(3 * 3600, "f1a902", "The render cache lives on the scratch disk of build-box", "It is rebuilt in ten minutes."), machine: "build-box", folder: "/home/bob/Projects/render", asked_by: { phase: "render", step: "batch 2" } });
   Object.assign(flags[1]!, { folder: `${PROJ}/webapp`, status: "objected", objection: { id: flags[1]!.id, objection: true, decision_sha256: flags[1]!.sha256, comment: "Keep 04:00; move the scan instead.", identity: "alice@example.org", at: iso(4 * 86400) } });
   const flagSummary = (f: Flag): FlagSummary => ({ ...f, sha256: f.sha256 ?? "", objection: f.objection && { identity: f.objection.identity, at: f.objection.at } });
   setTimeout(() => all.push(make(0, "ffee01", "ml-train", "sweep 5", "A new question arrived while you watched: pin timm to 1.0 in ml-train?")), 45_000);
@@ -100,7 +113,8 @@ export function createDecisionsMock() {
     kind: d.kind ?? "decision",
     status: d.status,
     folder: d.folder ?? null,
-    answer: d.answer && { option: d.answer.option, label: d.answer.label, identity: d.answer.identity, at: d.answer.at },
+    machine: d.machine ?? null,
+    answer: d.answer && { option: d.answer.option, label: d.answer.label, identity: d.answer.identity, at: d.answer.at, ...(d.answer.scope ? { scope: d.answer.scope } : {}) },
   });
 
   return {
@@ -110,7 +124,12 @@ export function createDecisionsMock() {
         const want = url.searchParams.getAll("folder");
         if (want.length > 1 || (want.length === 1 && !want[0]!.startsWith("/"))) return json(422, { detail: "invalid folder: must be an absolute path" });
         const f = want[0]?.replace(/\/+$/, "") || (want.length ? "/" : null);
-        const keep = (x: { folder?: string | null }) => f === null || connected(f, x.folder, HOME);
+        const ms = url.searchParams.getAll("machine");
+        if (ms.length > 1 || (ms.length === 1 && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(ms[0]!))) return json(422, { detail: "invalid machine: not a machine name" });
+        const m = ms[0] ?? null;
+        // the backend's folders.shown: a folder alone is this server's; a machine alone, all of its posts
+        const keep = (x: { folder?: string | null; machine?: string | null }) =>
+          f === null && m === null ? true : f === null ? (x.machine ?? null) === m : inPlace({ machine: m, folder: f }, x, HOME);
         const list = [...all.filter(keep)].sort((x, y) => y.id.localeCompare(x.id)).sort((x, y) => Number(x.status !== "open") - Number(y.status !== "open"));
         const fl = [...flags.filter(keep)].sort((x, y) => y.id.localeCompare(x.id)).sort((x, y) => Number(x.status !== "open") - Number(y.status !== "open"));
         return json(200, {
