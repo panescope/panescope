@@ -11,7 +11,7 @@ the file routes included, so it cannot read its own folder or any other. The fra
 the tab (no ``allow-top-navigation``), open a window (no ``allow-popups``) or send a form
 (no ``allow-forms``, ``form-action 'none'``); when it navigates itself the outer page's
 ``frame-src`` allows only the panel, whose API refuses it. Its own CSP blocks the network by
-default: inline code, ``data:`` and ``blob:`` only. ``net=1`` opens it to any ``https:`` and
+default, except WebRTC (below): inline code, ``data:`` and ``blob:`` only. ``net=1`` opens it to any ``https:`` and
 ``wss:`` address; the page asks for that only after the user accepted the warning that lists the
 outside addresses the file names (:func:`hosts`, a scan of the text: what a script builds at run
 time is not listed, and the blocked network is what holds then). The host list is a hint, not a
@@ -21,9 +21,11 @@ that never ends stalls that tab, not the panel's.
 
 Not closed by this, because a CSP does not cover it in Chrome:
 
-- WebRTC: a script can reach a STUN or TURN server, even one it builds at run time. The scan lists
-  ``stun:`` and ``turn:`` addresses, and a file that names ``RTCPeerConnection`` gets the warning
-  ("WebRTC (peer connections)") whether or not an address is found.
+- WebRTC: a script can reach a STUN or TURN server, even one it builds at run time, so an offline
+  Run can still send data out through it. The scan lists ``stun:`` and ``turn:`` addresses, and a
+  file that names ``RTCPeerConnection`` literally gets the warning ("WebRTC (peer connections)");
+  a hidden name (built at run time, escaped, encoded) gets no warning, which is why every Run says
+  "network blocked except WebRTC".
 - A name lookup and a TCP connect: when the file tries to load a frame from an outside address
   (``<iframe src>``, a frame that sets its location, a meta refresh, a scripted link click), Chrome
   resolves the name and connects before ``frame-src`` blocks the load; no HTTP request is sent. So
@@ -145,7 +147,7 @@ _PERMISSIONS = ("camera=(), microphone=(), geolocation=(), usb=(), serial=(), hi
 
 def body_headers(net: bool) -> dict[str, str]:
     """The file's own answer: scripts in an opaque origin, framed only by the panel's run page, the
-    network closed unless ``net``."""
+    network blocked (except WebRTC) unless ``net``."""
     src = _ONLINE if net else _OFFLINE
     csp = (f"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' {src}; "
            f"style-src 'unsafe-inline' {src}; img-src {src}; font-src {src}; media-src {src}; "
@@ -178,7 +180,7 @@ def run_page(name: str, root: str | None, rel: str, net: bool) -> bytes:
         q = {"root": root, **q}
     src = "body?" + urlencode(q)
     state = ("scripts on · network open to outside addresses (accepted)" if net
-             else "scripts on · network blocked; a hostile file can still leak a name lookup")
+             else "scripts on · network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup")
     n = _html.escape(name)
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"

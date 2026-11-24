@@ -1,8 +1,9 @@
 // The HTML viewer, its own lazy chunk "html". The file is shown with scripts off: a frame built from
 // a string (htmlModel.ts previewDoc) with an empty sandbox and its own CSP, nothing fetched. Run opens
 // it in a tab of its own (GET /api/files/html/run, backend files/html.py): its scripts run there in
-// an opaque origin that the panel's API refuses, with the network blocked (a hostile file can still
-// leak a name lookup: Chrome resolves a frame's address before frame-src blocks it). When the file names
+// an opaque origin that the panel's API refuses, with the network blocked except WebRTC (no CSP closes
+// WebRTC, and Chrome resolves a frame's address before frame-src blocks it, so a hostile file can still
+// reach outside servers through WebRTC and leak a name lookup). When the file names
 // outside addresses, Run first shows them, and only "Accept and run" opens the tab with the network
 // allowed. A script that never ends stalls that tab, not this one.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -13,7 +14,7 @@ import { transport } from "../../../api/transport";
 import { Modal } from "../../../components/Modal";
 import { formatBytes } from "../../../lib/format";
 import { Info } from "../CannotShow";
-import { hostsPath, previewDoc, readHosts, RUN_MAX, runHref, WEBRTC, type Hosts } from "./htmlModel";
+import { hostsPath, previewDoc, readHosts, RUN_MAX, runHref, type Hosts } from "./htmlModel";
 
 type Props = {
   rel: string;
@@ -82,7 +83,7 @@ export default function HtmlViewer({ rel, name, text, why, size, download }: Pro
     <div className="flex h-full min-h-0 flex-col" data-viewer="html-frame">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300">
         <span className="min-w-0 flex-1">
-          Scripts are off here.{run && " Run opens it in a tab of its own with its scripts on and the network blocked; a hostile file can still leak a name lookup."}
+          Scripts are off here.{run && " Run opens it in a tab of its own with its scripts on and the network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup."}
         </span>
         {run}
       </div>
@@ -105,7 +106,7 @@ export default function HtmlViewer({ rel, name, text, why, size, download }: Pro
               </span>
             </p>
             <p className="text-xs text-slate-600 dark:text-slate-300" data-run-offline-note>
-              Run offline blocks the network, but a hostile file can still leak a name lookup{hosts.hosts.includes(WEBRTC) ? ", and WebRTC can reach its servers even then" : ""}.
+              Run offline keeps the network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup.
             </p>
             <ul className="max-h-48 overflow-y-auto rounded border border-slate-200 px-3 py-1.5 font-mono text-xs dark:border-slate-700">
               {hosts.hosts.map((h) => (

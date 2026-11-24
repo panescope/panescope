@@ -133,7 +133,7 @@ describe("the HTML viewer", () => {
     expect(a.getAttribute("rel")).toBe("noopener noreferrer");
     expect(host.querySelector("[data-run=net]")).toBeNull();
     expect(calls.filter((c) => c.startsWith("/api/files/html/hosts?path=r.html"))).toHaveLength(1);
-    expect(host.textContent).toContain("network blocked; a hostile file can still leak a name lookup");
+    expect(host.textContent).toContain("network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup");
     expect(host.textContent).not.toContain("network closed");
   });
 
@@ -144,7 +144,7 @@ describe("the HTML viewer", () => {
     await act(async () => host.querySelector<HTMLButtonElement>("[data-run=ask]")!.click());
     const w = document.querySelector("[data-run-warning]")!;
     expect(w.textContent).toContain("WebRTC (peer connections)");
-    expect(w.querySelector("[data-run-offline-note]")!.textContent).toBe("Run offline blocks the network, but a hostile file can still leak a name lookup, and WebRTC can reach its servers even then.");
+    expect(w.querySelector("[data-run-offline-note]")!.textContent).toBe("Run offline keeps the network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup.");
   });
 
   it("lists the outside hosts before running, and only Accept opens the network", async () => {
@@ -160,7 +160,7 @@ describe("the HTML viewer", () => {
     expect(w.textContent).toContain("and 58 more");
     expect(document.querySelector<HTMLAnchorElement>("[data-run=net]")!.getAttribute("href")).toBe("/api/files/html/run?path=r.html&net=1");
     expect(document.querySelector<HTMLAnchorElement>("[data-run=offline]")!.getAttribute("href")).toBe("/api/files/html/run?path=r.html&net=0");
-    expect(w.querySelector("[data-run-offline-note]")!.textContent).toBe("Run offline blocks the network, but a hostile file can still leak a name lookup.");
+    expect(w.querySelector("[data-run-offline-note]")!.textContent).toBe("Run offline keeps the network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup.");
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-run-warning] button")].find((b) => b.textContent === "Cancel")!.click());
     expect(document.querySelector("[data-run-warning]")).toBeNull();
   });

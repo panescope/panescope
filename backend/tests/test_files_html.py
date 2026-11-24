@@ -148,7 +148,7 @@ def test_run_page_frames_the_body_and_nothing_else(c, root):
     assert 'sandbox="allow-scripts"' in text and "allow-same-origin" not in text
     assert 'src="body?path=d%2Fr+%26+%3Cb%3E.htm&amp;net=0"' in text
     assert "<title>r &amp; &lt;b&gt;.htm</title>" in text
-    assert "network blocked; a hostile file can still leak a name lookup" in text and "network closed" not in text
+    assert "network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup" in text and "network closed" not in text
 
 
 def test_run_page_carries_the_root_and_net(c, root, tmp_path, monkeypatch):
