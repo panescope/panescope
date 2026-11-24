@@ -18,7 +18,7 @@ export const BUDGETS = {
   rootTotal: 1_000_000, // all JS fetched for / (P27: 1 MB; was 559 kB under D62)
   echarts: 450_000, // ECharts chunk
   storageOwn: 120_000, // D46: JS /storage fetches beyond the shell, without the shared ECharts chunk
-  projectsFilesOwn: 120_000, // D62: Projects + Files chunks beyond the shell (markdown and editor chunks excluded)
+  projectsFilesOwn: 130_000, // D62: Projects + Files chunks beyond the shell (markdown and editor chunks excluded); 125.6 kB with the file-type icons
   editorCore: 450_000, // D62: the CodeMirror core chunk (languages separate)
   markdown: 120_000, // D62: markdown-it chunk
 } as const;

@@ -108,7 +108,7 @@ describe("size budget", () => {
 
   it("checks the /projects and /files budgets (D62)", () => {
     // Over budget: own chunks, editor core, markdown.
-    expect(checkBudgets(manifest(), (f) => (f === "assets/FilesView.js" ? 71_000 : size(f))).lines.some((l) => l.startsWith("FAIL Projects + Files chunks"))).toBe(true);
+    expect(checkBudgets(manifest(), (f) => (f === "assets/FilesView.js" ? 81_000 : size(f))).lines.some((l) => l.startsWith("FAIL Projects + Files chunks"))).toBe(true);
     expect(checkBudgets(manifest(), (f) => (f === "assets/codemirror.js" ? 451_000 : size(f))).lines.some((l) => l.startsWith("FAIL editor core"))).toBe(true);
     expect(checkBudgets(manifest(), (f) => (f === "assets/markdown.js" ? 121_000 : size(f))).lines.some((l) => l.startsWith("FAIL markdown chunk"))).toBe(true);
     // The lazily imported markdown and editor chunks do not count as "own" chunks.
