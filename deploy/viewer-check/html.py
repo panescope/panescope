@@ -1,6 +1,6 @@
 """Headless check of HTML files: the viewer draws them with scripts off and fetches nothing; Run opens a
-tab of its own where the file's scripts run in an opaque origin with the network blocked (both say a
-hostile file can still leak a name lookup); a file that names outside addresses, STUN or TURN servers
+tab of its own where the file's scripts run in an opaque origin with the network blocked except WebRTC (both say a
+hostile file can still reach outside servers through WebRTC and leak a name lookup); a file that names outside addresses, STUN or TURN servers
 included, or makes peer connections (WebRTC) shows them first, and only "Accept and run" opens the
 network. From the run
 tab every panel API route refuses (fetch with credentials, no-cors, a form, img and script tags, the
@@ -416,7 +416,7 @@ async def run(width: int, height: int, how: str, p) -> None:
     await preview("stun.html")
     await page.locator("[data-run=ask]").click()
     warn = await page.locator("[data-run-warning]").inner_text()
-    want = ["WebRTC (peer connections)", "stun.example.invalid:3478", "relay.example.invalid:5349", "WebRTC can reach its servers even then"]
+    want = ["WebRTC (peer connections)", "stun.example.invalid:3478", "relay.example.invalid:5349", "Run offline keeps the network blocked except WebRTC"]
     ok(all(w in warn for w in want), f"{tag}: stun.html: the warning lists WebRTC and its servers ({' '.join(warn.split())[:160]}…)")
     await page.get_by_role("button", name="Cancel").click()
     await back_to_list(page, wide)
@@ -428,7 +428,7 @@ async def run(width: int, height: int, how: str, p) -> None:
     await back_to_list(page, wide)
 
     # 7. A file too large for the preview still runs; a plain report runs; both bars say what the blocked network leaves.
-    LEAK_NOTE = "network blocked; a hostile file can still leak a name lookup"
+    LEAK_NOTE = "network blocked except WebRTC: a hostile file can still reach outside servers through WebRTC and leak a name lookup"
     await open_file(page, "big.html")
     await page.locator("[data-viewer=html-frame]").wait_for(timeout=15_000)
     txt = await page.locator("[data-viewer=html-frame]").inner_text()

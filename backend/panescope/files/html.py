@@ -14,7 +14,7 @@ the tab (no ``allow-top-navigation``), open a window (no ``allow-popups``) or se
 default, except WebRTC (below): inline code, ``data:`` and ``blob:`` only. ``net=1`` opens it to any ``https:`` and
 ``wss:`` address; the page asks for that only after the user accepted the warning that lists the
 outside addresses the file names (:func:`hosts`, a scan of the text: what a script builds at run
-time is not listed, and the blocked network is what holds then). The host list is a hint, not a
+time is not listed, and the blocked network is what holds then, WebRTC aside). The host list is a hint, not a
 gate: obfuscated forms (a newline inside the address, HTML entities, ``%2E``) slip past it. The
 outer page asks for a browsing context of its own (``Cross-Origin-Opener-Policy``), so a script
 that never ends stalls that tab, not the panel's.

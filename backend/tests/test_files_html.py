@@ -1,7 +1,7 @@
 """``GET /api/files/html/hosts``, ``/html/run`` and ``/html/body``: an HTML file run in a tab of its own.
 
 The scan of outside hosts, the two pages' headers (the run page frames only the panel, the file runs
-sandboxed with the network blocked unless asked), the frame-only rule of ``/body``, the confinement and
+sandboxed with the network blocked, WebRTC aside, unless asked), the frame-only rule of ``/body``, the confinement and
 size limit shared with ``/download``, the audit line, and the gate's cross-site refusal on these routes.
 """
 import json
