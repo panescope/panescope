@@ -4,11 +4,15 @@
 // a short list. Only the pages near the view ask for their picture, at most two at a time, and a
 // page that leaves the view cancels its request (the server then ends its drawing). Scripts, links
 // and forms inside a PDF never reach the page: it gets pixels only. Without the sandbox or poppler on
-// the server the page names what to install and offers the download.
-import { ChevronLeft, ChevronRight, MoveHorizontal, ZoomIn, ZoomOut } from "lucide-react";
+// the server the page names what to install and offers the download. "Open original" opens the PDF
+// itself in a tab of its own, where the browser's own viewer shows it (no opener, no referrer; the
+// server's headers and the API's cross-site refusal hold the rest); a browser without a viewer
+// downloads it.
+import { ChevronLeft, ChevronRight, ExternalLink, MoveHorizontal, ZoomIn, ZoomOut } from "lucide-react";
+import type { ReactNode } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, looksLikeSignIn, readJson } from "../../../api/client";
-import { fileErrorText } from "../../../api/files";
+import { fileErrorText, filesApi } from "../../../api/files";
 import { transport } from "../../../api/transport";
 import { MissingDep } from "../../../components/MissingDep";
 import { urlRoot } from "../../../lib/roots";
@@ -18,6 +22,33 @@ import {
   clampWidth, currentPage, fitWidth, Layout, Limiter, PAD, PDF_MAX, pageFailText, parsePage, pdfFailText,
   pictureSize, slotAspect, zoomPercent, zoomStep, type PdfInfo, type PdfWhy,
 } from "./pdfModel";
+
+const OPEN_TITLE = "Open the original PDF in a new tab, in the browser's own viewer (a browser without one downloads it)";
+
+/** The PDF itself in a new tab, for the browser's own viewer: no opener, no referrer. */
+function OpenOriginal({ rel, short }: { rel: string; short?: boolean }) {
+  return (
+    <a
+      className={"btn px-2 text-xs " + (short ? "h-7" : "h-8")}
+      href={filesApi.pdfOpenUrl(rel)}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={OPEN_TITLE}
+      aria-label="Open original"
+      data-pdf-open
+    >
+      <ExternalLink size={14} /> <span className={short ? "hidden sm:inline" : ""}>Open original</span>
+    </a>
+  );
+}
+
+/** The frame's download beside "Open original", for the viewer's own "cannot show" states. */
+const withOpen = (download: ReactNode, rel: string) => (
+  <div className="flex flex-wrap items-center justify-center gap-2">
+    {download}
+    <OpenOriginal rel={rel} />
+  </div>
+);
 
 type Refusal = { ok: false; why: PdfWhy; detail: string; missing?: "bwrap" | "poppler"; limit?: number };
 
@@ -79,7 +110,8 @@ const BUSY_WAIT = 1500;
 
 type State = { s: "loading" } | { s: "error"; text: string } | ({ s: "refused" } & Refusal) | { s: "ready"; info: PdfInfo };
 
-export default function PdfViewer({ rel, name, size, download, onFail }: ViewerProps) {
+export default function PdfViewer({ rel, name, size, download: downloadOnly, onFail }: ViewerProps) {
+  const download = withOpen(downloadOnly, rel);
   const [st, setSt] = useState<State>({ s: "loading" });
   const failed = useRef(onFail);
   failed.current = onFail;
@@ -288,6 +320,7 @@ function Pages({ rel, name, info }: { rel: string; name: string; info: PdfInfo }
         >
           <MoveHorizontal size={14} /> <span className="hidden sm:inline">Fit width</span>
         </button>
+        <OpenOriginal rel={rel} short />
       </div>
       <div ref={setPane} className="relative min-h-0 flex-1 overflow-auto bg-slate-200 dark:bg-slate-800" onScroll={onScroll} data-pdf-pane>
         <div className="relative mx-auto" style={{ width: width + 2 * PAD, height: L.height(start) + 2 * PAD }}>

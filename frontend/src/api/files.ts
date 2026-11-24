@@ -74,6 +74,8 @@ export const filesApi = {
   text: (path: string) => getJson<TextFile>("/api/files/text" + q({ path })),
   rawUrl: (path: string) => fileUrl("/api/files/raw" + q({ path })),
   downloadUrl: (path: string) => fileUrl("/api/files/download" + q({ path })),
+  /** A PDF itself, inline, for the browser's own viewer in a tab of its own. */
+  pdfOpenUrl: (path: string) => fileUrl("/api/files/pdf/open" + q({ path })),
   /**
    * At most the first `limit` bytes of a file (a Range request on /download; the table reads a
    * file too large for the text route this way), and the file's

@@ -12,6 +12,11 @@ only ever gets pixels.
 The picture a run leaves is checked before it is sent: a PNG whose size is within the size asked for,
 with no animation chunks (a converter that was taken over cannot hand the tab a decoding bomb).
 
+"Open original" (``GET /api/files/pdf/open``) is the one exception, and it is not the page either: the
+file goes whole to a tab of its own, for the browser's own viewer, with a CSP ``sandbox`` (the
+router's ``PDF_OPEN_HEADERS``, which says what holds in Chromium). Only a file whose first ``HEADER_WINDOW`` bytes hold ``%PDF-`` is sent
+(:func:`looks_like_pdf`).
+
 Results are kept in the service's own folder (``<state>/pdf``, mode 0700), keyed by the file's root,
 path, device, inode, size and time: the page count in memory, pictures on disk up to ``CACHE_MAX``
 bytes, the least recently used removed first; the folder is emptied at service start.
@@ -92,6 +97,14 @@ async def probe() -> dict:
     if pop is None:
         return {"ok": False, "detail": "pdftoppm and pdfinfo (poppler) not found in /usr/local/bin, /usr/bin or /bin"}
     return {"ok": True, "bin": pop.pdftoppm}
+
+
+HEADER_WINDOW = 1024  # a PDF's header may sit anywhere in its first 1 KiB (as readers accept it)
+
+
+def looks_like_pdf(head: bytes) -> bool:
+    """Whether a file's first bytes carry a PDF header: anything else is never sent as a PDF."""
+    return b"%PDF-" in head[:HEADER_WINDOW]
 
 
 def target(name: str) -> None:

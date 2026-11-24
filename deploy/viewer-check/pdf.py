@@ -5,7 +5,10 @@ jump; zoom, fit width and "go to page"; PDFs carrying a script (a JavaScript ope
 hostile PDFs (decompression bombs, a huge path, extreme page sizes, tiny pages) end in shown pages, pages
 that say why they were not drawn, or "cannot show", with the tab responsive; a broken PDF and one over
 200 MiB end in "cannot show" with the download; the PDF chunk loads only for PDFs; a request that goes
-away ends its drawing. run.sh drives it (third argument "pdf").
+away ends its drawing; "Open original" opens the PDF in a tab of its own where the browser's own viewer
+shows it, with the server's headers, PDFs there that try the API (a link, a script) reach nothing, and a
+file without a PDF header is refused. run.sh
+drives it (third argument "pdf").
 
     pdf.py samples ROOTS_DIR                     invented files under ROOTS_DIR/{projects,other}
     pdf.py run BASE_URL DEV_ENV OUT_DIR ROOTS_DIR
@@ -219,7 +222,10 @@ async def run(width: int, height: int, how: str, scheme: str, p) -> None:
     dialogs: list[str] = []
     crashed: list[bool] = []
     ctx.on("request", lambda r: urls.append(r.url))
-    ctx.on("response", lambda r: "/api/files/pdf" in r.url and types.__setitem__(r.url, r.headers.get("content-type", "")))
+    ctx.on("response", lambda r: "/api/files/pdf" in r.url and "/api/files/pdf/open" not in r.url
+           and types.__setitem__(r.url, r.headers.get("content-type", "")))
+    opened: list = []  # (url, status) of what a PDF in an original's tab tried on the API
+    ctx.on("response", lambda r: "via=" in r.url and opened.append((r.url, r.status)))
     page.on("dialog", lambda d: (dialogs.append(d.message), asyncio.ensure_future(d.dismiss())))
     page.on("crash", lambda _: crashed.append(True))
     js = lambda: [u.rsplit("/", 1)[-1] for u in urls if u.endswith(".js")]  # noqa: E731
@@ -356,7 +362,100 @@ async def run(width: int, height: int, how: str, scheme: str, p) -> None:
     outside = sorted({u for u in urls if not u.startswith(BASE) and not u.startswith("blob:") and not u.startswith("data:")})
     ok(not outside, f"{tag}: no request outside the panel {outside[:3]}")
     ok(not errors, f"{tag}: no page errors {errors[:2]}")
+    await back_to_list(page, wide)
+    await open_original(page, ctx, tag, width, how, opened)
     await browser.close()
+
+
+VIEWER = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/"  # Chromium's own PDF viewer
+
+
+async def open_original(page, ctx, tag: str, width: int, how: str, opened: list) -> None:
+    """6. "Open original": the button beside the pages opens the PDF in a new tab, where the browser's
+    own viewer shows it; the tab is sandboxed, so the API refuses what runs there."""
+    await open_file(page, "report.pdf")
+    await page.locator("[data-page-slot='1'][data-page-state=shown]").wait_for(timeout=60_000)
+    btn = page.locator("[data-viewer=pdf] [data-pdf-open]")
+    box = await btn.bounding_box()
+    href = await btn.get_attribute("href") or ""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
+    want_root = ["other"] if how == "files" else None
+    ok(box is not None and 0 <= box["x"] and box["x"] + box["width"] <= width and await btn.is_visible()
+       and q.get("root") == want_root and (await btn.get_attribute("rel") or "").split() == ["noopener", "noreferrer"]
+       and "downloads it" in (await btn.get_attribute("title") or ""),
+       f"{tag}: the Open original button is in view ({box and round(box['x'])}–{box and round(box['x'] + box['width'])} px of {width}), "
+       f"its link {href}")
+    async with ctx.expect_page() as info:
+        await btn.click()
+    tab = await info.value
+    await tab.wait_for_load_state()
+    for _ in range(50):
+        if any(f.url.startswith(VIEWER) for f in tab.frames):
+            break
+        await tab.wait_for_timeout(200)
+    await tab.wait_for_timeout(1500)
+    viewer = any(f.url.startswith(VIEWER) for f in tab.frames)
+    await tab.screenshot(path=str(OUT / f"{tag}-6-original.png"))
+    ok(viewer and tab.url.startswith(BASE + "/api/files/pdf/open"),
+       f"{tag}: the PDF opens in a new tab in the browser's own viewer ({len(tab.frames)} frames, viewer {viewer})")
+    # The server's answer (the viewer takes the navigation's response over, so it is read again here).
+    r = await ctx.request.get(tab.url, headers={"Sec-Fetch-Dest": "document", "Sec-Fetch-Site": "same-origin"})
+    h = r.headers
+    csp = [d.strip() for d in h.get("content-security-policy", "").split(";")]
+    ok(r.status == 200 and h.get("content-type") == "application/pdf" and "sandbox" in csp
+       and "frame-ancestors 'none'" in csp and h.get("x-content-type-options") == "nosniff"
+       and h.get("cross-origin-opener-policy") == "same-origin" and h.get("content-disposition", "").startswith("inline"),
+       f"{tag}: its answer: {r.status} {h.get('content-type')}, CSP {h.get('content-security-policy')!r}")
+    shell = await tab.evaluate("() => ({ origin: self.origin, opener: window.opener === null })")
+    ok(shell["opener"], f"{tag}: the tab has no opener")
+    # Chromium does not apply the answer's CSP to the viewer's own wrapper page (which only runs the
+    # browser's code); what a PDF can do there is checked below with PDFs that try.
+    print(f"INFO {tag}: the viewer's wrapper page has the origin {shell['origin']}", flush=True)
+    await tab.close()
+    if how == "projects":
+        await hostile_originals(ctx, tag, opened)
+    if how == "projects" and width >= 1024:
+        # a file named .pdf that is not one is never sent as a PDF; another site cannot link to one
+        base = BASE + "/api/files/pdf/open?path=" + urllib.parse.quote(DIR.split("/", 1)[1] + "/")
+        bad = await ctx.request.get(base + "notes.txt", headers={"Sec-Fetch-Dest": "document"})
+        ok(bad.status == 415, f"{tag}: a .txt is refused ({bad.status})")
+        (ROOTS / DIR / "fake.pdf").write_text("<html><script>alert(1)</script></html>")
+        fake = await ctx.request.get(base + "fake.pdf", headers={"Sec-Fetch-Dest": "document"})
+        ok(fake.status == 415 and "json" in fake.headers.get("content-type", ""),
+           f"{tag}: HTML named .pdf is refused, never sent ({fake.status} {fake.headers.get('content-type')})")
+        cross = await ctx.request.get(base + "report.pdf", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document"})
+        framed = await ctx.request.get(base + "report.pdf", headers={"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "same-origin"})
+        ok(cross.status == 403 and framed.status == 403, f"{tag}: from another site {cross.status}, in a frame {framed.status}")
+    await back_to_list(page, wide=width >= 1024)
+
+
+async def hostile_originals(ctx, tag: str, marked: list) -> None:
+    """PDFs opened as originals that try to use the API with the user's rights: a link over the page,
+    and an open action whose script submits a form and opens an address. The link leaves as a
+    cross-site navigation the gate refuses; the script reaches nothing."""
+    d = ROOTS / DIR
+    api = BASE + "/api/files/list?path=&via="
+    (d / "orig-link.pdf").write_bytes(pdf([text("A link to the API over the page")], page_extra=b"/Annots [6 0 R]", extra=[
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 612 792] /Border [0 0 0] /A << /S /URI /URI (" + (api + "link").encode() + b") >> >>"]))
+    js = (b"<< /Type /Action /S /JavaScript /JS (this.submitForm\\('" + (api + "submit").encode() + b"'\\); app.launchURL\\('"
+          + (api + "launch").encode() + b"', true\\); this.getURL\\('" + (api + "geturl").encode() + b"'\\);) >>")
+    (d / "orig-js.pdf").write_bytes(pdf([text("An open action that calls the API")], extra=[js], catalog=b"/OpenAction @X 0 R "))
+    base = BASE + "/api/files/pdf/open?path=" + urllib.parse.quote(DIR.split("/", 1)[1] + "/")
+    marked.clear()
+    tab = await ctx.new_page()
+    await tab.goto(base + "orig-js.pdf")
+    await tab.wait_for_timeout(3000)
+    vp = tab.viewport_size or {"width": 800, "height": 600}
+    await tab.goto(base + "orig-link.pdf")
+    await tab.wait_for_timeout(2500)
+    await tab.mouse.click(vp["width"] * 0.6, vp["height"] * 0.5)
+    await tab.wait_for_timeout(2500)
+    got = [(u.split("via=")[1], s) for u, s in marked]
+    link = [s for w, s in got if w == "link"]
+    rest = [(w, s) for w, s in got if w != "link" and s != 403]
+    ok(link and all(s == 403 for s in link) and not rest,
+       f"{tag}: PDFs in the original's tab reach no API: the link {link or 'not followed'}, the script's {[g for g in got if g[0] != 'link'] or 'nothing sent'}")
+    await tab.close()
 
 
 def abort_check() -> None:

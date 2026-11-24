@@ -119,6 +119,27 @@ describe("PDF viewer", () => {
     await vi.waitFor(() => expect(zoom()).toBe(z0));
   });
 
+  it("opens the original in a new tab with no opener, without fetching it", async () => {
+    answer = (p) => (p.startsWith("/api/files/pdf/page") ? png() : json(200, { pages: 3, width: 612, height: 792 }));
+    await show("papers/a b.pdf", entry("a b.pdf", 100));
+    await vi.waitFor(() => expect(host.querySelector("[data-viewer=pdf] [data-pdf-open]")).not.toBeNull(), { timeout: 5000 });
+    const a = host.querySelector<HTMLAnchorElement>("[data-pdf-open]")!;
+    expect(a.getAttribute("href")).toBe("/api/files/pdf/open?path=papers%2Fa+b.pdf");
+    expect(a.target).toBe("_blank");
+    expect(a.rel.split(" ").sort()).toEqual(["noopener", "noreferrer"]);
+    expect(a.title).toContain("a browser without one downloads it");
+    expect(a.hasAttribute("download")).toBe(false);
+    expect(calls.some((c) => c.startsWith("/api/files/pdf/open"))).toBe(false);
+  });
+
+  it("offers the original beside the download when the server cannot draw it", async () => {
+    answer = () => json(422, { detail: "x", why: "broken" });
+    await show("a.pdf", entry("a.pdf", 100));
+    await state();
+    expect(host.querySelector("a[href*='/api/files/download']")).not.toBeNull();
+    expect(host.querySelector("a[data-pdf-open]")!.getAttribute("href")).toBe("/api/files/pdf/open?path=a.pdf");
+  });
+
   it("names what to install when the server lacks poppler", async () => {
     answer = () => json(503, { detail: "pdftoppm and pdfinfo (poppler) not found", why: "missing", missing: "poppler" });
     await show("a.pdf", entry("a.pdf", 100));

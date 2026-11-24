@@ -20,7 +20,8 @@ every answer. ``/convert`` sends an old Office file's converted copy (``files/co
 in the sandbox of ``sandbox.py``), whole, as an attachment, with ``SERVE_HEADERS`` too. ``/pdf`` and
 ``/pdf/page`` give a PDF's page count and one page at a time as a picture (``files/pdf.py``: poppler
 in the same sandbox), with ``SERVE_HEADERS``, revalidated on every use (``PDF_HEADERS``: a rewritten
-PDF never shows old pages). ``/video`` and ``/video/stream`` stream a video the browser cannot play
+PDF never shows old pages). ``/pdf/open`` sends the PDF itself inline to a tab of its own, for the
+browser's own viewer, with a CSP ``sandbox`` and no framing (``PDF_OPEN_HEADERS``). ``/video`` and ``/video/stream`` stream a video the browser cannot play
 through ``ffmpeg`` in the same sandbox (``files/video.py``), with ``SERVE_HEADERS`` and no caching.
 ``/html/hosts``, ``/html/run`` and ``/html/body`` run an HTML file's scripts in a tab of its own, in
 an opaque origin the API refuses, with the network blocked (except WebRTC) unless asked (``files/html.py``).
@@ -344,6 +345,104 @@ async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Quer
         os.close(fd)
     return Response(data, media_type="image/png",
                     headers={**PDF_HEADERS, "ETag": etag, "Content-Disposition": "inline"})
+
+
+# "Open original": the PDF itself, inline, in a tab of its own, for the browser's own viewer. The PDF
+# never runs as a page there: the viewer parses it in its own process. Measured in Chromium 147 and
+# Chrome 151: the viewer shows a PDF under this CSP, `sandbox` included, because Chromium does not apply
+# the answer's CSP to the viewer's wrapper page (which runs only the browser's code); a PDF's script
+# (submitForm, launchURL, getURL) sends nothing, and a link in the PDF leaves as a cross-site
+# navigation, which the gate refuses on /api. The CSP still binds a browser that renders the answer as
+# a document of its own. The tab cannot be framed, keeps no opener, and sends no referrer.
+PDF_OPEN_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "private, no-cache",
+}
+OPEN_INPUT_MAX = 1 << 62  # as /download: no size limit (the browser's viewer reads it, not the panel)
+OPEN_CHUNK = 1 << 20
+
+
+class _OpenedPdf(Response):
+    """The PDF's bytes from the descriptor that was checked (never the path again), whole, with no
+    Range support; it ends, and the descriptor is closed, when the file is sent or the request goes
+    away."""
+
+    def __init__(self, fd: int, size: int, name: str) -> None:
+        self.status_code, self.media_type, self.background, self.body = 200, "application/pdf", None, None
+        self.init_headers({**PDF_OPEN_HEADERS, "Content-Length": str(size),
+                           "Content-Disposition": f"inline; filename*=UTF-8''{quote(name, safe='')}"})
+        self.fd, self.size = fd, size
+
+    async def __call__(self, scope, receive, send) -> None:
+        async def pump() -> None:
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            off = 0
+            while off < self.size:
+                chunk = await asyncio.to_thread(os.pread, self.fd, min(OPEN_CHUNK, self.size - off), off)
+                if not chunk:  # the file shrank since it was opened: the answer ends short
+                    raise OSError("the file shrank while it was sent")
+                off += len(chunk)
+                await send({"type": "http.response.body", "body": chunk, "more_body": off < self.size})
+            if self.size == 0:
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        async def gone() -> None:
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        tasks = [asyncio.ensure_future(t) for t in (pump(), gone())]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            for t in tasks:
+                with contextlib.suppress(BaseException):
+                    await t
+            os.close(self.fd)
+        if tasks[0] in done and not tasks[0].cancelled() and tasks[0].exception() is not None:
+            raise tasks[0].exception()
+
+
+def _read_head(fd: int) -> bytes:
+    return os.pread(fd, pdf.HEADER_WINDOW, 0)
+
+
+@api.get("/pdf/open")
+async def pdf_open(request: Request, path: str = PATH_Q):
+    """The original PDF, inline as ``application/pdf``, for the browser's own viewer in a tab of its
+    own (``PDF_OPEN_HEADERS``). Only a navigation (``Sec-Fetch-Dest: document`` when the browser sends
+    it) from the panel's own site, a ``.pdf`` name, the confinement of ``/download`` (no size limit),
+    and a PDF header in the first bytes (415 ``kind`` otherwise). Each open is audited."""
+    if (refused := _cross_site(request, PDF_OPEN_HEADERS)) is not None:
+        return refused
+    dest = request.headers.get("sec-fetch-dest")
+    if dest is not None and dest != "document":
+        return _error(ops.FileOpError(403, "only a tab of its own opens this", {"why": "dest"}), PDF_OPEN_HEADERS)
+    try:
+        pdf.target(last_component(path) if path else "")
+    except pdf.PdfError as e:
+        return _error(ops.FileOpError(e.status, e.detail, {"why": e.why}), PDF_OPEN_HEADERS)
+    res = await _call(ops.open_input, path, OPEN_INPUT_MAX, headers=PDF_OPEN_HEADERS)
+    if isinstance(res, JSONResponse):
+        return res
+    fd, st = res
+    try:
+        head = await asyncio.to_thread(_read_head, fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not pdf.looks_like_pdf(head):
+        os.close(fd)
+        return _error(ops.FileOpError(415, "not a PDF (no %PDF- header in its first bytes)", {"why": "kind"}),
+                      PDF_OPEN_HEADERS)
+    audit(request, "files.pdf.open", path=path, bytes=st.st_size)
+    return _OpenedPdf(fd, st.st_size, last_component(path))
 
 
 VIDEO_HEADERS = {**SERVE_HEADERS, "Cache-Control": "no-store"}
