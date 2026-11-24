@@ -37,6 +37,7 @@ import re
 import ssl
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -44,6 +45,8 @@ REFUSED, NOT_VERIFIED = 2, 3
 MAX_POST = 64 * 1024            # the panel's cap on a request body
 MAX_REPLY = 16 << 20
 MAX_CONFIG = 64 * 1024
+DEADLINE = 60.0                 # seconds for a whole request, however slowly the panel answers
+READ_TIMEOUT = 30.0             # seconds for one read of the socket
 ID_RE = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 MACHINE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 QUERY_SAFE = re.compile(r"[A-Za-z0-9_.~:/-]*")  # sent as is: nothing the server would decode
@@ -57,6 +60,19 @@ class Fail(Exception):
     def __init__(self, msg: str, code: int = REFUSED):
         super().__init__(msg)
         self.code = code
+
+
+GATE_WORDS = {"refused: no reason given", "refused: forbidden", "refused: unauthorized", "refused: not authenticated"}
+SHAPE = "the panel's reply is not of the expected shape (another Panescope version?)"
+
+
+def _utf8(v: str, name: str) -> str:
+    """Refuse a lone surrogate (a non-UTF-8 byte in a path, or a \\ud800 escape): it cannot be sent."""
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Fail(f"refused: {name}: lone surrogate (not valid UTF-8)") from None
+    return v
 
 
 def config_path() -> Path:
@@ -89,7 +105,7 @@ def load_config(path: Path | None = None, posix: bool = os.name == "posix") -> d
     except OSError as e:
         raise Fail(f"{path}: {e.strerror or e}") from None
     try:
-        cfg = json.loads(raw.decode("utf-8")) if len(raw) <= MAX_CONFIG else None
+        cfg = json.loads(raw.decode("utf-8-sig")) if len(raw) <= MAX_CONFIG else None
     except (UnicodeDecodeError, ValueError):
         cfg = None
     if not isinstance(cfg, dict):
@@ -206,6 +222,7 @@ def server_folder(p: object, windows: bool = os.name == "nt") -> str:
     """A folder as the panel stores it: absolute, normalized; a Windows folder as ``/C:/Users/...``."""
     if not isinstance(p, str) or not p:
         raise Fail("folder: expected an absolute path")
+    _utf8(p, "folder")
     if windows:
         m = DRIVE.match(p)
         if not m:
@@ -282,11 +299,26 @@ def request(cfg: dict, method: str, path: str, body: bytes | None = None) -> tup
     headers = {"Accept": "application/json", "User-Agent": "panescope-decide/1"}
     if method != "GET":
         headers.update({"Origin": cfg["origin"], "Content-Type": "application/json"})
-    conn = http.client.HTTPSConnection(cfg["host"], cfg["port"], context=ctx, timeout=60)
+    conn = http.client.HTTPSConnection(cfg["host"], cfg["port"], context=ctx, timeout=READ_TIMEOUT)
+    done: dict = {}
+
+    def exchange() -> None:
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            r = conn.getresponse()
+            done["reply"] = (r.status, r.read(MAX_REPLY + 1))
+        except BaseException as e:  # handed to the caller below
+            done["error"] = e
+
+    worker = threading.Thread(target=exchange, daemon=True)
+    worker.start()
+    worker.join(DEADLINE)
+    if worker.is_alive():  # a panel that answers a byte at a time: give up; the thread ends with the process
+        raise Fail(f"{cfg['origin']} did not answer within {DEADLINE:g} seconds")
     try:
-        conn.request(method, path, body=body, headers=headers)
-        r = conn.getresponse()
-        data = r.read(MAX_REPLY + 1)
+        if "error" in done:
+            raise done["error"]
+        status, data = done["reply"]
     except ssl.SSLCertVerificationError as e:
         raise Fail(f"the panel's certificate is not trusted ({e.verify_message}): check url and server_ca") from None
     except ssl.SSLError as e:
@@ -300,9 +332,9 @@ def request(cfg: dict, method: str, path: str, body: bytes | None = None) -> tup
     finally:
         conn.close()
     try:
-        return r.status, json.loads(data.decode("utf-8")) if len(data) <= MAX_REPLY else None
-    except (UnicodeDecodeError, ValueError):
-        return r.status, None
+        return status, json.loads(data.decode("utf-8")) if len(data) <= MAX_REPLY else None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return status, None
 
 
 def _plain(v: object) -> str:
@@ -311,10 +343,11 @@ def _plain(v: object) -> str:
 
 def refused(status: int, reply: object, what: str = "") -> Fail:
     detail = reply.get("detail") if isinstance(reply, dict) else None
-    detail = _plain(detail or "no reason given")
+    given = isinstance(detail, str) and detail.strip() != ""
+    detail = _plain(detail if given else "no reason given")
     if not detail.startswith("refused"):
         detail = f"refused: {detail}"
-    if status in (401, 403):
+    if status in (401, 403) and detail.lower() in GATE_WORDS:  # the gate's bare word: likely the certificate
         return Fail(f"{what}{detail} (HTTP {status}: the panel refused this for this machine's certificate; "
                     "it may be revoked)")
     return Fail(f"{what}{detail} (HTTP {status})")
@@ -366,6 +399,11 @@ def show_text(s: dict) -> str:
     return "\n".join(lines)
 
 
+def _json(v: object) -> str:
+    """JSON for stdout: ASCII only, so it stays valid JSON whatever the console's encoding."""
+    return json.dumps(v, ensure_ascii=True, indent=1)
+
+
 def _read_post(file: str) -> bytes:
     try:
         if file == "-":
@@ -381,7 +419,7 @@ def do_post(cfg: dict, args: argparse.Namespace) -> int:
     if len(raw) > MAX_POST:
         raise Fail(f"refused: input larger than {MAX_POST} bytes")
     try:
-        obj = json.loads(raw.decode("utf-8"))
+        obj = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError, RecursionError) as e:
         raise Fail(f"refused: not JSON: {e}") from None
     if not isinstance(obj, dict):
@@ -391,7 +429,7 @@ def do_post(cfg: dict, args: argparse.Namespace) -> int:
     if own and given and own != given:
         raise Fail("refused: folder: the JSON and --folder name different folders")
     obj["folder"] = own or given or current_folder()
-    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    body = _utf8(json.dumps(obj, ensure_ascii=False), "the JSON").encode("utf-8")
     if len(body) > MAX_POST:
         raise Fail(f"refused: input larger than {MAX_POST} bytes")
     status, reply = request(cfg, "POST", "/api/decisions", body)
@@ -411,21 +449,26 @@ def do_list(cfg: dict, args: argparse.Namespace) -> int:
     status, reply = request(cfg, "GET", path)
     if status != 200 or not isinstance(reply, dict):
         raise refused(status, reply)
-    items = sorted(reply.get("decisions", []) + reply.get("flags", []), key=lambda s: s["id"], reverse=True)
-    if here:  # a folder the request line cannot carry: the panel's rule, applied on this side
-        items = [s for s in items if s.get("machine") == cfg["machine"]
-                 and connected(folder, s.get("folder"), machine_home(folder))]
-    if args.open:
-        items = [s for s in items if s["status"] == "open"]
-    if args.json:
-        print(json.dumps(items, ensure_ascii=False, indent=1))
-        return 0
-    for s in items:
-        text = ((s["chosen"] if s["kind"] == "flag" else s["question"]).splitlines() or [""])[0][:100]
-        where = s.get("folder") or "-"
-        where = f"{s['machine']}:{where}" if s.get("machine") else where
-        print(f"{s['id']}  {s['kind']:<8}  {s['status']:<10}  {text}  {where}")
+    try:
+        items = sorted(reply.get("decisions", []) + reply.get("flags", []), key=lambda s: s["id"], reverse=True)
+        if here:  # a folder the request line cannot carry: the panel's rule, applied on this side
+            items = [s for s in items if s.get("machine") == cfg["machine"]
+                     and connected(folder, s.get("folder"), machine_home(folder))]
+        if args.open:
+            items = [s for s in items if s["status"] == "open"]
+        rows = [_json(items)] if args.json else [_row(s) for s in items]
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError):
+        raise Fail(SHAPE) from None
+    for row in rows:
+        print(row)
     return 0
+
+
+def _row(s: dict) -> str:
+    text = ((s["chosen"] if s["kind"] == "flag" else s["question"]).splitlines() or [""])[0][:100]
+    where = s.get("folder") or "-"
+    where = f"{s['machine']}:{where}" if s.get("machine") else where
+    return f"{s['id']}  {s['kind']:<8}  {s['status']:<10}  {text}  {where}"
 
 
 def _id(did: str) -> str:
@@ -440,8 +483,17 @@ def do_show(cfg: dict, args: argparse.Namespace) -> int:
         raise Fail(f"no decision {args.id}")
     if status != 200 or not isinstance(reply, dict) or reply.get("id") != args.id:
         raise refused(status, reply, f"{args.id}: ")
-    print(json.dumps(reply, ensure_ascii=False, indent=1) if args.json else show_text(reply))
-    if reply.get("status") == "unverified":
+    unverified = reply.get("status") == "unverified"
+    try:
+        text = _json(reply) if args.json else show_text(reply)
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError):
+        if not unverified:  # an unverified one keeps exit 3 whatever its shape
+            raise Fail(SHAPE) from None
+        text = None
+        print(f"decide: {SHAPE}", file=sys.stderr)
+    if text is not None:
+        print(text)
+    if unverified:
         print("decide: answer not verified: do not act on it; tell the user", file=sys.stderr)
         return NOT_VERIFIED
     return 0
@@ -478,23 +530,35 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def run(argv: list[str], args: argparse.Namespace) -> int:
+    cfg = load_config()
+    if "command" in cfg:  # the Panescope machine itself: the local command, its output and exit code
+        try:
+            return subprocess.run(cfg["command"] + argv).returncode
+        except OSError as e:
+            raise Fail(f"cannot run {cfg['command'][0]}: {e.strerror or e}") from None
+    return {"post": do_post, "list": do_list, "show": do_show, "withdraw": do_withdraw}[args.cmd](cfg, args)
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
-        if hasattr(s, "reconfigure"):
+        try:
             s.reconfigure(errors="backslashreplace")  # a console that cannot show a character
+        except (AttributeError, ValueError, OSError):
+            pass
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
     try:
-        cfg = load_config()
-        if "command" in cfg:  # the Panescope machine itself: the local command, its output and exit code
-            try:
-                return subprocess.run(cfg["command"] + argv).returncode
-            except OSError as e:
-                raise Fail(f"cannot run {cfg['command'][0]}: {e.strerror or e}") from None
-        return {"post": do_post, "list": do_list, "show": do_show, "withdraw": do_withdraw}[args.cmd](cfg, args)
+        return run(argv, args)
     except Fail as e:
         print(f"decide: {e}", file=sys.stderr)
         return e.code
+    except KeyboardInterrupt:
+        print("decide: interrupted", file=sys.stderr)
+        return REFUSED
+    except Exception as e:  # the last resort: one line with the kind of error only, never a value or the key
+        print(f"decide: internal error ({type(e).__name__})", file=sys.stderr)
+        return REFUSED
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ decide withdraw <id>             # take back a post nobody answered or objected 
 ```
 
 `list` takes `--json`, `--folder DIR` and `--all`; its text lines start with the id and end with the folder.
+The client's `--json` output is ASCII, with other characters as `\u` escapes, so it parses on any console.
 
 Exit codes: **0** done; **2** refused (the reason is on stderr: a field of your JSON, an unknown id, a cap, a
 certificate or connection problem); **3** an answer the panel could not verify: do not act on it, tell the user.

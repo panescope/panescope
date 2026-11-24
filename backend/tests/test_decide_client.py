@@ -107,11 +107,12 @@ class Machine:
         p.write_text(json.dumps(cfg))
         p.chmod(0o600)
 
-    def run(self, *args: str, stdin: str | None = None, cwd: Path | None = None, env: dict | None = None):
+    def run(self, *args: str, stdin: str | None = None, cwd: Path | None = None, env: dict | None = None,
+            errors: str = "strict"):
         cwd = cwd or self.work
         e = {"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "PWD": str(cwd), **(env or {})}
         r = subprocess.run([self.py, str(CLIENT), *args], cwd=cwd, env=e, input=stdin, capture_output=True,
-                           text=True, timeout=60)
+                           text=True, errors=errors, timeout=60)
         if getattr(self, "key", None):  # the key is never printed, whatever happened
             body = "".join(self.key.splitlines()[1:-1])
             assert body[:40] not in r.stdout + r.stderr and "PRIVATE KEY" not in r.stdout + r.stderr
@@ -222,7 +223,7 @@ def test_a_machine_withdraws_only_its_own(box, panel, tmp_path):
     did = box.post(question())
     lab = Machine(tmp_path / "lab", box.py, panel.origin, panel.pki["lab"], panel.pki["ca"] / "ca.crt")
     r = lab.run("withdraw", did)
-    assert r.returncode == 2 and "not a post of this machine" in r.stderr
+    assert r.returncode == 2 and "not a post of this machine" in r.stderr and "revoked" not in r.stderr
     assert did not in lab.run("list", "--folder", str(box.work)).stdout   # machines are kept apart
     assert did in lab.run("list", "--all").stdout
 
@@ -242,7 +243,7 @@ def test_caps(box, panel):
 def test_refused_certificates(box, panel, tmp_path):
     cert.revoke("build-box", out=io.StringIO())
     r = box.run("list")
-    assert r.returncode == 2 and "refused" in r.stderr and "certificate" in r.stderr, r.stderr
+    assert r.returncode == 2 and "refused" in r.stderr and "revoked" in r.stderr, r.stderr
     full = Machine(tmp_path / "full", box.py, panel.origin, panel.pki["device"], panel.pki["ca"] / "ca.crt")
     r = full.run("list")                                                 # full access never goes on a machine
     assert r.returncode == 2 and "not a decisions certificate" in r.stderr
@@ -406,6 +407,171 @@ def test_an_answer_is_marked_unless_it_is_full_access():
     assert pd.by({"identity": "op@example.test"}) == "op@example.test"
     assert "not a person" in pd.by({"identity": "cert:box", "scope": "decisions"})
     assert "not a person" in pd.by({"identity": "cert:box", "scope": "other"})
+
+
+def test_one_deadline_for_the_whole_request(monkeypatch, capsys):
+    """A verified panel that trickles a byte now and then: each read is in time, the request is not."""
+    release = threading.Event()
+
+    class Trickle:
+        def __init__(self, *a, **k):
+            pass
+
+        def request(self, *a, **k):
+            pass
+
+        def getresponse(self):
+            while not release.wait(0.05):  # bytes keep coming, no read times out
+                pass
+            raise OSError("released")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pd.http.client, "HTTPSConnection", Trickle)
+    monkeypatch.setattr(pd.ssl.SSLContext, "load_cert_chain", lambda *a, **k: None)
+    monkeypatch.setattr(pd, "DEADLINE", 0.5)
+    cfg = {"host": "panel.example.org", "port": 443, "origin": "https://panel.example.org", "cert": "c",
+           "key": "k", "server_ca": None, "machine": "box"}
+    monkeypatch.setattr(pd, "load_config", lambda: cfg)
+    t = time.monotonic()
+    try:
+        assert pd.main(["list", "--all"]) == 2
+    finally:
+        release.set()
+    assert time.monotonic() - t < 5
+    err = capsys.readouterr().err
+    assert err == "decide: https://panel.example.org did not answer within 0.5 seconds\n"
+
+
+def _fake(monkeypatch, reply, status=200):
+    monkeypatch.setattr(pd, "load_config", lambda: {"machine": "box"})
+    monkeypatch.setattr(pd, "request", lambda *a, **k: (status, reply))
+
+
+DID = "20261124-101010-abcdef"
+
+
+@pytest.mark.parametrize("argv, reply", [
+    (["show", DID], {"id": DID, "status": "answered"}),                       # no asked_by
+    (["show", DID], {"id": DID, "status": "open", "kind": "question", "asked_by": {"phase": "a", "step": "b"},
+                     "question": "q", "options": [{"key": "a"}], "recommendation": "a"}),  # an option without label
+    (["list", "--all"], {"decisions": [{"status": "open"}]}),                  # no id
+    (["list", "--all"], {"decisions": [{"id": "1", "kind": "question", "status": "open"}]}),
+    (["list", "--all"], {"decisions": "nope"}),
+    (["list", "--all", "--open"], {"decisions": [{"id": "1"}], "flags": [{"id": "2", "status": "open"}]}),
+])
+def test_a_reply_of_another_shape_is_one_line(monkeypatch, capsys, argv, reply):
+    _fake(monkeypatch, reply)
+    assert pd.main(argv) == 2
+    out = capsys.readouterr()
+    assert out.err == f"decide: {pd.SHAPE}\n" and out.out == ""
+
+
+def test_an_unverified_reply_of_another_shape_keeps_exit_3(monkeypatch, capsys):
+    _fake(monkeypatch, {"id": DID, "status": "unverified"})
+    assert pd.main(["show", DID]) == 3
+    assert "answer not verified" in capsys.readouterr().err
+
+
+def test_the_last_resort_is_one_line_without_values(monkeypatch, capsys):
+    monkeypatch.setattr(pd, "load_config", lambda: {"machine": "box"})
+
+    def boom(*a):
+        raise RuntimeError("-----BEGIN PRIVATE KEY----- secret")
+    monkeypatch.setattr(pd, "do_list", boom)
+    assert pd.main(["list"]) == 2
+    err = capsys.readouterr().err
+    assert err == "decide: internal error (RuntimeError)\n"
+
+
+@pytest.mark.parametrize("detail, hint", [(None, True), ("", True), ("forbidden", True), ("Unauthorized", True),
+                                          ("refused: not a post of this machine", False)])
+def test_the_revoked_hint_only_without_a_reason(detail, hint):
+    msg = str(pd.refused(403, {"detail": detail} if detail is not None else None))
+    assert ("may be revoked" in msg) is hint and "HTTP 403" in msg
+
+
+def test_lone_surrogates_are_refused(box, panel):
+    r = box.run("post", "-", stdin='{"asked_by": {"phase": "a", "step": "b"}, "question": "x\\ud800"}')
+    assert r.returncode == 2 and r.stderr == "decide: refused: the JSON: lone surrogate (not valid UTF-8)\n"
+    odd = Path(os.fsdecode(bytes(box.home) + b"/caf\xe9"))
+    odd.mkdir()
+    for args, cwd in [(["post", "-"], odd), (["list"], odd), (["post", "-", "--folder", str(odd)], box.work),
+                      (["list", "--folder", str(odd)], box.work)]:
+        e = {"HOME": str(box.home), "PATH": os.environ.get("PATH", ""), "PWD": os.fsdecode(bytes(cwd))}
+        r = subprocess.run([box.py, str(CLIENT), *args], cwd=cwd, env=e, input=json.dumps(question()),
+                           capture_output=True, text=True, errors="replace", timeout=60)
+        assert r.returncode == 2 and r.stderr == "decide: refused: folder: lone surrogate (not valid UTF-8)\n", (
+            args, r.stderr)
+    assert not panel.ddir.exists() or not any(panel.ddir.glob("2*.json"))  # nothing was posted
+
+
+def test_json_output_is_valid_on_a_cp1252_console(box, panel):
+    did = box.post(question(question="Keep the old form? \U0001f600 caf\u00e9"))
+    env = {"PYTHONIOENCODING": "cp1252"}
+    r = box.run("show", did, "--json", env=env)
+    assert r.returncode == 0 and r.stdout.isascii()
+    assert json.loads(r.stdout)["question"] == "Keep the old form? \U0001f600 caf\u00e9"
+    assert json.loads(box.run("list", "--json", env=env).stdout)[0]["question"].endswith("caf\u00e9")
+    r = box.run("show", did, env=env, errors="replace")                   # plain text: shown, never a crash
+    assert r.returncode == 0 and "Keep the old form?" in r.stdout and "Traceback" not in r.stderr
+    r = box.run("list", env=env, errors="replace")
+    assert r.returncode == 0 and did in r.stdout
+
+
+def test_a_bom_in_the_config_and_the_post(box, panel, tmp_path):
+    cfg = box.dir / "config.json"
+    cfg.write_bytes(b"\xef\xbb\xbf" + cfg.read_bytes())
+    post = tmp_path / "q.json"
+    post.write_bytes(b"\xef\xbb\xbf" + json.dumps(question()).encode())
+    r = box.run("post", str(post))
+    assert r.returncode == 0, r.stderr
+    assert box.run("show", r.stdout.strip()).returncode == 0
+
+
+def test_crlf_config_and_pem_files(box, panel):
+    for name in ("cert.pem", "key.pem", "ca.pem"):
+        p = box.dir / name
+        p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        assert p.read_bytes().count(b"\r\n") > 3
+    (box.dir / "config.json").write_bytes(b'{\r\n "url": "%s",\r\n "server_ca": "ca.pem"\r\n}\r\n'
+                                          % panel.origin.encode())
+    did = box.post(question())
+    r = box.run("list")
+    assert r.returncode == 0 and did in r.stdout
+
+
+def test_load_config_on_windows(panel, tmp_path):
+    """No mode bits on Windows: the files must exist, whatever their mode."""
+    d = tmp_path / "cfg"
+    d.mkdir()
+    for name in ("cert.pem", "key.pem"):
+        shutil.copy(panel.pki["box"] / name, d / name)
+        (d / name).chmod(0o666)
+    (d / "config.json").write_text('{"url": "https://panel.example.org:8443"}')
+    (d / "config.json").chmod(0o666)
+    got = pd.load_config(d / "config.json", posix=False)
+    assert got["machine"] == "build-box" and got["origin"] == "https://panel.example.org:8443"
+    assert got["cert"] == d / "cert.pem" and got["server_ca"] is None
+    with pytest.raises(pd.Fail, match="chmod"):
+        pd.load_config(d / "config.json", posix=True)
+    (d / "config.json").write_text('{"url": "https://panel.example.org", "server_ca": "ca.pem"}')
+    with pytest.raises(pd.Fail, match=r"ca\.pem: missing"):
+        pd.load_config(d / "config.json", posix=False)
+    (d / "config.json").write_text('{"url": "https://panel.example.org"}')
+    (d / "key.pem").unlink()
+    with pytest.raises(pd.Fail, match=r"key\.pem: missing"):
+        pd.load_config(d / "config.json", posix=False)
+    with pytest.raises(pd.Fail, match="no config"):
+        pd.load_config(d / "nothing.json", posix=False)
+
+
+def test_config_path_is_under_the_users_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert pd.config_path() == tmp_path / ".config" / "panescope-decide" / "config.json"
+    monkeypatch.setattr(pd.Path, "home", classmethod(lambda cls: Path("/C:/Users/Alex")))  # as Windows gives it
+    assert pd.config_path() == Path("/C:/Users/Alex/.config/panescope-decide/config.json")
 
 
 def test_the_client_needs_only_the_standard_library():
