@@ -263,8 +263,10 @@ print(*[c["kind"] for c in json.load(sys.stdin)["node"].get("children", ()) if c
 # $MNT marked in [storage] slow, $FAST an ordinary drive. A round of $MNT with the drive answering equals one
 # ordinary pass of the scanner over it. Then a large folder is added, the drive hangs while a part reads it,
 # and: the part runs in a scope of its own, $FAST scans on time, the mounts route answers fast, a restart of
-# the service is quick and clean, the round goes on after it (its part hangs, is given up on silence, the
-# folder is marked gave up, the drive does not answer since …), and after the release the rest finishes.
+# the service is quick and clean, the round goes on after it (its part hangs before it begins a folder: the
+# drive does not answer since …, no folder given up). After the release a part reads the folder again, the
+# drive hangs a second time while it does (no restart), the folder is given up on silence, and after the
+# second release the rest finishes, the folder marked gave up.
 LANE_TOML='[storage]
 mounts = ["/mnt/fastdrive"]
 slow = ["/mnt/slowdrive"]'
@@ -293,6 +295,15 @@ else:
           [kids(a).get(x, {}).get("s") for x in names])
 EOF
 }
+round_db() {  # "<the round's token> <the folder its part is reading>" of $MNT, from the database (read only)
+  python3 - "$STORE/storage.sqlite" "$MNT" <<'EOF'
+import os, sqlite3, sys
+c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
+r = c.execute("SELECT r.parts, d.path FROM part_rounds r LEFT JOIN part_dirs d ON d.id = r.reading "
+              "WHERE r.mount=?", (sys.argv[2],)).fetchone()
+print("- -" if r is None else f"{r[0]} {os.fsdecode(r[1]) if r[1] is not None else '-'}")
+EOF
+}
 lane_back() {
   rm -rf "$BIG"
   cp /root/panescope.toml.lane "$TOML"; rm -f /root/panescope.toml.lane
@@ -301,7 +312,7 @@ lane_back() {
 }
 
 lane() {
-  local s0 s1 f0 f1 t0 took path pid cg rc res gave since n
+  local s0 s1 f0 f1 t0 took path pid cg rc res gave since n hung parts parts0
   mkdir -p "$FAST"; mountpoint -q "$FAST" || mount -t tmpfs -o size=64m panescope-fast "$FAST"
   mkdir -p "$FAST/work"; head -c 131072 /dev/urandom > "$FAST/work/a.bin"; chmod -R a+rX "$FAST"
   cp "$TOML" /root/panescope.toml.lane
@@ -356,23 +367,53 @@ lane() {
   sleep 1; kill -0 "$pid" 2>/dev/null && bad "lane: the part from before the restart (pid $pid) is still alive" \
     || ok "lane: the part from before the restart (pid $pid) has ended (in this guest a wait on the hung mount ends on a signal)"
   for _ in $(seq 1 30); do [ "$(api GET /api/health | tail -1)" = 200 ] && break; sleep 1; done
-  # 4. the round goes on: its next part hangs too, is given up on silence, and the folder is marked
-  t0=$(date +%s); gave=0
+  # 4. the round goes on: the part started after the restart hangs before it begins a folder (the whole
+  # drive is hung), so the drive does not answer from then on and no folder is given up
+  t0=$(date +%s); hung=0
   while [ $(( $(date +%s) - t0 )) -lt 150 ]; do
-    gave=$(row_of "$MNT" '(r["slow"]["round"] or {}).get("gave_up", 0)'); [ "${gave:-0}" -ge 1 ] 2>/dev/null && break; sleep 2
+    hung=$(row_of "$MNT" 'r["slow"]["hung_in_row"]'); [ "${hung:-0}" -ge 1 ] 2>/dev/null && break; sleep 2
   done
-  since=$(row_of "$MNT" 'r["slow"]["silent_since"], r["slow"]["state"], r["silent_since"]')
-  [ "${gave:-0}" -ge 1 ] 2>/dev/null && [[ $since == "("[0-9]*", 'not answering', "[0-9]*")" ]] \
-    && ok "lane: $(( $(date +%s) - t0 )) s after the restart the hung part was given up: gave up $gave, (since, state) $since" \
-    || bad "lane: after the restart: gave up [$gave], $since ($(row_of "$MNT" 'r["slow"]'))"
-  # 5. the release: the probe finds the drive again and the rest of the round finishes
+  since=$(row_of "$MNT" 'r["slow"]["silent_since"], r["slow"]["state"], r["silent_since"], r["slow"]["round"]["gave_up"], r["slow"]["outcome"]')
+  [ "$hung" = 1 ] && [[ $since == "("[0-9]*", 'not answering', "[0-9]*", 0, 'a part hung before it began a folder')" ]] \
+    && ok "lane: $(( $(date +%s) - t0 )) s after the restart the drive does not answer, no folder given up: (since, state, since, gave up, outcome) $since" \
+    || bad "lane: after the restart: hung in a row [$hung], $since ($(row_of "$MNT" 'r["slow"]'))"
+  # 5. the release; a part reads big again (more files are added to it on the server side first, so that
+  # it reads long enough to be caught inside); the drive hangs a second time while that part is inside
+  # big, with no restart: after the patience the lane gives big up
+  ( cd "$BIG" && seq -f 'g%06g' 1 "$BIG_FILES" | xargs touch ); chmod -R a+rX "$BIG"
+  read -r parts0 _ <<<"$(round_db)"
+  release; t0=$(date +%s); path=""
+  while [ $(( $(date +%s) - t0 )) -lt 240 ]; do
+    read -r parts path <<<"$(round_db)"
+    [[ $parts =~ ^[0-9]+$ && $parts0 =~ ^[0-9]+$ ]] && [ "$parts" -gt "$parts0" ] && [ "$path" = "$MNT/big" ] \
+      && [ "$(row_of "$MNT" 'r["slow"]["state"]')" = reading ] && break
+    path=""; sleep 0.2
+  done
+  if [ "$path" != "$MNT/big" ]; then
+    bad "lane: after the release no new part was seen reading $MNT/big within 240 s (parts $parts0 -> $parts, $(row_of "$MNT" 'r["slow"]'))"
+    lane_back; return
+  fi
+  hang; took=$(( $(date +%s) - t0 )); t0=$(date +%s)
+  ok "lane: $took s after the release a new part (the round's token $parts0 -> $parts) read $path; the drive hung again"
+  gave=0
+  while [ $(( $(date +%s) - t0 )) -lt 150 ]; do
+    gave=$(row_of "$MNT" 'r["slow"]["round"]["gave_up"]'); [ "${gave:-0}" -ge 1 ] 2>/dev/null && break; sleep 2
+  done
+  since=$(row_of "$MNT" 'r["slow"]["silent_since"], r["slow"]["state"], r["slow"]["outcome"]')
+  [ "$gave" = 1 ] && [[ $since == "("[0-9]*", 'not answering', 'gave up on $MNT/big')" ]] \
+    && ok "lane: $(( $(date +%s) - t0 )) s after the second hang the part was given up: gave up $gave, (since, state, outcome) $since" \
+    || bad "lane: after the second hang: gave up [$gave], $since ($(row_of "$MNT" 'r["slow"]'))"
+  # 6. the second release: the probe finds the drive again and the rest of the round finishes
   release; t0=$(date +%s)
   if s1=$(wait_ok_new "$MNT" "$s0" 240); then
-    ok "lane: $(( $(date +%s) - t0 )) s after the release the round finished (scan $s1, $(row_of "$MNT" '(r["last_ok"]["reason"], r["slow"]["silent_since"], r["slow"]["state"])'))"
+    res=$(row_of "$MNT" 'r["last_ok"]["reason"], r["slow"]["silent_since"], r["slow"]["state"]')
+    [ "$res" = "('gave up on 1 folder', None, 'idle')" ] \
+      && ok "lane: $(( $(date +%s) - t0 )) s after the release the round finished (scan $s1, (reason, since, state) $res)" \
+      || bad "lane: the round finished as scan $s1 with (reason, since, state) $res"
     n=$(api GET "/api/storage/tree?mount=$MNT" | sed '$d' | python3 -c '
 import json, sys
 print(sorted((c["name"], c["kind"]) for c in json.load(sys.stdin)["node"].get("children", ())))')
-    [[ $n == *"('big', 'gave_up')"* ]] && ok "lane: the tree of scan $s1 shows big as gave up ($n)" \
+    [ "$n" = "[('archive', 'dir'), ('big', 'gave_up'), ('projects', 'dir')]" ] && ok "lane: the tree of scan $s1 shows big as gave up ($n)" \
       || bad "lane: the tree of scan $s1: $n"
     res=$(same_nodes "$STORE/trees/_mnt_slowdrive/$s1.json.gz" "$STORE/trees/_mnt_slowdrive/$s0.json.gz" projects archive)
     [[ $res == same* ]] && ok "lane: the rest of the drive (projects, archive) equals the first round ($res)" \

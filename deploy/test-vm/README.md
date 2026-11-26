@@ -99,9 +99,13 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
    pass of the scanner over it; then a folder of `BIG_FILES` (100 000) empty files is added and the drive
    hangs while a part reads it: the part runs outside the service's control group, the healthy drive scans
    within 30 s, the mounts route answers within 1.5 s, a restart of the service takes under 15 s and ends
-   `Result=success`, the round goes on after it (its next part is given up on silence, the folder counted as
-   gave up, the drive "not answering" with a time), and after the release the round finishes with `big` as
-   a `gave_up` node and the rest equal to the first round; then the toml put back and the drive unmounted.
+   `Result=success`, the round goes on after it (its next part hangs before it begins a folder: the drive
+   "not answering" with a time, no folder given up). Then the release (with as many files again added to
+   `big` on the server side, so that a part reads it long enough to be caught inside); once the database
+   shows a new part reading `big`, the drive hangs a second time, with no restart: after the patience the
+   lane gives `big` up (one folder, the drive "not answering"). After the second release the round finishes
+   with the reason "gave up on 1 folder", `big` as a `gave_up` node and the rest equal to the first round;
+   then the toml put back and the drive unmounted.
    Then the memory helper (`memory_guest.sh`, as root in the guest, its output kept in
    `<out-dir>/memory.log`): the state the panel reports with the switch off, on without the helper, and ready;
    the helper installed by running the output of `panescope memory-helper` as root; the owner and mode of the
