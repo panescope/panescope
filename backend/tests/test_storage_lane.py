@@ -77,9 +77,9 @@ class Rig:
         tail = ["--part", "--db", db, "--mount", mount, "--budget", "0"]
         if m[0] == "frozen":
             return [PY, FAKE, "frozen", str(self.log), db]
-        if m[0] in ("real", "hangon", "hangalways"):
+        if m[0] in ("real", "hangon", "hangalways", "chatty"):
             return [PY, FAKE, m[0], str(self.log), *m[1:], *tail]
-        return [PY, FAKE, m[0], str(self.log)]
+        return [PY, FAKE, m[0], str(self.log), *m[1:]]
 
     def join_argv(self, mount, db, out, sid):
         return [PY, FAKE, "real", str(self.log), "--join", "--db", db, "--mount", mount, "--out", out,
@@ -574,6 +574,7 @@ def test_stop_with_a_hung_part_is_quick_and_the_round_goes_on(tmp_path):
     m = drive(tmp_path, folders=("a", "hold"))
     rig = Rig(tmp_path, [m], patience=60.0)
     rig.mode[m] = ["hangalways", "hold"]
+    pid = []
 
     async def first():
         await rig.lane.start()
@@ -583,13 +584,19 @@ def test_stop_with_a_hung_part_is_quick_and_the_round_goes_on(tmp_path):
         await until(lambda: rig.store.conn.execute("SELECT reading FROM part_rounds").fetchone()[0] is not None
                     and rig.lane.drives[m].running == "part")
         await asyncio.sleep(0.3)
+        pid.append(rig.lane._proc.pid)
+        assert alive(pid[0])
         t0 = time.monotonic()
         await rig.lane.stop()
-        return time.monotonic() - t0
+        return time.monotonic() - t0, alive(pid[0])
 
-    took = run(first())
-    assert took < 2 * 0.3 + 1.0
-    assert not any(alive(p) for p in rig.pids())
+    try:
+        took, left = run(first())
+        assert took < 2 * 0.3 + 1.0
+        assert not left                                     # the hung part itself, ended by the stop
+    finally:
+        for p in pid:
+            kill(p)
     assert rig.store.round_info(m)["gave_up"] == 0       # a stop is not a hang
     rig.mode[m] = ["real"]
     lane = rig.again()
@@ -772,3 +779,246 @@ def test_one_slow_drive_at_a_time(tmp_path):
     run(go())
     assert max(len(s) for s in seen) == 1
     assert rig.ok_scans(m1)[0]["finished"] <= rig.ok_scans(m2)[0]["started"] + 1
+
+
+# --- the silence clock --------------------------------------------------------------------------------
+
+def test_a_part_that_keeps_printing_past_the_patience_is_not_given_up(tmp_path):
+    m = drive(tmp_path, folders=("a",))
+    rig = Rig(tmp_path, [m], patience=0.8)
+    rig.mode[m] = ["chatty", "2.5"]                 # a line every 0.2 s for three times the patience
+
+    async def go():
+        await rig.lane.start()
+        try:
+            rig.lane.enqueue(m, "x")
+            await until(lambda: rig.ok_scans(m), timeout=60)
+        finally:
+            await rig.lane.stop()
+
+    run(go())
+    row = rig.ok_scans(m)[0]
+    d = rig.lane.drives[m]
+    assert row["reason"] is None and d.silent_since is None and d.hung_row == 0
+    assert "gave up" not in (d.outcome or "") and "hung" not in (d.outcome or "")
+    assert tree_root(rig.store, row)["root"] == one_pass(tmp_path, m)["root"]
+
+
+def test_the_silence_after_a_line_is_counted_from_that_line(tmp_path):
+    m = drive(tmp_path, folders=("a",))
+    rig = Rig(tmp_path, [m], patience=0.8)
+    rig.mode[m] = ["lineonce", "0.6"]               # silent 0.6 s, one line, then silent for good
+
+    async def go():
+        await rig.lane.start()
+        try:
+            rig.lane.enqueue(m, "x")
+            await until(lambda: rig.lane.drives[m].running == "part")
+            t0 = time.monotonic()
+            await until(lambda: rig.lane.drives[m].silent_since is not None)
+            return time.monotonic() - t0
+        finally:
+            await rig.lane.stop()
+
+    try:
+        took = run(go())
+    finally:
+        for p in rig.pids():
+            kill(p)
+    assert 0.6 + 0.8 - 0.15 <= took < 0.6 + 0.8 + 2.0     # the line at 0.6 s, then the patience
+    assert rig.lane.drives[m].hung_row == 1
+
+
+# --- a process left on the drive, a cancel mid-part, three hangs apart ---------------------------------
+
+def test_a_round_waiting_after_a_restart_does_not_start_a_part_beside_a_left_process(tmp_path):
+    m = drive(tmp_path, folders=("a",))
+    rig = Rig(tmp_path, [m], probe_period=0.3)
+    rig.store.start_round(m)                          # a round in progress, the drive answering
+    sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    rig.store.set_drive_state(m, scanner_pid=sleeper.pid, scanner_start=S.proc_start(sleeper.pid))
+    lane = rig.again()
+    try:
+        async def go():
+            await lane.start()
+            try:
+                assert lane.drives[m].phase == "waiting"
+                await asyncio.sleep(1.0)                    # three probe periods
+                assert rig.starts() == [] and lane.info(m)["stuck"] is True
+                kill(sleeper.pid)
+                sleeper.wait()
+                await until(lambda: rig.ok_scans(m))
+            finally:
+                await lane.stop()
+
+        run(go())
+    finally:
+        kill(sleeper.pid)
+    assert rig.store.drive_state(m)["scanner_pid"] is None
+    assert tree_root(rig.store, rig.ok_scans(m)[0])["root"] == one_pass(tmp_path, m)["root"]
+
+
+def test_a_cancel_while_a_part_hangs_ends_it_at_once(tmp_path):
+    m = drive(tmp_path, folders=("a", "hold"))
+    rig = Rig(tmp_path, [m], patience=60.0)
+    rig.mode[m] = ["hangalways", "hold"]
+
+    async def go():
+        await rig.lane.start()
+        try:
+            rig.lane.enqueue(m, "x")
+            await until(lambda: rig.store.round_reading(m) == f"{m}/hold" and rig.lane.drives[m].running == "part",
+                        timeout=30)
+            pid = rig.lane._proc.pid
+            t0 = time.monotonic()
+            rig.lane.cancel(m)
+            await until(lambda: rig.store.scans(m, 5), timeout=5)
+            return time.monotonic() - t0, pid
+        finally:
+            await rig.lane.stop()
+
+    took, pid = run(go())
+    try:
+        assert took < 2 * 0.3 + 1.0 and not alive(pid)
+    finally:
+        kill(pid)
+    assert [r["status"] for r in rig.store.scans(m, 5)] == ["cancelled"]
+    d = rig.lane.drives[m]
+    assert rig.store.round_mounts() == [] and d.silent_since is None and d.hung_row == 0   # not a hang
+    assert rig.lane.state(m) == {"state": "idle"}
+
+
+def test_three_hangs_with_good_parts_between_them_do_not_end_the_round(tmp_path):
+    m = tmp_path / "drive"
+    for p in ("h1", "a/b/h2", "a/b/c/d/h3"):         # breadth first: a good part lies between any two hangs
+        (m / p).mkdir(parents=True)
+    (m / "a" / "b" / "c" / "d" / "f").write_bytes(b"x" * 5000)
+    m = str(m)
+    rig = Rig(tmp_path, [m])
+    rig.mode[m] = ["hangalways", "h"]
+
+    async def go():
+        await rig.lane.start()
+        try:
+            rig.lane.enqueue(m, "x")
+            await until(lambda: [r for r in rig.store.scans(m, 5) if r["status"] != "running"], timeout=60)
+        finally:
+            await rig.lane.stop()
+
+    run(go())
+    row = rig.store.scans(m, 5)[0]
+    assert row["status"] == "ok" and row["reason"] == "gave up on 3 folders"
+
+
+# --- a stale "reading" ---------------------------------------------------------------------------------
+
+def test_a_part_hung_before_its_first_folder_gives_up_no_folder_left_by_an_earlier_part(tmp_path):
+    m = drive(tmp_path, folders=("a", "b", "c"))
+    rig = Rig(tmp_path, [m], pause=30.0)
+
+    async def first():
+        await rig.lane.start()
+        try:
+            rig.lane.enqueue(m, "x")
+            await until(lambda: (rig.lane.drives[m].round or {}).get("read", 0) >= 1)
+        finally:
+            await rig.lane.stop()
+
+    run(first())
+    # what a part killed by a stop inside folder b leaves behind
+    with rig.store._lock:
+        c = rig.store.conn
+        bid = c.execute("SELECT id FROM part_dirs WHERE path=?", (os.fsencode(m + "/b"),)).fetchone()[0]
+        c.execute("UPDATE part_rounds SET reading=? WHERE mount=?", (bid, m))
+    assert rig.store.round_reading(m) == m + "/b"
+    rig.mode[m] = ["mute"]                            # the next part hangs before it takes the round (at the root)
+    lane = rig.again(pause=0.05)
+
+    async def second():
+        await lane.start()
+        try:
+            await until(lambda: lane.drives[m].silent_since is not None)
+        finally:
+            await lane.stop()
+
+    try:
+        run(second())
+    finally:
+        for p in rig.pids():
+            kill(p)
+    d = lane.drives[m]
+    assert rig.store.round_info(m)["gave_up"] == 0 and d.hung_row == 1
+    assert d.outcome == "a part hung before it began a folder"
+
+
+def test_a_part_taking_the_round_clears_an_earlier_reading(tmp_path):
+    m = drive(tmp_path, folders=("a", "b"))
+    st = Store(tmp_path / "store")
+    st.open()
+    st.start_round(m)
+    scan_mod.run_part(str(st.db_path), m, budget=0, stdout=open(os.devnull, "w"), mounts_below=set())
+    with st._lock:
+        bid = st.conn.execute("SELECT id FROM part_dirs WHERE path=?", (os.fsencode(m + "/b"),)).fetchone()[0]
+        st.conn.execute("UPDATE part_rounds SET reading=? WHERE mount=?", (bid, m))
+    conn = scan_mod.part_db(str(st.db_path))
+    try:
+        scan_mod._take(conn, m, os.lstat(m), False)
+    finally:
+        conn.close()
+    assert st.round_reading(m) is None
+
+
+# --- a join that fails ---------------------------------------------------------------------------------
+
+def _garbage_join(mount, db, out, sid):
+    """Prints done but writes a tree file that cannot be loaded."""
+    return [PY, "-c", f"open({out!r},'wb').write(b'not gzip'); print('{{\"t\":\"done\",\"scanned\":1}}')"]
+
+
+@pytest.mark.parametrize("how", ["garbage", "locked", "memory"])
+def test_a_failing_join_ends_once_and_the_other_drive_gets_the_lane(tmp_path, how):
+    bad = drive(tmp_path, "bad", folders=("a",))
+    good = drive(tmp_path, "good", folders=("a",))
+    rig = Rig(tmp_path, [bad, good])
+    st = rig.store
+    if how == "garbage":
+        real_join = rig.lane.join_argv
+        rig.lane.join_argv = lambda mount, *a: (_garbage_join if mount == bad else real_join)(mount, *a)
+    elif how == "locked":
+        real_sizes = st.insert_dir_sizes
+
+        def sizes(sid, rows):
+            if st.get_scan(sid)["mount"] == bad:
+                raise sqlite3.OperationalError("database is locked")
+            return real_sizes(sid, rows)
+        st.insert_dir_sizes = sizes
+    else:
+        real_load = st.load_tree
+
+        def load(scan):
+            if st.get_scan(scan["id"])["mount"] == bad:
+                raise MemoryError()
+            return real_load(scan)
+        st.load_tree = load
+
+    async def go():
+        await rig.lane.start()
+        try:
+            rig.lane.enqueue(bad, "x")
+            await until(lambda: st.scans(bad, 5))
+            rig.lane.enqueue(good, "x")
+            await until(lambda: rig.ok_scans(good), timeout=20)
+            await asyncio.sleep(0.5)
+        finally:
+            await rig.lane.stop()
+
+    run(go())
+    rows = st.scans(bad, 50)
+    assert [r["status"] for r in rows] == ["failed"] and rows[0]["finished"] is not None
+    assert rows[0]["tree_file"] is None and rows[0]["reason"].startswith(("tree: ", "join: "))
+    d = rig.lane.drives[bad]
+    assert d.round is None and d.phase == "idle" and d.next_round >= rows[0]["finished"] + 3600 - 1
+    assert st.round_mounts() == []
+    out = Path(st.tree_abs(st.tree_rel(bad, rows[0]["id"])))
+    assert not out.exists() and not Path(str(out) + ".tmp").exists()      # the file discarded
+    assert len(rig.ok_scans(good)) == 1

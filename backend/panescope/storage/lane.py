@@ -524,6 +524,7 @@ class SlowLane:
         if await self._absent(d):
             return
         d.progress = {}
+        before = (await self._x(self.store.round_info, d.mount) or {}).get("parts")
 
         def line(msg: dict) -> None:
             if msg.get("t") == "progress":
@@ -538,7 +539,7 @@ class SlowLane:
             return
         now = self.clock()
         if w.silent:
-            await self._hung(d)
+            await self._hung(d, took=d.round is not None and d.round.get("parts") != before)
         elif last is not None and last["t"] == "part":
             d.hung_row = 0
             await self._answered(d)
@@ -558,8 +559,10 @@ class SlowLane:
             d.next_at = now + self.error_pause
         await self._x(self._save, d)
 
-    async def _hung(self, d: Drive) -> None:
-        folder = await self._x(self.store.round_reading, d.mount)
+    async def _hung(self, d: Drive, *, took: bool) -> None:
+        """``took``: the part that hung took the round's token, so a folder being read is its own; a part
+        that hung before (at the drive's root) leaves no folder to give up, only a drive that does not answer."""
+        folder = await self._x(self.store.round_reading, d.mount) if took else None
         if folder is not None and folder != d.mount:
             await self._x(self.store.give_up_folder, d.mount, folder)
             self._note(d, f"gave up on {folder}")
@@ -601,48 +604,77 @@ class SlowLane:
                 pass
 
     async def _join(self, d: Drive) -> None:
+        """The finished round → an ordinary scan row and tree file. Every way it fails ends the same way
+        (``_join_failed``): the file discarded, the row closed, the round dropped and the next round an
+        interval later, so a join that keeps failing neither loops nor holds the lane."""
         st = self.store
         started = int(d.round["started"]) if d.round else int(self.clock())
-        sid = await self._x(st.insert_scan, d.mount, d.by, status="running", started=started)
-        rel = st.tree_rel(d.mount, sid)
-        out = str(st.tree_abs(rel))
-        await self._x(os.makedirs, os.path.dirname(out), exist_ok=True)
-        w = await self._watch(d, "join", self.join_argv(d.mount, str(st.db_path), out, sid), self.join_timeout,
-                              scoped=False)
-        done = next((x for x in w.lines if x.get("t") == "done"), None)
-        finished = int(self.clock())
-        if w.ended or done is None or w.rc != 0:
-            err = next((x.get("error") for x in w.lines if x.get("t") == "error"), None)
-            reason = err or (w.tail.strip().splitlines() or [f"exit {w.rc}"])[-1]
-            if w.ended:
-                await self._x(st.update_scan, sid, status="cancelled", finished=finished)
-            else:
-                await self._x(st.update_scan, sid, status="failed", reason=f"join: {reason}"[:300], finished=finished)
-            await self._x(self._discard, out)
-            await self._x(st.drop_round, d.mount)
-            d.round, d.hung_row, d.requested, d.by, d.progress = None, 0, False, "schedule", {}
-            d.next_round, d.phase, d.next_at = finished + self.interval, "idle", finished + self.sizes_every
-            self._note(d, "round cancelled" if w.ended else f"the join failed: {reason}"[:300])
-            return
+        sid: int | None = None
+        out: str | None = None
+        stage = "join"
         try:
+            sid = await self._x(st.insert_scan, d.mount, d.by, status="running", started=started)
+            rel = st.tree_rel(d.mount, sid)
+            out = str(st.tree_abs(rel))
+            await self._x(os.makedirs, os.path.dirname(out), exist_ok=True)
+            w = await self._watch(d, "join", self.join_argv(d.mount, str(st.db_path), out, sid),
+                                  self.join_timeout, scoped=False)
+            done = next((x for x in w.lines if x.get("t") == "done"), None)
+            finished = int(self.clock())
+            if w.ended:
+                await self._join_failed(d, sid, out, finished, "cancelled", None)
+                return
+            if done is None or w.rc != 0:
+                err = next((x.get("error") for x in w.lines if x.get("t") == "error"), None)
+                reason = err or (w.tail.strip().splitlines() or [f"exit {w.rc}"])[-1]
+                await self._join_failed(d, sid, out, finished, "failed", f"join: {reason}")
+                return
+            stage = "tree"
             tree = await self._x(st.load_tree, {"id": sid, "tree_file": rel})
             rows = await self._x(dir_size_rows, tree["root"], d.mount)
             await self._x(st.insert_dir_sizes, sid, rows)
-        except (OSError, ValueError, KeyError) as e:
-            await self._x(st.update_scan, sid, status="failed", reason=f"tree: {e}"[:300], finished=finished)
+            stage = "join"
+            df = d.sizes
+            scanned = int(done.get("scanned", 0))
+            await self._x(st.update_scan, sid, status="ok", finished=finished, wall_s=float(finished - started),
+                          scanned=scanned, files=done.get("files"), dirs=done.get("dirs"),
+                          denied=done.get("denied"), reason=gave_up_reason(int(done.get("gave_up") or 0)),
+                          df_used=df["used"] if df else None, df_total=df["total"] if df else None,
+                          unaccounted=max(0, df["used"] - scanned) if df else None, tree_file=rel)
+        except Exception as e:     # not a CancelledError (a stop): recover() closes that row at the next start
+            log.exception("slow drive %s: the join failed", d.mount)
+            await self._join_failed(d, sid, out, int(self.clock()), "failed", f"{stage}: {type(e).__name__}: {e}")
             return
-        df = d.sizes
-        scanned = int(done.get("scanned", 0))
-        await self._x(st.update_scan, sid, status="ok", finished=finished, wall_s=float(finished - started),
-                      scanned=scanned, files=done.get("files"), dirs=done.get("dirs"), denied=done.get("denied"),
-                      reason=gave_up_reason(int(done.get("gave_up") or 0)),
-                      df_used=df["used"] if df else None, df_total=df["total"] if df else None,
-                      unaccounted=max(0, df["used"] - scanned) if df else None, tree_file=rel)
-        await self._x(st.drop_round, d.mount)
-        d.round, d.hung_row, d.requested, d.by, d.progress = None, 0, False, "schedule", {}
-        d.next_round, d.phase, d.next_at = finished + self.interval, "idle", finished + self.sizes_every
+        try:
+            await self._x(st.drop_round, d.mount)
+        except Exception:          # joined already: load() drops it at the next start
+            log.exception("slow drive %s: the joined round was not dropped", d.mount)
+        self._after_round(d, finished)
         self._note(d, f"round joined into scan {sid}")
         try:
             await self._x(st.housekeeping)
         except Exception:
             log.exception("storage housekeeping failed")
+
+    def _after_round(self, d: Drive, finished: int) -> None:
+        d.round, d.hung_row, d.requested, d.by, d.progress = None, 0, False, "schedule", {}
+        d.next_round, d.phase, d.next_at = finished + self.interval, "idle", finished + self.sizes_every
+
+    async def _join_failed(self, d: Drive, sid: int | None, out: str | None, finished: int, status: str,
+                           reason: str | None) -> None:
+        """Each step on its own (one that fails does not stop the others), then the lane moves on."""
+        st = self.store
+        fields: dict = {"status": status, "finished": finished}
+        if reason is not None:
+            fields["reason"] = reason[:300]
+        steps = [partial(self._discard, out)] if out is not None else []
+        if sid is not None:
+            steps.append(partial(st.update_scan, sid, **fields))
+        steps.append(partial(st.drop_round, d.mount))
+        for step in steps:
+            try:
+                await self._x(step)
+            except Exception:
+                log.exception("slow drive %s: a step after a failed join", d.mount)
+        self._after_round(d, finished)
+        self._note(d, "round cancelled" if status == "cancelled" else f"the join failed: {reason}"[:300])

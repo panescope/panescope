@@ -8,6 +8,9 @@
   probe waits on) and goes on once FLAG is removed;
 * ``hangalways PREFIX ARGS`` — a real part that hangs for good, without a word, in a folder named PREFIX…
   (the probe still answers);
+* ``chatty SECS ARGS`` — a progress line every 0.2 s for SECS seconds, then a real part (``ARGS``);
+* ``lineonce DELAY`` — waits DELAY seconds without a word, prints one progress line, then hangs without a
+  word (pid logged);
 * ``mute`` — no line, hangs (pid logged);
 * ``stubborn`` — ignores SIGTERM, no line, hangs (pid logged): it needs SIGKILL;
 * ``stuckchild`` — a child in its group that ignores SIGTERM; the leader ends at once on SIGTERM;
@@ -60,6 +63,18 @@ elif mode in ("hangon", "hangalways"):
 
     scan.os.scandir = slow_scandir
     sys.exit(scan.main(rest))
+elif mode == "chatty":
+    end = time.time() + float(args[0])
+    while time.time() < end:
+        print('{"t":"progress","path":"/","read":0,"skipped":0,"folders":0,"entries":0}', flush=True)
+        time.sleep(0.2)
+    from panescope.storage import scan
+    sys.exit(scan.main(args[1:]))
+elif mode == "lineonce":
+    note(f"pid {os.getpid()}")
+    time.sleep(float(args[0]))
+    print('{"t":"progress","path":"/","read":0,"skipped":0,"folders":0,"entries":0}', flush=True)
+    time.sleep(300)
 elif mode == "mute":
     note(f"pid {os.getpid()}")
     time.sleep(300)

@@ -33,8 +33,8 @@ the scan database (``storage.sqlite``, tables ``PART_SCHEMA``):
   as ``abandoned``. A part refuses (an error line, nothing written) when the mount is no longer the
   one the round began on: not a mount point any more although it was one, or another device or root
   inode (a plain folder, as in tests, is told apart by ``mounted`` = 0 and compared by device and inode);
-* the folder a part is reading is ``part_rounds.reading``; a folder given up (``give_up``, kind
-  ``g``) is not read again and becomes a leaf like a denied folder;
+* the folder a part is reading is ``part_rounds.reading`` (cleared when a part takes the token); a
+  folder given up (``give_up``, kind ``g``) is not read again and becomes a leaf like a denied folder;
 * ``--join --db DB --mount M --out FILE --scan-id N`` folds the round into the ordinary tree file
   from the database alone, replaying the one-pass walk (same reduction, hard links once in its order).
 """
@@ -749,7 +749,8 @@ def _take(conn: sqlite3.Connection, mount: str, root_st: os.stat_result, is_moun
         elif (mounted and not is_mount) or (dev, ino) != (root_st.st_dev, root_st.st_ino):
             raise MountChanged(f"{mount} is not the drive its round began on"
                                + (" (not a mount point now)" if mounted and not is_mount else ""))
-        c.execute("UPDATE part_rounds SET parts=? WHERE id=?", (n + 1, rid))
+        # a folder an earlier part was reading when it died is not this part's to answer for
+        c.execute("UPDATE part_rounds SET parts=?, reading=NULL WHERE id=?", (n + 1, rid))
         c.execute("UPDATE part_dirs SET size=?, mtime=? WHERE mount=? AND parent IS NULL AND size IS NULL",
                   (root_st.st_blocks * 512, int(root_st.st_mtime), mount))
     return (rid, n + 1, mount), Params(**json.loads(params))
