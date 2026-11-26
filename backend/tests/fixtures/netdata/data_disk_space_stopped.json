@@ -1,0 +1,87 @@
+{
+ "api": 1,
+ "id": "chart://hosts:demo/instance:disk_space./srv/archive",
+ "name": "disk_space./srv/archive",
+ "view_update_every": 10,
+ "update_every": 1,
+ "first_entry": 1736708400,
+ "last_entry": 1741975200,
+ "after": 1741975134,
+ "before": 1741975193,
+ "group": "average",
+ "options": [
+  "jsonwrap",
+  "natural-points"
+ ],
+ "dimension_names": [
+  "avail",
+  "used",
+  "reserved for root"
+ ],
+ "dimension_ids": [
+  "avail",
+  "used",
+  "reserved_for_root"
+ ],
+ "latest_values": [
+  424.536,
+  459.914,
+  46.55
+ ],
+ "view_latest_values": [
+  424.536,
+  459.914,
+  46.55
+ ],
+ "dimensions": 3,
+ "points": 6,
+ "format": "json",
+ "result": {
+  "labels": [
+   "time",
+   "avail",
+   "used",
+   "reserved for root"
+  ],
+  "data": [
+   [
+    1741975193,
+    424.536,
+    459.914,
+    46.55
+   ],
+   [
+    1741975183,
+    424.536,
+    459.914,
+    46.55
+   ],
+   [
+    1741975173,
+    424.536,
+    459.914,
+    46.55
+   ],
+   [
+    1741975163,
+    424.536,
+    459.914,
+    46.55
+   ],
+   [
+    1741975153,
+    424.536,
+    459.914,
+    46.55
+   ],
+   [
+    1741975143,
+    424.536,
+    459.914,
+    46.55
+   ]
+  ]
+ },
+ "min": 46.55,
+ "max": 459.914
+}

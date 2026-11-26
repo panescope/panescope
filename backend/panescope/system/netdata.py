@@ -19,6 +19,12 @@
   ``/api/v1/allmetrics`` request with a constant filter.
 * Nothing blocking runs on the event loop: the 4 MB chart list is parsed in the
   executor, NVML too.
+* **Charts that stopped**: every chart in ``data()`` and every disk and mount of
+  the catalog carries ``updated`` (the Unix time of Netdata's last collected value, None
+  when it has none) and ``stale`` (no value for longer than ``freshness`` allows), so a
+  page never shows old or zero numbers as current. The age comes from the same answer
+  as the values (jsonwrap's and the chart list's ``last_entry``, allmetrics'
+  ``last_updated``), measured against the wall clock when that answer was read.
 """
 from __future__ import annotations
 
@@ -138,7 +144,12 @@ UNIT_BYTES = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 <
 GPU_CHART_RE = re.compile(r"nvidia_smi\.gpu_(gpu-[0-9a-f-]{36})_gpu_utilization", re.ASCII)
 CONTAINER_STATE_RE = re.compile(r"docker_local\.container_([\w.-]+)_state", re.ASCII)
 USER_CPU_RE = re.compile(r"user\.([a-z_][\w-]*)_cpu_utilization", re.ASCII)
-ALLMETRICS_FILTER = "disk_space.* docker_local.container_*_state nvidia_smi.*_frame_buffer_memory_usage"
+ALLMETRICS_FILTER = ("disk_space.* disk.* docker_local.container_*_state "
+                     "nvidia_smi.*_frame_buffer_memory_usage")
+# "Stopped": no value for longer than this many collection intervals, and at least this many seconds (a 1 s
+# chart skips a few collections on a loaded machine without having stopped).
+STALE_INTERVALS = 5
+STALE_MIN_S = 30
 ALARM_STATES = ("WARNING", "CRITICAL")
 LOG_WINDOW = 24 * 3600
 LOG_MAX = 100
@@ -146,6 +157,22 @@ LOG_MAX = 100
 SYSTEM_CHARTS = {"cpu": "system.cpu", "load": "system.load", "ram": "system.ram", "io": "system.io",
                  "net": "system.net", "mem_available": "mem.available"}
 SWAP_CHART = "mem.swap"
+
+
+def freshness(raw: Any, update_every: Any, now: float) -> tuple[int | None, bool]:
+    """Netdata's time of a chart's last value → ``(updated, stale)``. ``0`` is Netdata's "never collected"
+    (no time, stale); a missing or non-numeric value is an age Netdata did not give (no time, not claimed
+    stale)."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None, False
+    if raw <= 0:
+        return None, True
+    try:
+        every = max(1, int(update_every or 1))
+    except (TypeError, ValueError):
+        every = 1
+    t = int(raw)
+    return t, now - t > max(STALE_MIN_S, STALE_INTERVALS * every)
 
 
 def _clean_title(title: str, cid: str) -> str:
@@ -182,12 +209,14 @@ def compact_chart_list(content: bytes) -> dict[str, dict]:
             "update_every": int(c.get("update_every") or 1),
             "labels": [d.get("name", k) for k, d in dims.items()],
             "chart_labels": c.get("chart_labels") or {},
+            "last_entry": c.get("last_entry"),
         }
     return out
 
 
-def shape_data(cid: str, meta: dict, j: dict) -> dict:
-    """Netdata jsonwrap → ``ChartData``: rows oldest first, labels without "time"."""
+def shape_data(cid: str, meta: dict, j: dict, now: float, charts_at: float) -> dict:
+    """Netdata jsonwrap → ``ChartData``: rows oldest first, labels without "time", ``updated``/``stale``
+    from the answer's ``last_entry`` (else the chart list's, measured when the list was read)."""
     res = j.get("result") or {}
     labels = list(res.get("labels") or [])
     if labels and labels[0] == "time":
@@ -195,11 +224,22 @@ def shape_data(cid: str, meta: dict, j: dict) -> dict:
     rows = res.get("data") or []
     if len(rows) > 1 and rows[0][0] > rows[-1][0]:
         rows = rows[::-1]
-    return {
+    out = {
         "id": cid, "title": meta["title"], "units": meta["units"], "labels": labels, "data": rows,
         "update_every": int(j.get("view_update_every") or j.get("update_every") or meta["update_every"]),
         "after": int(j.get("after", 0)), "before": int(j.get("before", 0)),
     }
+    return {**out, **_chart_age(meta, j.get("last_entry", None), now, charts_at)}
+
+
+def _chart_age(meta: dict, raw: Any, now: float, charts_at: float) -> dict:
+    """``updated``/``stale`` of one chart: from ``raw`` (an answer read now) when it is a number, else from
+    the chart list's ``last_entry`` against the time that list was read. Collection interval: the chart's."""
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        updated, stale = freshness(raw, meta.get("update_every"), now)
+    else:
+        updated, stale = freshness(meta.get("last_entry"), meta.get("update_every"), charts_at)
+    return {"updated": updated, "stale": stale}
 
 
 def shape_alarm(a: dict) -> dict:
@@ -257,7 +297,7 @@ def _gpu_charts(uuid: str) -> dict[str, str]:
 class Netdata:
     def __init__(self, base_url: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
                  gpu_probe: Callable[[], list[dict] | None] | None = nvml_gpus,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, wall: Callable[[], float] = time.time) -> None:
         url = (base_url or config.value("netdata.url") or DEFAULT_URL).strip().rstrip("/")
         if not url.startswith(("http://", "https://")):
             raise ValueError("netdata.url must be an http(s) URL")
@@ -266,6 +306,8 @@ class Netdata:
         self._gpu_probe = gpu_probe
         self._gpus: list[dict] | None = None  # static hardware: probed once successfully
         self._clock = clock
+        self.wall = wall                      # Unix time, for the age of Netdata's last values
+        self._charts_at = 0.0                 # wall time the cached chart list was read
         self._client: httpx.AsyncClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._charts: tuple[float, dict[str, dict]] | None = None
@@ -335,13 +377,14 @@ class Netdata:
             if c and self._clock() - c[0] < CHARTS_TTL:
                 return c[1]
             r = await self._get("/api/v1/charts", {})
+            read_at = self.wall()
             if r.status_code != 200:
                 raise NetdataUnreachable(f"netdata charts: HTTP {r.status_code}")
             try:
                 charts = await asyncio.get_running_loop().run_in_executor(None, compact_chart_list, r.content)
             except ValueError as e:
                 raise NetdataUnreachable("netdata charts: bad JSON") from e
-            self._charts = (self._clock(), charts)
+            self._charts, self._charts_at = (self._clock(), charts), read_at
             return charts
 
     # -- data --
@@ -384,13 +427,14 @@ class Netdata:
             if r.status_code == 404:  # the chart exists (checked above): no data in that range
                 out[cid] = {"id": cid, "title": meta["title"], "units": meta["units"],
                             "labels": meta["labels"], "data": [], "update_every": meta["update_every"],
-                            "after": _resolve(after, now), "before": _resolve(before, now)}
+                            "after": _resolve(after, now), "before": _resolve(before, now),
+                            **_chart_age(meta, None, self.wall(), self._charts_at)}
                 return
             if r.status_code != 200:
                 errors[cid] = f"netdata HTTP {r.status_code}"
                 return
             try:
-                out[cid] = shape_data(cid, meta, r.json())
+                out[cid] = shape_data(cid, meta, r.json(), self.wall(), self._charts_at)
             except (ValueError, KeyError, TypeError, IndexError):
                 errors[cid] = "bad netdata response"
 
@@ -463,8 +507,10 @@ class Netdata:
                 return c[1]
             charts = await self.charts()
             latest = await self._get_json("/api/v1/allmetrics", {"format": "json", "filter": ALLMETRICS_FILTER})
+            read_at = self.wall()
             gpus = await self._gpu_list()
-            result = build_catalog(charts, latest if isinstance(latest, dict) else {}, gpus)
+            result = build_catalog(charts, latest if isinstance(latest, dict) else {}, gpus,
+                                   now=read_at, charts_at=self._charts_at)
             self._catalog = (self._clock(), result)
             return result
 
@@ -479,8 +525,20 @@ def _dim_values(latest: dict, cid: str) -> dict[str, float]:
     return out
 
 
-def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None) -> dict:
-    """Pure: chart list (allow-listed) + allmetrics values + NVML GPUs → ``Catalog``."""
+def _latest_age(charts: dict[str, dict], latest: dict, cid: str, now: float, charts_at: float) -> dict:
+    """A catalog chart's ``updated``/``stale``: allmetrics' ``last_updated`` (read with the values), else the
+    chart list's ``last_entry``."""
+    entry = latest.get(cid)
+    raw = entry.get("last_updated") if isinstance(entry, dict) else None
+    return _chart_age(charts[cid], raw, now, charts_at)
+
+
+def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None, *,
+                  now: float | None = None, charts_at: float | None = None) -> dict:
+    """Pure: chart list (allow-listed) + allmetrics values + NVML GPUs → ``Catalog``. ``now``: the wall
+    time allmetrics was read; ``charts_at``: the time the chart list was read (both default to now)."""
+    now = time.time() if now is None else now
+    charts_at = now if charts_at is None else charts_at
     # GPUs: NVML gives index/name/memory; without NVML fall back to Netdata's chart labels.
     gpu_out = []
     if gpus:
@@ -514,7 +572,7 @@ def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None
             label = "root"
         else:
             label = charts[cid]["chart_labels"].get("device") or dev
-        disks.append({"id": cid, "label": label})
+        disks.append({"id": cid, "label": label, **_latest_age(charts, latest, cid, now, charts_at)})
     disks.sort(key=lambda d: (d["id"].startswith("disk.dm-"), d["id"]))
 
     mounts = []
@@ -526,7 +584,8 @@ def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None
         used, avail = v.get("used", 0.0), v.get("avail", 0.0)
         total = used + avail + v.get("reserved_for_root", 0.0)
         mounts.append({"id": cid, "mount": cid[len("disk_space."):], "total": int(total * unit),
-                       "used": int(used * unit), "avail": int(avail * unit)})
+                       "used": int(used * unit), "avail": int(avail * unit),
+                       **_latest_age(charts, latest, cid, now, charts_at), "source": "netdata"})
     mounts.sort(key=lambda m: m["mount"])
 
     ifaces = sorted(({"id": cid, "name": cid[len("net."):]} for cid in charts if cid.startswith("net.")),
@@ -561,7 +620,7 @@ def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None
     system = dict(SYSTEM_CHARTS)
     if SWAP_CHART in charts:     # Netdata has no swap chart on a machine without swap
         system["swap"] = SWAP_CHART
-    return {"ts": int(time.time()), "gpus": gpu_out, "disks": disks, "mounts": mounts, "ifaces": ifaces,
+    return {"ts": int(now), "gpus": gpu_out, "disks": disks, "mounts": mounts, "ifaces": ifaces,
             "containers": containers, "users": users, "system": system}
 
 

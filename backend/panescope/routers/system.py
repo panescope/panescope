@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..instance import get_instance
 from ..security import audit
+from ..storage import scan as scan_mod
 from ..system import memory, mutes
 from ..system import netdata as nd
 
@@ -45,9 +46,35 @@ UNREACHABLE = "netdata unreachable"
 @api.get("/catalog")
 async def catalog(request: Request):
     try:
-        return await nd.get_netdata(request.app).catalog()
+        cat = await nd.get_netdata(request.app).catalog()
     except nd.NetdataUnreachable:
         raise HTTPException(503, UNREACHABLE)
+    lane = getattr(getattr(request.app.state, "storage", None), "lane", None)
+    if lane is None or not lane.mounts:
+        return cat
+    points = await asyncio.to_thread(scan_mod.mount_points)   # /proc/self/mountinfo, never the drive
+    return with_slow_drives(cat, lane, points)
+
+
+def with_slow_drives(cat: dict, lane, points: set[str]) -> dict:
+    """The catalog with each marked (slow) drive's disk row taken from the lane's stored sizes:
+    Netdata is told to leave such a drive alone, and a row it still has would freeze when the drive hangs.
+    A drive the mount table does not show has no row, as in Netdata. Stored values only: nothing here
+    touches the drive. ``updated`` is the lane's last size probe; ``stale`` while the drive does not answer
+    or has no sizes yet. A new dict: the cached catalog keeps Netdata's rows."""
+    marked = set(lane.mounts)
+    rows = [m for m in cat["mounts"] if m["mount"] not in marked]
+    for m in lane.mounts:
+        if m not in points:
+            continue
+        d = lane.drives[m]
+        sizes = d.sizes or {}
+        rows.append({"id": f"lane:{m}", "mount": m, "total": int(sizes.get("total", 0)),
+                     "used": int(sizes.get("used", 0)), "avail": int(sizes.get("free", 0)),
+                     "updated": d.sizes_at if d.sizes else None,
+                     "stale": not d.sizes or d.silent_since is not None, "source": "lane"})
+    rows.sort(key=lambda r: r["mount"])
+    return {**cat, "mounts": rows}
 
 
 @api.get("/data")

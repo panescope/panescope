@@ -6,8 +6,8 @@
 Nothing here is captured from a real Netdata: the chart set, the series, the alarm events and their ids are
 made up, from a fixed seed, in the shape of Netdata's v1 API (``/api/v1/charts``, ``/data`` with
 ``options=jsonwrap``, ``/allmetrics?format=json``, ``/alarms?active``, ``/alarm_log``). The machine has two
-GPUs, five disks, four real mounts (and some the System view hides), two Ethernet ports, five containers
-and four users. ``test_system_netdata.py`` checks that the files are this script's output. Stdlib only.
+GPUs, five disks, five real mounts (and some the System view hides), two Ethernet ports, five containers
+and four users. One mount and one disk stopped sending numbers an hour before ``NOW`` (``STOPPED``). ``test_system_netdata.py`` checks that the files are this script's output. Stdlib only.
 """
 from __future__ import annotations
 
@@ -27,8 +27,12 @@ GPUS = ["00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-0000000
 DISKS = ["sda", "sdb", "nvme0n1", "nvme1n1", "dm-0", "loop3"]             # loop devices are hidden
 # mount -> (total GiB, used share); /run, /boot/efi, /run/user/... and snaps are hidden
 MOUNTS = {"/": (457.6, 0.41), "/boot": (1.9, 0.18), "/boot/efi": (0.5, 0.01), "/data": (3724.0, 0.63),
-          "/srv/media": (1862.0, 0.86), "/run": (12.6, 0.002), "/run/user/2000": (12.6, 0.0001),
-          "/var/snap/demo/common/ns": (0.001, 0.0)}
+          "/srv/media": (1862.0, 0.86), "/srv/archive": (931.0, 0.52), "/run": (12.6, 0.002),
+          "/run/user/2000": (12.6, 0.0001), "/var/snap/demo/common/ns": (0.001, 0.0)}
+# Charts whose numbers stopped arriving an hour before NOW (the collector hung, the device went away):
+# Netdata keeps them in its lists with their last time (``last_entry`` / ``last_updated``)
+STOPPED_AT = NOW - 3600
+STOPPED = {"disk_space./srv/archive", "disk.nvme1n1"}
 IFACES = ["eth0", "eth1", "docker0", "lxcbr0", "br-5d6e7f8091a2", "veth4c5d6e7"]  # the last three are hidden
 # container -> (state, has cgroup charts)
 CONTAINERS = {"build-box": ("running", True), "shop-api-1": ("running", True), "pg-main": ("running", True),
@@ -37,11 +41,17 @@ USERS = ["alice", "carol", "postgres", "root"]
 STATES = ["running", "exited", "paused", "created", "restarting", "removing", "dead"]
 
 
+def last_time(cid: str, every: int = 1) -> int:
+    """The time of a chart's last collected value: a stopped chart's, or the last whole interval before NOW."""
+    return STOPPED_AT if cid in STOPPED else NOW - 1 - (NOW - 1) % every
+
+
 def chart(cid: str, family: str, context: str, title: str, units: str, kind: str, every: int,
           dims: list[str], labels: dict | None = None) -> tuple[str, dict]:
     typ, _, _ = cid.partition(".")
     return cid, {"id": cid, "name": cid, "type": typ, "family": family, "context": context,
                  "title": f"{title} ({cid})", "units": units, "chart_type": kind, "update_every": every,
+                 "first_entry": FIRST, "last_entry": last_time(cid, every),
                  "dimensions": {d.replace(" ", "_"): {"name": d} for d in dims}, "chart_labels": labels or {}}
 
 
@@ -126,14 +136,17 @@ def charts() -> dict:
 
 
 def series(rng: random.Random, cid: str, dims: list[str], before: int, points: int, every: int,
-           base: list[float], spread: float) -> dict:
+           base: list[float], spread: float, last_entry: int | None = None) -> dict:
+    """``last_entry``: the chart's last collected value; a stopped chart's ``before`` is cut back to it, as
+    Netdata does (the rows end where the numbers stopped)."""
+    last_entry = before + 2 if last_entry is None else last_entry
     rows = []
     for i in range(points):
         rows.append([before - every * i, *(round(max(0.0, b + rng.uniform(-spread, spread) * b), 6) if b else 0.0
                                            for b in base)])
     flat = [v for r in rows for v in r[1:]]
     return {"api": 1, "id": f"chart://hosts:{HOST}/instance:{cid}", "name": cid, "view_update_every": every,
-            "update_every": 1, "first_entry": FIRST, "last_entry": before + 2, "after": before - every * points + 1,
+            "update_every": 1, "first_entry": FIRST, "last_entry": last_entry, "after": before - every * points + 1,
             "before": before, "group": "average", "options": ["jsonwrap", "natural-points"],
             "dimension_names": dims, "dimension_ids": [d.replace(" ", "_") for d in dims],
             "latest_values": rows[0][1:], "view_latest_values": rows[0][1:], "dimensions": len(dims),
@@ -152,9 +165,16 @@ def allmetrics(rng: random.Random) -> dict:
     out: dict[str, dict] = {}
     for m in MOUNTS:
         v = space(m)
-        out[f"disk_space.{m}"] = {"name": f"disk_space.{m}", "family": m, "context": "disk.space", "units": "GiB",
-                                  "last_updated": NOW - 1, "dimensions": {
-                                      k: {"name": k.replace("_", " "), "value": x} for k, x in v.items()}}
+        cid = f"disk_space.{m}"
+        out[cid] = {"name": cid, "family": m, "context": "disk.space", "units": "GiB",
+                    "last_updated": last_time(cid), "dimensions": {
+                        k: {"name": k.replace("_", " "), "value": x} for k, x in v.items()}}
+    for n, d in enumerate(DISKS):   # fixed values: the shared random stream stays as it was
+        cid = f"disk.{d}"
+        out[cid] = {"name": cid, "family": d, "context": "disk.io", "units": "KiB/s",
+                    "last_updated": last_time(cid), "dimensions": {
+                        k: {"name": k, "value": 0.0 if cid in STOPPED else 120.5 * (n + 1) + 7 * i}
+                        for i, k in enumerate(("reads", "writes"))}}
     for name, (state, _) in CONTAINERS.items():
         cid = f"docker_local.container_{name}_state"
         out[cid] = {"name": cid, "family": "containers", "context": "docker.container_state", "units": "state",
@@ -246,6 +266,10 @@ def build() -> dict[str, object]:
     log, latest = alarm_log(rng)
     files["alarm_log.json"] = log
     files["alarms_active.json"] = active(latest, log[0]["when"])
+    # a stopped mount's answer: its rows end an hour before NOW (its own seed, so the files above stay as they were)
+    files["data_disk_space_stopped.json"] = series(random.Random(SEED + 1), "disk_space./srv/archive",
+                                                   ["avail", "used", "reserved for root"], STOPPED_AT - 7, 6, 10,
+                                                   list(space("/srv/archive").values()), 0.0, last_entry=STOPPED_AT)
     return files
 
 

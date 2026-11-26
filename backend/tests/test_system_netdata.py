@@ -39,6 +39,10 @@ CHARTS = load("charts.json")
 DATA_FIX = {"system.load": load("data_system_load.json"), "system.cpu": load("data_system_cpu.json"),
             "net.eth0": load("data_net_eth0.json"), "disk_space./": load("data_disk_space_root.json")}
 T = DATA_FIX["system.load"]["before"]   # the fixtures' "now", rounded to a 10 s row
+NOW = T + 4                              # generate.py's NOW: the wall clock of every client below
+STOPPED_AT = NOW - 3600                  # generate.py's STOPPED_AT: when /srv/archive and nvme1n1 stopped
+STOPPED_FIX = load("data_disk_space_stopped.json")
+DATA_FIX["disk_space./srv/archive"] = STOPPED_FIX
 
 
 class Clock:
@@ -57,6 +61,7 @@ class FakeNetdata:
         self.down: Exception | None = None
         self.active = load("alarms_active.json")
         self.log = load("alarm_log.json")
+        self.allmetrics = load("allmetrics.json")
         self.status: dict[str, int] = {}   # chart -> forced HTTP status
         self.delay = 0.0
         self.inflight = 0
@@ -83,7 +88,7 @@ class FakeNetdata:
         if p == "/api/v1/charts":
             return httpx.Response(200, json=CHARTS)
         if p == "/api/v1/allmetrics":
-            return httpx.Response(200, json=load("allmetrics.json"))
+            return httpx.Response(200, json=self.allmetrics)
         if p == "/api/v1/alarms":
             return httpx.Response(200, json=self.active)
         if p == "/api/v1/alarm_log":
@@ -118,6 +123,7 @@ def make_client(fake: FakeNetdata, clock: Clock, gpus=FAKE_GPUS) -> TestClient:
     app = create_app(Settings(secret=SECRET, allowed_origin=ORIGIN))
     app.state.netdata = nd.Netdata("http://netdata.test", transport=httpx.MockTransport(fake),
                                    gpu_probe=(lambda: gpus), clock=clock)
+    app.state.netdata.wall = lambda: NOW + (clock.t - 1000.0)   # the fixtures' time, moving with the clock
     return TestClient(app)
 
 
@@ -554,7 +560,7 @@ def test_catalog(client, fake):
     assert len(disks) == 5 and "disk.loop3" not in disks
 
     mounts = {m["mount"]: m for m in cat["mounts"]}
-    assert set(mounts) == {"/", "/boot", "/data", "/srv/media"}
+    assert set(mounts) == {"/", "/boot", "/data", "/srv/media", "/srv/archive"}
     am = load("allmetrics.json")["disk_space./"]["dimensions"]
     gib = 1 << 30
     root = mounts["/"]
@@ -689,3 +695,142 @@ def test_encoded_query_is_not_reflected_unsafely(client):
 def test_effective_points_keeps_two_values_per_point(after, before, points, ue, want):
     from panescope.system.netdata import Netdata
     assert Netdata.effective_points(after, before, points, ue, now=1_794_100_000) == want
+
+
+# --- charts that stopped ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,every,now,want", [
+    (NOW - 1, 1, NOW, (NOW - 1, False)),
+    (NOW - 30, 1, NOW, (NOW - 30, False)),         # 30 s: the floor, still current
+    (NOW - 31, 1, NOW, (NOW - 31, True)),
+    (NOW - 50, 10, NOW, (NOW - 50, False)),        # 5 intervals of a 10 s chart
+    (NOW - 51, 10, NOW, (NOW - 51, True)),
+    (STOPPED_AT, 1, NOW, (STOPPED_AT, True)),
+    (0, 1, NOW, (None, True)),                     # Netdata's "never collected"
+    (None, 1, NOW, (None, False)),                 # no age given (an older Netdata): not claimed stopped
+    ("x", 1, NOW, (None, False)),
+    (True, 1, NOW, (None, False)),
+])
+def test_freshness_threshold(raw, every, now, want):
+    assert nd.freshness(raw, every, now) == want
+
+
+def test_catalog_says_which_disk_and_mount_stopped(client):
+    cat = client.get("/api/system/catalog", headers=GOOD).json()
+    mounts = {m["mount"]: m for m in cat["mounts"]}
+    arch = mounts["/srv/archive"]
+    assert (arch["updated"], arch["stale"], arch["source"]) == (STOPPED_AT, True, "netdata")
+    assert arch["used"] > 0                                    # the last numbers are kept, marked as old
+    for m in ("/", "/boot", "/data", "/srv/media"):
+        assert (mounts[m]["updated"], mounts[m]["stale"]) == (NOW - 1, False), m
+    disks = {d["id"]: d for d in cat["disks"]}
+    assert (disks["disk.nvme1n1"]["updated"], disks["disk.nvme1n1"]["stale"]) == (STOPPED_AT, True)
+    assert all(not d["stale"] and d["updated"] == NOW - 1 for k, d in disks.items() if k != "disk.nvme1n1")
+
+
+def test_catalog_ages_come_from_one_fresh_allmetrics_request(client, fake, clock):
+    """The chart list is cached; a later catalog must not call a chart stopped only because its list is
+    old: the ages come from the same allmetrics request as the values."""
+    get_data(client, "system.load")                            # the list, read at NOW
+    clock.t += 59                                              # the list is 59 s old, still cached
+    for cid, v in fake.allmetrics.items():                     # allmetrics, read now: 59 s on, but /data
+        if v["last_updated"] != STOPPED_AT and cid != "disk_space./data":   # stopped just after the list
+            v["last_updated"] += 59
+    cat = client.get("/api/system/catalog", headers=GOOD).json()
+    assert len(fake.paths("/api/v1/charts")) == 1
+    assert {m["mount"] for m in cat["mounts"] if m["stale"]} == {"/srv/archive", "/data"}
+    assert {d["id"] for d in cat["disks"] if d["stale"]} == {"disk.nvme1n1"}
+    assert set(nd.ALLMETRICS_FILTER.split()) >= {"disk_space.*", "disk.*"}
+    # an answer without last_entry falls back to the cached list, measured when the list was read
+    r = get_data(client, "disk.sdb,disk.nvme1n1").json()["charts"]
+    assert (r["disk.sdb"]["stale"], r["disk.nvme1n1"]["stale"]) == (False, True)
+
+
+def test_catalog_falls_back_to_the_chart_list_measured_when_it_was_read():
+    charts = nd.compact_chart_list(json.dumps(CHARTS).encode())
+    latest = {k: {kk: vv for kk, vv in v.items() if kk != "last_updated"}
+              for k, v in load("allmetrics.json").items()}      # no last_updated at all
+    cat = nd.build_catalog(charts, latest, None, now=NOW + 59, charts_at=NOW)
+    assert {m["mount"] for m in cat["mounts"] if m["stale"]} == {"/srv/archive"}
+    assert {d["id"] for d in cat["disks"] if d["stale"]} == {"disk.nvme1n1"}
+    assert cat["ts"] == NOW + 59
+
+
+def test_data_says_a_chart_stopped(client):
+    body = get_data(client, "disk_space./srv/archive,system.load,system.cpu").json()
+    arch = body["charts"]["disk_space./srv/archive"]
+    assert (arch["updated"], arch["stale"]) == (STOPPED_AT, True)
+    assert arch["data"][-1][0] < STOPPED_AT and arch["before"] < STOPPED_AT   # Netdata's rows end there
+    load_ = body["charts"]["system.load"]
+    assert (load_["updated"], load_["stale"]) == (DATA_FIX["system.load"]["last_entry"], False)
+
+
+def test_data_without_last_entry_uses_the_chart_list(client, fake):
+    """The generic answer of the fake has no last_entry (as an older Netdata): the chart list's age is used,
+    measured when the list was read; a 404 (no data in range) also says whether the chart stopped."""
+    fake.status["disk.sda"] = 404
+    r = get_data(client, "disk.nvme1n1,disk.sdb,disk.sda").json()["charts"]
+    assert (r["disk.nvme1n1"]["updated"], r["disk.nvme1n1"]["stale"]) == (STOPPED_AT, True)
+    assert (r["disk.sdb"]["updated"], r["disk.sdb"]["stale"]) == (NOW - 1, False)
+    assert r["disk.sda"]["data"] == [] and (r["disk.sda"]["updated"], r["disk.sda"]["stale"]) == (NOW - 1, False)
+
+
+# --- a marked (slow) drive's row comes from the lane --------------------------------------------------
+
+LANE_SIZES = {"total": 4000 << 30, "used": 3000 << 30, "free": 900 << 30, "inodes_used": 7}
+
+
+def with_lane(client, tmp_path, monkeypatch, mounted=True):
+    from panescope.routers.storage import StorageConfig, StorageState
+    from panescope.storage import scan as scan_mod
+    from panescope.storage.lane import SlowLane
+    from panescope.storage.store import Store
+    st = Store(tmp_path / "st")
+    st.open()
+    monkeypatch.setattr(scan_mod, "mount_points", lambda *a: {"/srv/archive"} if mounted else set())
+    cfg = StorageConfig(enabled=False, dir=st.dir, mounts=["/"], weekly=[], hour=4, cap_bytes=1 << 30,
+                        slow=("/srv/archive",))
+    lane = SlowLane(st, ["/srv/archive"], present=lambda m: True, scope=lambda: ())
+    client.app.state.storage = StorageState(cfg, store=st, scheduler=None, lane=lane)
+    return st, lane
+
+
+def test_a_marked_drive_row_is_the_lanes_sizes(client, tmp_path, monkeypatch):
+    st, lane = with_lane(client, tmp_path, monkeypatch)
+    st.set_lane("/srv/archive", next_round=9_000, sizes=json.dumps(LANE_SIZES), sizes_at=NOW - 300)
+    lane.load()
+    mounts = [m for m in client.get("/api/system/catalog", headers=GOOD).json()["mounts"]
+              if m["mount"] == "/srv/archive"]
+    assert mounts == [{"id": "lane:/srv/archive", "mount": "/srv/archive", "total": 4000 << 30,
+                       "used": 3000 << 30, "avail": 900 << 30, "updated": NOW - 300, "stale": False,
+                       "source": "lane"}]                        # Netdata's frozen row is gone
+
+
+def test_a_marked_drive_that_does_not_answer_is_stale(client, tmp_path, monkeypatch):
+    st, lane = with_lane(client, tmp_path, monkeypatch)
+    st.set_drive_state("/srv/archive", answered=NOW - 900, silent_since=NOW - 600)
+    st.set_lane("/srv/archive", next_round=9_000, sizes=json.dumps(LANE_SIZES), sizes_at=NOW - 900)
+    lane.load()
+    cat = client.get("/api/system/catalog", headers=GOOD).json()
+    (row,) = [m for m in cat["mounts"] if m["mount"] == "/srv/archive"]
+    assert (row["updated"], row["stale"], row["source"]) == (NOW - 900, True, "lane")
+    # the cached catalog itself keeps Netdata's rows: the lane's row is added per request
+    assert any(m["source"] == "netdata" and m["mount"] == "/srv/archive"
+               for m in client.app.state.netdata._catalog[1]["mounts"])
+
+
+def test_a_marked_drive_without_sizes_says_no_data(client, tmp_path, monkeypatch):
+    st, lane = with_lane(client, tmp_path, monkeypatch)
+    lane.load()
+    (row,) = [m for m in client.get("/api/system/catalog", headers=GOOD).json()["mounts"]
+              if m["mount"] == "/srv/archive"]
+    assert (row["updated"], row["stale"], row["total"], row["used"], row["avail"]) == (None, True, 0, 0, 0)
+
+
+def test_an_unmounted_marked_drive_has_no_row(client, tmp_path, monkeypatch):
+    st, lane = with_lane(client, tmp_path, monkeypatch, mounted=False)
+    st.set_lane("/srv/archive", next_round=9_000, sizes=json.dumps(LANE_SIZES), sizes_at=NOW - 300)
+    lane.load()
+    cat = client.get("/api/system/catalog", headers=GOOD).json()
+    assert "/srv/archive" not in {m["mount"] for m in cat["mounts"]}
+    assert "/" in {m["mount"] for m in cat["mounts"]}

@@ -104,6 +104,27 @@
    }
   }
  },
+ "disk_space./srv/archive": {
+  "name": "disk_space./srv/archive",
+  "family": "/srv/archive",
+  "context": "disk.space",
+  "units": "GiB",
+  "last_updated": 1741975200,
+  "dimensions": {
+   "avail": {
+    "name": "avail",
+    "value": 424.536
+   },
+   "used": {
+    "name": "used",
+    "value": 459.914
+   },
+   "reserved_for_root": {
+    "name": "reserved for root",
+    "value": 46.55
+   }
+  }
+ },
  "disk_space./run": {
   "name": "disk_space./run",
   "family": "/run",
@@ -164,6 +185,108 @@
    "reserved_for_root": {
     "name": "reserved for root",
     "value": 0.0
+   }
+  }
+ },
+ "disk.sda": {
+  "name": "disk.sda",
+  "family": "sda",
+  "context": "disk.io",
+  "units": "KiB/s",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "reads": {
+    "name": "reads",
+    "value": 120.5
+   },
+   "writes": {
+    "name": "writes",
+    "value": 127.5
+   }
+  }
+ },
+ "disk.sdb": {
+  "name": "disk.sdb",
+  "family": "sdb",
+  "context": "disk.io",
+  "units": "KiB/s",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "reads": {
+    "name": "reads",
+    "value": 241.0
+   },
+   "writes": {
+    "name": "writes",
+    "value": 248.0
+   }
+  }
+ },
+ "disk.nvme0n1": {
+  "name": "disk.nvme0n1",
+  "family": "nvme0n1",
+  "context": "disk.io",
+  "units": "KiB/s",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "reads": {
+    "name": "reads",
+    "value": 361.5
+   },
+   "writes": {
+    "name": "writes",
+    "value": 368.5
+   }
+  }
+ },
+ "disk.nvme1n1": {
+  "name": "disk.nvme1n1",
+  "family": "nvme1n1",
+  "context": "disk.io",
+  "units": "KiB/s",
+  "last_updated": 1741975200,
+  "dimensions": {
+   "reads": {
+    "name": "reads",
+    "value": 0.0
+   },
+   "writes": {
+    "name": "writes",
+    "value": 0.0
+   }
+  }
+ },
+ "disk.dm-0": {
+  "name": "disk.dm-0",
+  "family": "dm-0",
+  "context": "disk.io",
+  "units": "KiB/s",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "reads": {
+    "name": "reads",
+    "value": 602.5
+   },
+   "writes": {
+    "name": "writes",
+    "value": 609.5
+   }
+  }
+ },
+ "disk.loop3": {
+  "name": "disk.loop3",
+  "family": "loop3",
+  "context": "disk.io",
+  "units": "KiB/s",
+  "last_updated": 1741978799,
+  "dimensions": {
+   "reads": {
+    "name": "reads",
+    "value": 723.0
+   },
+   "writes": {
+    "name": "writes",
+    "value": 730.0
    }
   }
  },

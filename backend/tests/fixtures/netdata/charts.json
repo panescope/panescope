@@ -2,7 +2,7 @@
  "hostname": "demo",
  "version": "v1.45.3",
  "update_every": 1,
- "charts_count": 89,
+ "charts_count": 90,
  "charts": {
   "system.cpu": {
    "id": "system.cpu",
@@ -14,6 +14,8 @@
    "units": "percentage",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "guest_nice": {
      "name": "guest_nice"
@@ -55,6 +57,8 @@
    "units": "load",
    "chart_type": "line",
    "update_every": 5,
+   "first_entry": 1736708400,
+   "last_entry": 1741978795,
    "dimensions": {
     "load1": {
      "name": "load1"
@@ -78,6 +82,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "free": {
      "name": "free"
@@ -104,6 +110,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "in": {
      "name": "in"
@@ -124,6 +132,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -144,6 +154,8 @@
    "units": "seconds",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "uptime": {
      "name": "uptime"
@@ -161,6 +173,8 @@
    "units": "processes",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -181,6 +195,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "some_10": {
      "name": "some 10"
@@ -204,6 +220,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "full_10": {
      "name": "full 10"
@@ -227,6 +245,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "some_10": {
      "name": "some 10"
@@ -250,6 +270,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "some_10": {
      "name": "some 10"
@@ -273,6 +295,8 @@
    "units": "MiB",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -290,6 +314,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -313,6 +339,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -336,6 +364,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -359,6 +389,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741975200,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -382,6 +414,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -405,6 +439,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -428,6 +464,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -453,6 +491,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -478,6 +518,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -503,6 +545,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -528,6 +572,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -543,6 +589,33 @@
     "mount_point": "/srv/media"
    }
   },
+  "disk_space./srv/archive": {
+   "id": "disk_space./srv/archive",
+   "name": "disk_space./srv/archive",
+   "type": "disk_space",
+   "family": "/srv/archive",
+   "context": "disk.space",
+   "title": "Disk Space Usage for /srv/archive (disk_space./srv/archive)",
+   "units": "GiB",
+   "chart_type": "stacked",
+   "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741975200,
+   "dimensions": {
+    "avail": {
+     "name": "avail"
+    },
+    "used": {
+     "name": "used"
+    },
+    "reserved_for_root": {
+     "name": "reserved for root"
+    }
+   },
+   "chart_labels": {
+    "mount_point": "/srv/archive"
+   }
+  },
   "disk_space./run": {
    "id": "disk_space./run",
    "name": "disk_space./run",
@@ -553,6 +626,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -578,6 +653,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -603,6 +680,8 @@
    "units": "GiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "avail": {
      "name": "avail"
@@ -628,6 +707,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -651,6 +732,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -674,6 +757,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -697,6 +782,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -720,6 +807,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -743,6 +832,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -766,6 +857,8 @@
    "units": "B/s",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "rx": {
      "name": "rx"
@@ -791,6 +884,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "rx": {
      "name": "rx"
@@ -816,6 +911,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "gpu": {
      "name": "gpu"
@@ -838,6 +935,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "memory": {
      "name": "memory"
@@ -860,6 +959,8 @@
    "units": "B",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "free": {
      "name": "free"
@@ -888,6 +989,8 @@
    "units": "Celsius",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "temperature": {
      "name": "temperature"
@@ -910,6 +1013,8 @@
    "units": "MHz",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "graphics": {
      "name": "graphics"
@@ -941,6 +1046,8 @@
    "units": "Watts",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "power_draw": {
      "name": "power_draw"
@@ -963,6 +1070,8 @@
    "units": "B/s",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "rx": {
      "name": "rx"
@@ -988,6 +1097,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "rx": {
      "name": "rx"
@@ -1013,6 +1124,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "gpu": {
      "name": "gpu"
@@ -1035,6 +1148,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "memory": {
      "name": "memory"
@@ -1057,6 +1172,8 @@
    "units": "B",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "free": {
      "name": "free"
@@ -1085,6 +1202,8 @@
    "units": "Celsius",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "temperature": {
      "name": "temperature"
@@ -1107,6 +1226,8 @@
    "units": "MHz",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "graphics": {
      "name": "graphics"
@@ -1138,6 +1259,8 @@
    "units": "Watts",
    "chart_type": "line",
    "update_every": 10,
+   "first_entry": 1736708400,
+   "last_entry": 1741978790,
    "dimensions": {
     "power_draw": {
      "name": "power_draw"
@@ -1160,6 +1283,8 @@
    "units": "percentage",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -1182,6 +1307,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -1204,6 +1331,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "ram": {
      "name": "ram"
@@ -1226,6 +1355,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "read": {
      "name": "read"
@@ -1248,6 +1379,8 @@
    "units": "pids",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "pids": {
      "name": "pids"
@@ -1267,6 +1400,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -1290,6 +1425,8 @@
    "units": "percentage",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -1312,6 +1449,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -1334,6 +1473,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "ram": {
      "name": "ram"
@@ -1356,6 +1497,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "read": {
      "name": "read"
@@ -1378,6 +1521,8 @@
    "units": "pids",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "pids": {
      "name": "pids"
@@ -1397,6 +1542,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -1420,6 +1567,8 @@
    "units": "percentage",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -1442,6 +1591,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -1464,6 +1615,8 @@
    "units": "MiB",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "ram": {
      "name": "ram"
@@ -1486,6 +1639,8 @@
    "units": "KiB/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "read": {
      "name": "read"
@@ -1508,6 +1663,8 @@
    "units": "pids",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "pids": {
      "name": "pids"
@@ -1527,6 +1684,8 @@
    "units": "kilobits/s",
    "chart_type": "area",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "received": {
      "name": "received"
@@ -1550,6 +1709,8 @@
    "units": "containers",
    "chart_type": "stacked",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -1573,6 +1734,8 @@
    "units": "bytes",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "size": {
      "name": "size"
@@ -1590,6 +1753,8 @@
    "units": "state",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -1627,6 +1792,8 @@
    "units": "state",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -1664,6 +1831,8 @@
    "units": "state",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -1701,6 +1870,8 @@
    "units": "state",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -1738,6 +1909,8 @@
    "units": "state",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "running": {
      "name": "running"
@@ -1775,6 +1948,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -1797,6 +1972,8 @@
    "units": "MiB",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -1816,6 +1993,8 @@
    "units": "KiB/s",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -1838,6 +2017,8 @@
    "units": "processes",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "processes": {
      "name": "processes"
@@ -1857,6 +2038,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -1879,6 +2062,8 @@
    "units": "MiB",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -1898,6 +2083,8 @@
    "units": "KiB/s",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -1920,6 +2107,8 @@
    "units": "processes",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "processes": {
      "name": "processes"
@@ -1939,6 +2128,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -1961,6 +2152,8 @@
    "units": "MiB",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -1980,6 +2173,8 @@
    "units": "KiB/s",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -2002,6 +2197,8 @@
    "units": "processes",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "processes": {
      "name": "processes"
@@ -2021,6 +2218,8 @@
    "units": "percentage",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "user": {
      "name": "user"
@@ -2043,6 +2242,8 @@
    "units": "MiB",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "rss": {
      "name": "rss"
@@ -2062,6 +2263,8 @@
    "units": "KiB/s",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "reads": {
      "name": "reads"
@@ -2084,6 +2287,8 @@
    "units": "processes",
    "chart_type": "line",
    "update_every": 1,
+   "first_entry": 1736708400,
+   "last_entry": 1741978799,
    "dimensions": {
     "processes": {
      "name": "processes"

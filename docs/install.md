@@ -257,6 +257,15 @@ service, these processes run in a scope of their own (`systemd-run --user --scop
 service does not wait for a stuck one. Without a user manager they stay inside the service: a stop then waits
 for a stuck process until systemd's stop timeout (90 seconds by default) and the stop is reported as failed.
 
+**Netdata and a marked drive.** Netdata's disk-space collector asks every mount in turn, so a drive that hangs
+stops the disk-space numbers of all disks. Tell Netdata to leave a marked drive alone: in `netdata.conf`, section
+`[plugin:proc:diskspace]`, add the drive to `exclude space metrics on paths` (for `/mnt/share`: `/mnt/share
+/mnt/share/*`). Setting this option replaces Netdata's default list, so write the default list too (`netdata.conf`
+from `http://127.0.0.1:19999/netdata.conf` shows it), then restart Netdata. The System view then shows the marked
+drive's sizes from the panel's own last check, with their time. Any disk row or chart whose numbers stopped
+arriving (no value for 5 collection intervals, and at least 30 seconds) is marked as stopped, with the time of
+its last value, instead of being shown as current.
+
 A drive that is not marked and stops answering holds the other drives' scans for minutes, not hours: a
 network mount is probed for 10 seconds before each scan and skipped when it does not answer, a scan that
 reports no progress for 10 minutes is given up as stalled, and no new scan of a drive starts while an
