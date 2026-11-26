@@ -14,7 +14,8 @@
   The log is fetched in full once, then incrementally with ``after=<unique_id>``
   (the full log is ~1.7 MB / 1000 entries, almost all of it UNINITIALIZED/REMOVED
   churn); only transitions into or out of WARNING/CRITICAL are kept.
-* ``catalog()`` (cached 60 s) groups what the view can show; GPU index/name/memory
+* ``catalog()`` (cached 60 s, less when a disk or mount it gave as current would
+  by then count as stopped) groups what the view can show; GPU index/name/memory
   come from NVML (in the executor), latest mount/container values from one
   ``/api/v1/allmetrics`` request with a constant filter.
 * Nothing blocking runs on the event loop: the 4 MB chart list is parsed in the
@@ -167,12 +168,17 @@ def freshness(raw: Any, update_every: Any, now: float) -> tuple[int | None, bool
         return None, False
     if raw <= 0:
         return None, True
+    t = int(raw)
+    return t, now - t > stale_after(update_every)
+
+
+def stale_after(update_every: Any) -> int:
+    """Seconds without a value after which a chart collected every ``update_every`` s counts as stopped."""
     try:
         every = max(1, int(update_every or 1))
     except (TypeError, ValueError):
         every = 1
-    t = int(raw)
-    return t, now - t > max(STALE_MIN_S, STALE_INTERVALS * every)
+    return max(STALE_MIN_S, STALE_INTERVALS * every)
 
 
 def _clean_title(title: str, cid: str) -> str:
@@ -311,7 +317,7 @@ class Netdata:
         self._client: httpx.AsyncClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._charts: tuple[float, dict[str, dict]] | None = None
-        self._catalog: tuple[float, dict] | None = None
+        self._catalog: tuple[float, dict, float] | None = None   # (built, catalog, wall time it is current until)
         self._alarms: tuple[float, dict] | None = None
         self._log: list[dict] = []            # relevant events, newest first
         self._log_last: int | None = None     # highest unique_id seen
@@ -499,20 +505,25 @@ class Netdata:
     async def catalog(self) -> dict:
         self._ensure()
         c = self._catalog
-        if c and self._clock() - c[0] < CATALOG_TTL:
+        if self._catalog_valid(c):
             return c[1]
         async with self._catalog_lock:
             c = self._catalog
-            if c and self._clock() - c[0] < CATALOG_TTL:
+            if self._catalog_valid(c):
                 return c[1]
             charts = await self.charts()
             latest = await self._get_json("/api/v1/allmetrics", {"format": "json", "filter": ALLMETRICS_FILTER})
             read_at = self.wall()
             gpus = await self._gpu_list()
-            result = build_catalog(charts, latest if isinstance(latest, dict) else {}, gpus,
-                                   now=read_at, charts_at=self._charts_at)
-            self._catalog = (self._clock(), result)
+            latest = latest if isinstance(latest, dict) else {}
+            result = build_catalog(charts, latest, gpus, now=read_at, charts_at=self._charts_at)
+            self._catalog = (self._clock(), result, catalog_fresh_until(charts, latest, read_at))
             return result
+
+    def _catalog_valid(self, c: tuple | None) -> bool:
+        """The cached catalog serves for ``CATALOG_TTL``, but not past the moment one of its disks or mounts that
+        was current when read would count as stopped: from then on only a new allmetrics read can tell."""
+        return c is not None and self._clock() - c[0] < CATALOG_TTL and self.wall() <= c[2]
 
 
 def _dim_values(latest: dict, cid: str) -> dict[str, float]:
@@ -523,6 +534,22 @@ def _dim_values(latest: dict, cid: str) -> dict[str, float]:
         if isinstance(v, (int, float)):
             out[k] = float(v)
     return out
+
+
+def catalog_fresh_until(charts: dict[str, dict], latest: dict, read_at: float) -> float:
+    """The last wall time at which every disk and mount that allmetrics (read at ``read_at``) gave as current
+    still is: its last value plus ``stale_after``. Ages that came from the chart list instead (no
+    ``last_updated``) do not shorten it: a new allmetrics read would not change them."""
+    until = float("inf")
+    for cid, meta in charts.items():
+        if not cid.startswith(("disk.", "disk_space.")):
+            continue
+        entry = latest.get(cid)
+        raw = entry.get("last_updated") if isinstance(entry, dict) else None
+        t, stale = freshness(raw, meta.get("update_every"), read_at)
+        if t is not None and not stale:
+            until = min(until, t + stale_after(meta.get("update_every")))
+    return until
 
 
 def _latest_age(charts: dict[str, dict], latest: dict, cid: str, now: float, charts_at: float) -> dict:

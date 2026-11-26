@@ -775,6 +775,42 @@ def test_data_without_last_entry_uses_the_chart_list(client, fake):
     assert r["disk.sda"]["data"] == [] and (r["disk.sda"]["updated"], r["disk.sda"]["stale"]) == (NOW - 1, False)
 
 
+def test_data_measures_the_answers_last_entry_against_now(client, clock):
+    """The answer's own last_entry is measured when the answer is read, not when the cached chart list was."""
+    get_data(client, "system.load")                            # the chart list, read at NOW
+    clock.t += 59                                              # still cached; system.load's answer is unchanged
+    r = get_data(client, "system.load").json()["charts"]["system.load"]
+    assert r["updated"] == DATA_FIX["system.load"]["last_entry"] and r["stale"] is True
+
+
+def test_cached_catalog_does_not_outlive_a_current_mount(client, fake, clock):
+    """A mount current when the catalog was built (its last value 29 s old) stops: the cached catalog is not
+    served once that value would count as stopped; a new allmetrics read says so."""
+    fake.allmetrics["disk_space./data"]["last_updated"] = NOW - 29
+    cat = client.get("/api/system/catalog", headers=GOOD).json()
+    assert not {m["mount"]: m for m in cat["mounts"]}["/data"]["stale"]
+    clock.t += 1                                               # 30 s: still current, still the cached catalog
+    client.get("/api/system/catalog", headers=GOOD)
+    assert len(fake.paths("/api/v1/allmetrics")) == 1
+    clock.t += 1                                               # 31 s
+    cat = client.get("/api/system/catalog", headers=GOOD).json()
+    assert len(fake.paths("/api/v1/allmetrics")) == 2
+    mounts = {m["mount"]: m for m in cat["mounts"]}
+    assert (mounts["/data"]["updated"], mounts["/data"]["stale"]) == (NOW - 29, True)
+    assert not mounts["/"]["stale"]
+
+
+def test_catalog_ages_from_the_chart_list_keep_the_cache(client, fake, clock):
+    """Without allmetrics' last_updated a new read would tell nothing new: the catalog stays cached 60 s."""
+    for v in fake.allmetrics.values():
+        v.pop("last_updated", None)
+    client.get("/api/system/catalog", headers=GOOD)
+    clock.t += 59
+    client.get("/api/system/catalog", headers=GOOD)
+    assert len(fake.paths("/api/v1/allmetrics")) == 1
+    assert nd.catalog_fresh_until({}, {}, NOW) == float("inf")
+
+
 # --- a marked (slow) drive's row comes from the lane --------------------------------------------------
 
 LANE_SIZES = {"total": 4000 << 30, "used": 3000 << 30, "free": 900 << 30, "inodes_used": 7}
@@ -790,7 +826,7 @@ def with_lane(client, tmp_path, monkeypatch, mounted=True):
     monkeypatch.setattr(scan_mod, "mount_points", lambda *a: {"/srv/archive"} if mounted else set())
     cfg = StorageConfig(enabled=False, dir=st.dir, mounts=["/"], weekly=[], hour=4, cap_bytes=1 << 30,
                         slow=("/srv/archive",))
-    lane = SlowLane(st, ["/srv/archive"], present=lambda m: True, scope=lambda: ())
+    lane = SlowLane(st, ["/srv/archive"], present=lambda m: True, scope=lambda: (), clock=lambda: NOW)
     client.app.state.storage = StorageState(cfg, store=st, scheduler=None, lane=lane)
     return st, lane
 
@@ -825,6 +861,30 @@ def test_a_marked_drive_without_sizes_says_no_data(client, tmp_path, monkeypatch
     (row,) = [m for m in client.get("/api/system/catalog", headers=GOOD).json()["mounts"]
               if m["mount"] == "/srv/archive"]
     assert (row["updated"], row["stale"], row["total"], row["used"], row["avail"]) == (None, True, 0, 0, 0)
+
+
+def test_a_marked_drive_time_without_sizes_is_no_time(client, tmp_path, monkeypatch):
+    """A probe time with no sizes gives no "updated": there is no number it would date."""
+    st, lane = with_lane(client, tmp_path, monkeypatch)
+    lane.load()
+    lane.drives["/srv/archive"].sizes_at = NOW - 300
+    (row,) = [m for m in client.get("/api/system/catalog", headers=GOOD).json()["mounts"]
+              if m["mount"] == "/srv/archive"]
+    assert (row["updated"], row["stale"]) == (None, True)
+
+
+def test_a_marked_drive_with_old_sizes_is_stale(client, tmp_path, monkeypatch):
+    """Sizes a probe gave long ago are not current, though the drive is not silent."""
+    from panescope.routers.system import lane_sizes_max_age
+    st, lane = with_lane(client, tmp_path, monkeypatch)
+    bound = lane_sizes_max_age(lane)
+    assert bound == 2 * lane.sizes_every + lane.probe_timeout
+    for age, stale in ((int(bound), False), (int(bound) + 1, True), (7 * 24 * 3600, True)):
+        st.set_lane("/srv/archive", next_round=9_000, sizes=json.dumps(LANE_SIZES), sizes_at=NOW - age)
+        lane.load()
+        (row,) = [m for m in client.get("/api/system/catalog", headers=GOOD).json()["mounts"]
+                  if m["mount"] == "/srv/archive"]
+        assert (row["updated"], row["stale"]) == (NOW - age, stale), age
 
 
 def test_an_unmounted_marked_drive_has_no_row(client, tmp_path, monkeypatch):
