@@ -23,9 +23,16 @@ the scan database (``storage.sqlite``, tables ``PART_SCHEMA``):
 
 * a *round* starts with one queued folder, the mount (``start_round``);
 * ``--part --db DB --mount M --budget S`` is one short-lived process: it reads queued folders
-  breadth first (level by level), each folder's entries and their ``lstat`` with no descent, writes
-  each folder in one transaction and exits once ``S`` seconds have passed. A folder bigger than one
-  budget is written as far as it was read (its names in ``part_seen``) and continued by the next part;
+  breadth first (level by level), each folder's entries and their ``lstat`` with no descent, and
+  begins no new folder once ``S`` seconds have passed. A folder it has begun it reads to its end,
+  writing every ``PART_FLUSH_ENTRIES`` entries (their names in ``part_seen``, so a part killed inside
+  it loses little and the next part skips what was written), and prints a ``{"t":"progress",...}``
+  line at least every ``PART_PROGRESS_EVERY`` seconds while it reads;
+* a part takes the round's token when it starts (``part_rounds.parts``); a part whose token is no
+  longer the round's (a newer part started, or the round was dropped) writes nothing more and ends
+  as ``abandoned``. A part refuses (an error line, nothing written) when the mount is no longer the
+  one the round began on: not a mount point any more although it was one, or another device or root
+  inode (a plain folder, as in tests, is told apart by ``mounted`` = 0 and compared by device and inode);
 * the folder a part is reading is ``part_rounds.reading``; a folder given up (``give_up``, kind
   ``g``) is not read again and becomes a leaf like a denied folder;
 * ``--join --db DB --mount M --out FILE --scan-id N`` folds the round into the ordinary tree file
@@ -59,10 +66,13 @@ DENIED_PATHS_MAX = 200
 # slowly (100 ms per entry) a large count would leave minutes between two progress lines, and the
 # scheduler gives up a scan that reports nothing for 10 minutes.
 CHECK_EVERY_ENTRIES = 64
-# One part reads for this long, then writes and exits. Short enough that a hang is seen within a minute
-# (the lane kills a part past its budget plus a grace), long enough that the start of the process and
-# the database writes stay a small share of it.
+# A part begins no new folder once it has read for this long; a folder it has begun it reads to its end
+# (a folder listed again from its start by every part would barely move on a slow drive). Long enough
+# that the start of the process and the database writes stay a small share of a part.
 PART_BUDGET = 20.0
+# While it reads, a part prints a progress line at least this often (checked at every entry, skipped
+# ones included), so that silence, not the length of a part, tells a hung part from a slow folder.
+PART_PROGRESS_EVERY = 2.0
 # Entries one part keeps in memory before it writes them, also inside one folder: bounds the memory of a
 # huge folder and what a part killed in the middle of one loses.
 PART_FLUSH_ENTRIES = 5000
@@ -70,9 +80,10 @@ PART_FLUSH_ENTRIES = 5000
 PART_DB_WAIT = 30.0
 
 PART_SCHEMA = """
-CREATE TABLE IF NOT EXISTS part_rounds (mount TEXT PRIMARY KEY, started INTEGER NOT NULL, params TEXT NOT NULL,
-  dev INTEGER, reading INTEGER, parts INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS part_dirs (id INTEGER PRIMARY KEY, mount TEXT NOT NULL, parent INTEGER,
+CREATE TABLE IF NOT EXISTS part_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, mount TEXT NOT NULL UNIQUE,
+  started INTEGER NOT NULL, params TEXT NOT NULL, dev INTEGER, ino INTEGER, mounted INTEGER, reading INTEGER,
+  parts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS part_dirs (id INTEGER PRIMARY KEY AUTOINCREMENT, mount TEXT NOT NULL, parent INTEGER,
   idx INTEGER NOT NULL, depth INTEGER NOT NULL, name BLOB NOT NULL, path BLOB NOT NULL, size INTEGER,
   mtime INTEGER, state TEXT NOT NULL, files INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0,
   ftime INTEGER NOT NULL DEFAULT 0, sf_n INTEGER NOT NULL DEFAULT 0, sf_s INTEGER NOT NULL DEFAULT 0,
@@ -86,7 +97,11 @@ CREATE TABLE IF NOT EXISTS part_seen (dir INTEGER NOT NULL, name BLOB NOT NULL, 
   WITHOUT ROWID;
 """
 # The part tables came after schema 1 without raising it (as drive_state did): a release that does not
-# know them starts on the database and leaves them alone. ``part_dirs.state``: queued (also while being
+# know them starts on the database and leaves them alone. Row ids are never reused (AUTOINCREMENT), so a
+# part of a dropped round can never write into a later one. ``part_rounds.parts`` is also the token of
+# the part that holds the round: each part takes the next number, and every write of a part checks that
+# the round's number is still its own. ``dev``, ``ino`` and ``mounted`` (whether the mount was a mount
+# point in the mount table) are those of the round's first part. ``part_dirs.state``: queued (also while being
 # read), done, denied, gone (vanished before it was listed), gave_up. Names and paths are the raw bytes.
 # ``part_entries`` holds the entries whose order matters to the walk (files kept for the big-file list,
 # hard-linked files, mount and unreadable nodes); the other files of a folder are summed on its row.
@@ -486,8 +501,13 @@ class PartError(Exception):
     """A part or a join that cannot run: no round, a round not finished, a database that is missing."""
 
 
+class MountChanged(PartError):
+    """The mount is not the one the round began on (unmounted, or another drive mounted there)."""
+
+
 class _Abandoned(Exception):
-    """The folder being written is no longer queued (given up, or the round was dropped)."""
+    """The part no longer holds the round (a newer part took it, or the round was dropped), or the
+    folder being written is no longer queued (given up)."""
 
 
 class _Tx:
@@ -531,14 +551,14 @@ def start_round(conn: sqlite3.Connection, mount: str, params: Params | None = No
 def round_info(conn: sqlite3.Connection, mount: str) -> dict | None:
     """The round's progress: ``level`` (the depth being read, 0 = the mount), folders ``read``,
     ``left``, ``denied``, ``gave_up``, the folder being ``reading``, ``done`` when nothing is left."""
-    r = conn.execute("SELECT started, parts, reading, dev FROM part_rounds WHERE mount=?", (mount,)).fetchone()
+    r = conn.execute("SELECT started, parts, reading, id FROM part_rounds WHERE mount=?", (mount,)).fetchone()
     if r is None:
         return None
     counts = dict(conn.execute("SELECT state, COUNT(*) FROM part_dirs WHERE mount=? GROUP BY state", (mount,))
                   .fetchall())
     lvl = conn.execute("SELECT MIN(depth) FROM part_dirs WHERE mount=? AND state='queued'", (mount,)).fetchone()[0]
     left = counts.get("queued", 0)
-    return {"mount": mount, "started": r[0], "parts": r[1], "level": lvl, "left": left,
+    return {"mount": mount, "round": r[3], "started": r[0], "parts": r[1], "level": lvl, "left": left,
             "read": counts.get("done", 0), "denied": counts.get("denied", 0), "gave_up": counts.get("gave_up", 0),
             "gone": counts.get("gone", 0), "reading": _reading_path(conn, mount, r[2]), "done": left == 0}
 
@@ -637,12 +657,20 @@ class _Buf:
             self.entries.append((i, kind, raw, size, mt, ino))
 
 
-def _write(conn: sqlite3.Connection, row: tuple, buf: _Buf, state: str) -> None:
+def _held(c: sqlite3.Connection, tok: tuple[int, int, str]) -> None:
+    """Inside a write: the part's token must still be the round's, else nothing more is written."""
+    rid, n, mount = tok
+    if not c.execute("SELECT 1 FROM part_rounds WHERE id=? AND mount=? AND parts=?", (rid, mount, n)).fetchone():
+        raise _Abandoned(rid)
+
+
+def _write(conn: sqlite3.Connection, tok: tuple[int, int, str], row: tuple, buf: _Buf, state: str) -> None:
     did, mount, depth = row[0], row[1], row[3]
     with _Tx(conn) as c:
+        _held(c, tok)
         cur = c.execute("UPDATE part_dirs SET files=files+?, bytes=bytes+?, ftime=MAX(ftime, ?), sf_n=sf_n+?, "
-                        "sf_s=sf_s+?, errors=errors+?, next_idx=?, state=? WHERE id=? AND state='queued'",
-                        (buf.files, buf.bytes, buf.ftime, buf.sf_n, buf.sf_s, buf.errors, buf.idx, state, did))
+                        "sf_s=sf_s+?, errors=errors+?, next_idx=?, state=? WHERE id=? AND mount=? AND state='queued'",
+                        (buf.files, buf.bytes, buf.ftime, buf.sf_n, buf.sf_s, buf.errors, buf.idx, state, did, mount))
         if cur.rowcount != 1:
             raise _Abandoned(did)
         if state in ("gone", "denied"):
@@ -663,24 +691,25 @@ def _write(conn: sqlite3.Connection, row: tuple, buf: _Buf, state: str) -> None:
     buf.reset()
 
 
-def _read_folder(conn: sqlite3.Connection, row: tuple, p: Params, below: set[str], dev: int,
-                 clock: Callable[[], float], deadline: float) -> tuple[int, bool]:
-    """Read one queued folder until it ends or the deadline passes (after one new entry at least).
-    Returns ``(entries read, finished)``."""
+def _read_folder(conn: sqlite3.Connection, tok: tuple[int, int, str], row: tuple, p: Params, below: set[str],
+                 dev: int, tick: Callable[[str, int, int], None]) -> int:
+    """Read one queued folder to its end, writing every ``PART_FLUSH_ENTRIES`` entries; ``tick(path,
+    read, skipped)`` at every entry. Returns the entries read."""
     did, _, raw_path, _, next_idx = row
     path = os.fsdecode(raw_path)
     skip = ({os.fsdecode(n) for (n,) in conn.execute("SELECT name FROM part_seen WHERE dir=?", (did,))}
             if next_idx else set())
     buf = _Buf(next_idx)
+    tick(path, 0, 0)
     try:
         it = os.scandir(path)
     except FileNotFoundError:
-        _write(conn, row, buf, "gone")
-        return 0, True
+        _write(conn, tok, row, buf, "gone")
+        return 0
     except OSError:
-        _write(conn, row, buf, "denied")
-        return 0, True
-    new = 0
+        _write(conn, tok, row, buf, "denied")
+        return 0
+    new = skipped = 0
     with it:
         while True:
             try:
@@ -691,42 +720,68 @@ def _read_folder(conn: sqlite3.Connection, row: tuple, p: Params, below: set[str
                 buf.errors += 1
                 break
             if skip and e.name in skip:
+                skipped += 1
+                tick(path, new, skipped)
                 continue
             ev = _entry(e, path, below, dev)
+            tick(path, new, skipped)
             if ev is None:
                 continue
             buf.add(ev, path, p)
             new += 1
-            if clock() >= deadline:
-                _write(conn, row, buf, "queued")
-                return new, False
             if len(buf.names) >= PART_FLUSH_ENTRIES:
-                _write(conn, row, buf, "queued")
-    _write(conn, row, buf, "done")
-    return new, True
+                _write(conn, tok, row, buf, "queued")
+    _write(conn, tok, row, buf, "done")
+    return new
+
+
+def _take(conn: sqlite3.Connection, mount: str, root_st: os.stat_result, is_mount: bool) -> tuple[tuple, Params]:
+    """Take the round's token; refuse (nothing written) when the mount is not the round's."""
+    with _Tx(conn) as c:
+        r = c.execute("SELECT id, parts, params, dev, ino, mounted FROM part_rounds WHERE mount=?",
+                      (mount,)).fetchone()
+        if r is None:
+            raise PartError(f"no round for {mount}")
+        rid, n, params, dev, ino, mounted = r
+        if dev is None:
+            c.execute("UPDATE part_rounds SET dev=?, ino=?, mounted=? WHERE id=?",
+                      (root_st.st_dev, root_st.st_ino, int(is_mount), rid))
+        elif (mounted and not is_mount) or (dev, ino) != (root_st.st_dev, root_st.st_ino):
+            raise MountChanged(f"{mount} is not the drive its round began on"
+                               + (" (not a mount point now)" if mounted and not is_mount else ""))
+        c.execute("UPDATE part_rounds SET parts=? WHERE id=?", (n + 1, rid))
+        c.execute("UPDATE part_dirs SET size=?, mtime=? WHERE mount=? AND parent IS NULL AND size IS NULL",
+                  (root_st.st_blocks * 512, int(root_st.st_mtime), mount))
+    return (rid, n + 1, mount), Params(**json.loads(params))
 
 
 def run_part(db_path: str, mount: str, *, budget: float = PART_BUDGET, stdout: TextIO | None = None,
-             clock: Callable[[], float] = time.monotonic, mounts_below: set[str] | None = None) -> dict:
-    """One part: read queued folders, breadth first, until ``budget`` seconds have passed (the first
-    folder is always begun). Prints and returns ``{"t": "part", ...}``."""
+             clock: Callable[[], float] = time.monotonic, mounts_below: set[str] | None = None,
+             mount_table: set[str] | None = None) -> dict:
+    """One part: read queued folders, breadth first, and begin none once ``budget`` seconds have passed
+    (the first folder is always begun, a begun folder is read to its end). Prints progress lines and
+    returns (and prints) ``{"t": "part", ...}``. ``mount_table``: the mount points (default: read)."""
     out = stdout or sys.stdout
     t0 = clock()
     deadline = t0 + budget
     conn = part_db(db_path)
+    folders = entries = 0
+    last_line = t0
+
+    def tick(path: str, read: int, skipped: int) -> None:
+        nonlocal last_line
+        now = clock()
+        if now - last_line >= PART_PROGRESS_EVERY:
+            last_line = now
+            _emit(out, {"t": "progress", "path": safe_name(path), "read": read, "skipped": skipped,
+                        "folders": folders, "entries": entries + read})
+
     try:
-        r = conn.execute("SELECT params FROM part_rounds WHERE mount=?", (mount,)).fetchone()
-        if r is None:
-            raise PartError(f"no round for {mount}")
-        p = Params(**json.loads(r[0]))
-        below = nested_mounts(mount, mount_points()) if mounts_below is None else mounts_below
+        points = mount_points() if mount_table is None else mount_table
+        below = nested_mounts(mount, points) if mounts_below is None else mounts_below
         root_st = os.lstat(mount)        # the device of this mounting (a drive mounted again gets a new one)
-        dev = root_st.st_dev
-        with _Tx(conn) as c:
-            c.execute("UPDATE part_rounds SET dev=?, parts=parts+1 WHERE mount=?", (dev, mount))
-            c.execute("UPDATE part_dirs SET size=?, mtime=? WHERE mount=? AND parent IS NULL AND size IS NULL",
-                      (root_st.st_blocks * 512, int(root_st.st_mtime), mount))
-        folders = entries = 0
+        tok, p = _take(conn, mount, root_st, os.path.normpath(mount) in points)
+        rid, n = tok[0], tok[1]
         last: int | None = None
         abandoned = False
         try:
@@ -736,22 +791,24 @@ def run_part(db_path: str, mount: str, *, budget: float = PART_BUDGET, stdout: T
                 if row is None or (last is not None and clock() >= deadline):
                     break
                 last = row[0]
-                conn.execute("UPDATE part_rounds SET reading=? WHERE mount=?", (last, mount))
-                n, finished = _read_folder(conn, row, p, below, dev, clock, deadline)
-                entries += n
-                if not finished:
-                    break
+                cur = conn.execute("UPDATE part_rounds SET reading=? WHERE id=? AND parts=?", (last, rid, n))
+                if cur.rowcount != 1:
+                    raise _Abandoned(rid)
+                entries += _read_folder(conn, tok, row, p, below, root_st.st_dev, tick)
                 folders += 1
         except _Abandoned:
             abandoned = True
         if last is not None:
-            conn.execute("UPDATE part_rounds SET reading=NULL WHERE mount=? AND reading=?", (mount, last))
+            conn.execute("UPDATE part_rounds SET reading=NULL WHERE id=? AND parts=? AND reading=?", (rid, n, last))
         info = round_info(conn, mount)
+        if info is not None and info["round"] != rid:
+            info = None
     finally:
         conn.close()
     res = {"t": "part", "mount": mount, "folders": folders, "entries": entries,
            "left": info["left"] if info else 0, "level": info["level"] if info else None,
-           "done": bool(info and info["done"]), "abandoned": abandoned, "wall_s": round(clock() - t0, 3)}
+           "done": bool(info and info["done"] and not abandoned), "abandoned": abandoned,
+           "wall_s": round(clock() - t0, 3)}
     _emit(out, res)
     return res
 
@@ -870,7 +927,10 @@ def main(argv: list[str] | None = None) -> int:
             params = Params(a.min_dir, a.min_file, a.keep_depth, a.max_dirs, a.max_files)
             run(a.mount, a.out, a.scan_id, params=params, progress_every=a.progress_every)
     except (OSError, PartError, sqlite3.Error) as e:
-        _emit(sys.stdout, {"t": "error", "error": f"{type(e).__name__}: {e}"[:500]})
+        line = {"t": "error", "error": f"{type(e).__name__}: {e}"[:500]}
+        if isinstance(e, MountChanged):
+            line["mount_changed"] = True
+        _emit(sys.stdout, line)
         return 1
     return 0
 

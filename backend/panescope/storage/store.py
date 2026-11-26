@@ -463,5 +463,6 @@ class Store:
     def _vacuum(self) -> None:
         with self._lock:
             c = self._c()
-            c.execute("PRAGMA incremental_vacuum")
+            # the pragma frees one page per step: read it to its end, or it gives back a single page
+            c.execute("PRAGMA incremental_vacuum").fetchall()
             c.execute("PRAGMA wal_checkpoint(TRUNCATE)")

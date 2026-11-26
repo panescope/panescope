@@ -4,7 +4,6 @@ The rule under test: a round read as many small parts and joined equals one ordi
 same folder, whatever the budget and wherever a part ends."""
 import gzip
 import io
-import itertools
 import json
 import os
 import shutil
@@ -128,15 +127,45 @@ def test_one_large_part_equals_one_pass(st, drive):
     assert root["f"] > 140
 
 
-def test_parts_of_one_entry_each_equal_one_pass(st, drive):
-    """Budget 0: every part ends after its first new entry, so every folder with entries spans parts."""
+def killed_parts(st, mount, below, *, budget=0, limit=100_000):
+    """Parts until the round is done, each run until ``Killed`` ends it (or it ends by itself)."""
+    n = 0
+    for n in range(1, limit + 1):
+        try:
+            res = scan.run_part(str(st.db_path), mount, budget=budget, stdout=io.StringIO(), mounts_below=below)
+        except Killed:
+            continue
+        if res["done"]:
+            return n
+    raise AssertionError("the round did not finish")
+
+
+def test_parts_killed_after_every_write_equal_one_pass(st, drive, monkeypatch):
+    """Every part is killed right after its first write inside a folder, so every folder with entries
+    is read by as many parts as it has entries, each skipping what the earlier ones wrote."""
+    monkeypatch.setattr(scan, "PART_FLUSH_ENTRIES", 1)
+    real = scan._write
+
+    def write_then_die(conn, tok, row, buf, state):
+        real(conn, tok, row, buf, state)
+        if state == "queued":
+            raise Killed
+
+    monkeypatch.setattr(scan, "_write", write_then_die)
     st.start_round(str(drive), P)
-    res = rounds(st, str(drive), budget=0, below=nested(drive))
-    assert all(r["entries"] <= 1 for r in res)
-    assert len(res) > 150
+    assert killed_parts(st, str(drive), nested(drive)) > 150
+    monkeypatch.undo()
     assert_same(st, str(drive), nested(drive))
     with st._lock:
         assert st._c().execute("SELECT COUNT(*) FROM part_seen").fetchone()[0] == 0
+
+
+def test_budget_zero_reads_one_whole_folder_per_part(st, drive):
+    st.start_round(str(drive), P)
+    res = rounds(st, str(drive), budget=0, below=nested(drive))
+    assert [r["folders"] for r in res] == [1] * len(res)
+    assert res[0]["entries"] == len(os.listdir(drive))
+    assert_same(st, str(drive), nested(drive))
 
 
 def test_parts_of_one_folder_each_equal_one_pass(st, drive, monkeypatch):
@@ -179,7 +208,7 @@ def test_breadth_first_level_by_level(st, drive):
     st.start_round(str(drive), P)
     levels = [r["level"] for r in rounds(st, str(drive), budget=0, below=nested(drive))]
     seen = [lv for lv in levels if lv is not None]
-    assert seen == sorted(seen) and seen[0] == 0 and seen[-1] >= 3
+    assert seen == sorted(seen) and seen[0] == 1 and seen[-1] >= 3
 
 
 class Killed(BaseException):
@@ -257,9 +286,9 @@ def test_flush_constant_bounds_one_folder_in_memory(st, tmp_path, monkeypatch):
     writes = []
     real = scan._write
 
-    def spy(conn, row, buf, state):
+    def spy(conn, tok, row, buf, state):
         writes.append((len(buf.names), state))
-        return real(conn, row, buf, state)
+        return real(conn, tok, row, buf, state)
 
     monkeypatch.setattr(scan, "_write", spy)
     st.start_round(str(r), P)
@@ -268,18 +297,126 @@ def test_flush_constant_bounds_one_folder_in_memory(st, tmp_path, monkeypatch):
     assert 1000 <= scan.PART_FLUSH_ENTRIES <= 50_000
 
 
-def test_part_budget_constant_is_the_default(st, tmp_path):
-    """A clock that moves one second per reading: a part with the default budget stops after it."""
-    r = tmp_path / "flat"
-    r.mkdir()
+class SlowDrive:
+    """``os.scandir`` on a drive where every folder opened costs ``open_cost`` seconds and every entry
+    listed ``entry_cost``, on a fake clock; ``die_at``: (path, n) raises ``Killed`` at that entry."""
+
+    def __init__(self, open_cost=0.0, entry_cost=0.0, die_at=None):
+        self.now, self.open_cost, self.entry_cost, self.die_at = 0.0, open_cost, entry_cost, die_at
+        self.real = os.scandir
+
+    def clock(self):
+        return self.now
+
+    def __call__(self, path):
+        self.now += self.open_cost
+        drive = self
+
+        class It:
+            def __init__(self):
+                self._it, self._n = drive.real(path), 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self._it.close()
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                e = next(self._it)
+                self._n += 1
+                drive.now += drive.entry_cost
+                if drive.die_at and drive.die_at == (os.fspath(path), self._n):
+                    drive.die_at = None
+                    raise Killed
+                return e
+
+        return It()
+
+
+class Lines(io.StringIO):
+    """The part's stdout, with the fake time of each line."""
+
+    def __init__(self, drive):
+        super().__init__()
+        self.drive, self.at = drive, []
+
+    def write(self, s):
+        self.at.append((self.drive.now, json.loads(s)))
+        return super().write(s)
+
+
+def test_part_budget_constant_is_the_default(st, tmp_path, monkeypatch):
+    """Each folder takes one second to open: a part with the default budget begins no folder after it."""
+    r = tmp_path / "many"
     for i in range(100):
-        (r / f"e{i}").touch()
+        (r / f"d{i:03d}").mkdir(parents=True)
+    drive = SlowDrive(open_cost=1.0)
+    monkeypatch.setattr(scan.os, "scandir", drive)
     st.start_round(str(r), P)
-    ticks = itertools.count()
-    res = scan.run_part(str(st.db_path), str(r), stdout=io.StringIO(), mounts_below=set(),
-                        clock=lambda: float(next(ticks)))
-    assert not res["done"] and res["entries"] == int(scan.PART_BUDGET)    # one reading per entry from t=1
+    res = scan.run_part(str(st.db_path), str(r), stdout=io.StringIO(), mounts_below=set(), clock=drive.clock)
+    assert not res["done"] and res["folders"] == int(scan.PART_BUDGET)
     assert 5 <= scan.PART_BUDGET <= 60          # well inside the scheduler's 10-minute stall rule
+
+
+def test_a_folder_longer_than_the_budget_is_read_in_one_part_with_progress_lines(st, tmp_path, monkeypatch):
+    """5000 entries at 10 ms each (50 s, the budget is 20 s): one part reads the folder to its end, about
+    one pass of time, and prints a progress line at least every PART_PROGRESS_EVERY seconds."""
+    r = tmp_path / "slow"
+    big = r / "big"
+    big.mkdir(parents=True)
+    for i in range(5000):
+        (big / f"e{i}").touch()
+    drive = SlowDrive(entry_cost=0.01)
+    monkeypatch.setattr(scan.os, "scandir", drive)
+    st.start_round(str(r), P)
+    parts, out = 0, None
+    while True:
+        parts += 1
+        out = Lines(drive)
+        t0 = drive.now
+        res = scan.run_part(str(st.db_path), str(r), budget=20, stdout=out, mounts_below=set(), clock=drive.clock)
+        if res["done"]:
+            break
+    assert parts == 1 and res["entries"] == 5001
+    assert 50.0 <= drive.now <= 50.1
+    progress = [o for _, o in out.at if o["t"] == "progress"]
+    assert progress and all(o["path"] == str(big) for o in progress)
+    assert [o["read"] for o in progress] == sorted(o["read"] for o in progress)
+    times = [t0] + [t for t, _ in out.at]
+    assert max(b - a for a, b in zip(times, times[1:])) <= scan.PART_PROGRESS_EVERY + 0.011
+    assert len(progress) >= 50.0 / scan.PART_PROGRESS_EVERY - 2
+
+
+def test_a_part_after_a_kill_skips_what_was_written_and_prints_progress_while_it_skips(st, tmp_path,
+                                                                                         monkeypatch):
+    monkeypatch.setattr(scan, "PART_FLUSH_ENTRIES", 1000)
+    r = tmp_path / "slow"
+    big = r / "big"
+    big.mkdir(parents=True)
+    for i in range(3000):
+        (big / f"e{i}").touch()
+    drive = SlowDrive(entry_cost=0.01, die_at=(str(big), 2500))
+    monkeypatch.setattr(scan.os, "scandir", drive)
+    st.start_round(str(r), P)
+    scan.run_part(str(st.db_path), str(r), budget=0, stdout=io.StringIO(), mounts_below=set(), clock=drive.clock)
+    with pytest.raises(Killed):
+        scan.run_part(str(st.db_path), str(r), budget=20, stdout=io.StringIO(), mounts_below=set(),
+                      clock=drive.clock)
+    assert st.round_reading(str(r)) == str(big)
+    out = Lines(drive)
+    t0 = drive.now
+    res = scan.run_part(str(st.db_path), str(r), budget=20, stdout=out, mounts_below=set(), clock=drive.clock)
+    assert res["done"] and res["entries"] == 1000              # 2000 written before the kill, skipped now
+    skipping = [o for _, o in out.at if o["t"] == "progress" and o["read"] == 0]
+    assert skipping and skipping[-1]["skipped"] >= 1800
+    times = [t0] + [t for t, _ in out.at]
+    assert max(b - a for a, b in zip(times, times[1:])) <= scan.PART_PROGRESS_EVERY + 0.011
+    monkeypatch.undo()
+    assert_same(st, str(r), set())
 
 
 def test_hard_links_across_parts_count_once(st, tmp_path):
@@ -325,16 +462,19 @@ def test_folder_that_changes_after_a_part_began_it(st, drive, monkeypatch, chang
     real = os.scandir
     large = drive / "large"
     blocked = []
+    kill = [True]
 
     class Sorted:
         """Listings in reverse name order (the large folder lists "sub" and "huge.bin" first), for the
-        parts and the reference pass alike."""
+        parts and the reference pass alike; the first part in the large folder dies at its third entry."""
 
         def __init__(self, path):
-            if blocked and os.fspath(path) == str(large):
+            self._large = isinstance(path, str) and path == str(large)     # rmtree lists by descriptor
+            if blocked and self._large:
                 raise PermissionError(13, "denied", str(large))
             with real(path) as it:
                 self._es = iter(sorted(it, key=lambda e: e.name, reverse=True))
+            self._n = 0
 
         def __enter__(self):
             return self
@@ -346,18 +486,21 @@ def test_folder_that_changes_after_a_part_began_it(st, drive, monkeypatch, chang
             return self
 
         def __next__(self):
+            self._n += 1
+            if self._large and kill[0] and self._n == 3:
+                kill[0] = False
+                raise Killed
             return next(self._es)
 
+    monkeypatch.setattr(scan, "PART_FLUSH_ENTRIES", 1)
     monkeypatch.setattr(scan.os, "scandir", Sorted)
     st.start_round(str(drive), P)
     raw = os.fsencode(str(large))
-    for _ in range(2000):                         # until two entries of the large folder are written
-        rounds(st, str(drive), budget=0, below=nested(drive), limit=1)
-        with st._lock:
-            r = st._c().execute("SELECT id, next_idx FROM part_dirs WHERE path=?", (raw,)).fetchone()
-        if r and r[1] >= 2:
-            break
-    lid = r[0]
+    with pytest.raises(Killed):                   # two entries of the large folder are written
+        rounds(st, str(drive), budget=0, below=nested(drive))
+    with st._lock:
+        lid, nxt = st._c().execute("SELECT id, next_idx FROM part_dirs WHERE path=?", (raw,)).fetchone()
+    assert nxt == 2
     with st._lock:                                # what was read of it: a folder found in it, a big file
         c = st._c()
         assert c.execute("SELECT COUNT(*) FROM part_dirs WHERE parent=?", (lid,)).fetchone()[0] == 1
@@ -558,17 +701,25 @@ def test_gave_up_folder_is_a_node_of_its_own_and_the_rest_is_complete(st, drive,
     assert not node["has_children"]
 
 
-def test_give_up_drops_the_folders_found_in_it(st, drive):
+def test_give_up_drops_the_folders_found_in_it(st, drive, monkeypatch):
     large = str(drive / "large")
+    found = "SELECT d.id FROM part_dirs d JOIN part_dirs p ON p.id = d.parent WHERE p.path=?"
+    real = scan._write
+
+    def write(conn, tok, row, buf, state):        # killed once a write of the large folder holds "sub"
+        real(conn, tok, row, buf, state)
+        if state == "queued" and conn.execute(found, (os.fsencode(large),)).fetchone():
+            raise Killed
+
+    monkeypatch.setattr(scan, "PART_FLUSH_ENTRIES", 1)
+    monkeypatch.setattr(scan, "_write", write)
     st.start_round(str(drive), P)
-    for _ in range(2000):                        # one entry per part until the large folder's "sub" is found
-        rounds(st, str(drive), budget=0, below=nested(drive), limit=1)
-        with st._lock:
-            r = st._c().execute("SELECT d.id FROM part_dirs d JOIN part_dirs p ON p.id = d.parent "
-                                "WHERE p.path=?", (os.fsencode(large),)).fetchone()
-        if r:
-            break
-    assert r and st.round_reading(str(drive)) is None       # a part that ended on its budget hung on nothing
+    with pytest.raises(Killed):
+        rounds(st, str(drive), budget=0, below=nested(drive))
+    monkeypatch.undo()
+    with st._lock:
+        r = st._c().execute(found, (os.fsencode(large),)).fetchone()
+    assert r and st.round_reading(str(drive)) == large
     assert st.give_up_folder(str(drive), large) == large
     with st._lock:
         assert st._c().execute("SELECT COUNT(*) FROM part_dirs WHERE id=?", (r[0],)).fetchone()[0] == 0
@@ -577,13 +728,17 @@ def test_give_up_drops_the_folders_found_in_it(st, drive):
     assert child(root, "large")["k"] == "g"
 
 
-def test_give_up_by_path_and_unknown(st, drive):
+def test_give_up_by_path_and_unknown(st, drive, monkeypatch):
     st.start_round(str(drive), P)
     rounds(st, str(drive), budget=3600, below=nested(drive), limit=1)
     assert st.give_up_folder(str(drive), str(drive / "nope")) is None
     st.drop_round(str(drive))
     st.start_round(str(drive), P)
-    scan.run_part(str(st.db_path), str(drive), budget=0, stdout=io.StringIO(), mounts_below=nested(drive))
+    monkeypatch.setattr(scan, "PART_FLUSH_ENTRIES", 1)
+    monkeypatch.setattr(scan.os, "scandir", SlowDrive(die_at=(str(drive), 3)))
+    with pytest.raises(Killed):
+        scan.run_part(str(st.db_path), str(drive), budget=0, stdout=io.StringIO(), mounts_below=nested(drive))
+    monkeypatch.undo()
     assert st.give_up_folder(str(drive), str(drive)) == str(drive)   # the root, begun and not finished
     assert st.round_info(str(drive))["done"]
     root, s = joined(st, str(drive))
@@ -633,6 +788,248 @@ def test_a_part_that_wakes_after_its_folder_was_given_up_writes_nothing(st, driv
     assert child(root, "large")["k"] == "g"
 
 
+# --- one part at a time, on its own round and its own drive -----------------------------------------
+
+def test_two_parts_at_once_the_older_writes_nothing_more(st, drive, monkeypatch):
+    """A part that outlived a restart of the service, and the new service's part beside it."""
+    real = os.scandir
+    root = str(drive)
+    started = []
+
+    class Overtaken:
+        def __init__(self, path):
+            self._it, self._n, self._root = real(path), 0, os.fspath(path) == root
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self._n += 1
+            if self._root and self._n == 4 and not started:
+                started.append(True)            # the second part, while the first is inside the root
+                started.append(scan.run_part(str(st.db_path), root, budget=0, stdout=io.StringIO(),
+                                             mounts_below=nested(drive)))
+            return next(self._it)
+
+    monkeypatch.setattr(scan, "PART_FLUSH_ENTRIES", 2)    # the older part has written before it is overtaken
+    monkeypatch.setattr(scan.os, "scandir", Overtaken)
+    st.start_round(root, P)
+    first = scan.run_part(str(st.db_path), root, budget=3600, stdout=io.StringIO(), mounts_below=nested(drive))
+    monkeypatch.undo()
+    second = started[1]
+    assert second["folders"] == 1 and not second["abandoned"]
+    assert first["abandoned"] and first["folders"] == 0 and not first["done"]
+    assert st.round_info(root)["parts"] == 2
+    rounds(st, root, budget=3600, below=nested(drive))
+    assert_same(st, root, nested(drive))
+
+
+def test_a_stale_part_never_writes_into_a_later_round(st, tmp_path, monkeypatch):
+    """Drive A's part is held inside its folder; A's round is dropped and B's started; A wakes."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    for i in range(20):
+        mkfile(a / f"f{i}", 1 * KIB)
+    for i in range(5):
+        mkfile(b / f"f{i}", 1 * KIB)
+    mkfile(b / "s" / "x", 1 * KIB)
+    real = os.scandir
+    ids = []
+
+    class Held:
+        def __init__(self, path):
+            self._it, self._n, self._a = real(path), 0, os.fspath(path) == str(a)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a_):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self._n += 1
+            if self._a and self._n == 5:
+                with st._lock:
+                    ids.append(st._c().execute("SELECT MAX(id) FROM part_dirs").fetchone()[0])
+                st.drop_round(str(a))
+                st.start_round(str(b), P)
+                with st._lock:
+                    ids.append(st._c().execute("SELECT MIN(id) FROM part_dirs").fetchone()[0])
+            return next(self._it)
+
+    monkeypatch.setattr(scan.os, "scandir", Held)
+    st.start_round(str(a), P)
+    res = scan.run_part(str(st.db_path), str(a), budget=3600, stdout=io.StringIO(), mounts_below=set())
+    monkeypatch.undo()
+    assert res["abandoned"] and not res["done"]
+    assert ids[1] > ids[0]                                 # ids of a dropped round are never given again
+    assert st.round_info(str(b))["parts"] == 0 and st.round_info(str(a)) is None
+    with st._lock:
+        assert st._c().execute("SELECT COUNT(*) FROM part_dirs").fetchone()[0] == 1
+    rounds(st, str(b), budget=3600, below=set())
+    assert_same(st, str(b), set())
+
+
+def test_a_part_refuses_a_mount_that_is_not_the_rounds(st, tmp_path, monkeypatch):
+    m = tmp_path / "drive"
+    for i in range(3):
+        mkfile(m / f"a{i}" / "b" / "data", 10 * KIB)
+    st.start_round(str(m), P)
+    run = lambda **kw: scan.run_part(str(st.db_path), str(m), budget=0, stdout=io.StringIO(), mounts_below=set(),
+                                     **kw)
+    run(mount_table={str(m)})                             # the first part: a mount point in the table
+    before = st.round_info(str(m))
+    with st._lock:
+        dump = list(st._c().iterdump())
+
+    def unchanged():
+        assert st.round_info(str(m)) == before
+        with st._lock:
+            assert list(st._c().iterdump()) == dump
+
+    with pytest.raises(scan.MountChanged):                # unmounted: no longer in the mount table
+        run(mount_table=set())
+    unchanged()
+    real = os.lstat
+
+    def other_dev(p, *a, **k):
+        s = real(p, *a, **k)
+        if os.fspath(p) != str(m):
+            return s
+        return os.stat_result((s.st_mode, s.st_ino, s.st_dev + 1, s.st_nlink, s.st_uid, s.st_gid, s.st_size,
+                               int(s.st_atime), int(s.st_mtime), int(s.st_ctime)))
+
+    monkeypatch.setattr(scan.os, "lstat", other_dev)      # another drive mounted there
+    with pytest.raises(scan.MountChanged):
+        run(mount_table={str(m)})
+    monkeypatch.undo()
+    unchanged()
+    os.rename(m, tmp_path / "elsewhere")                  # the folder replaced by an empty one
+    m.mkdir()
+    with pytest.raises(scan.MountChanged):
+        run(mount_table={str(m)})
+    unchanged()
+    p = subprocess.run([sys.executable, "-I", SCAN_PY, "--part", "--db", str(st.db_path), "--mount", str(m)],
+                       capture_output=True, text=True, timeout=60)
+    line = json.loads(p.stdout)
+    assert p.returncode == 1 and line["t"] == "error" and line["mount_changed"] is True
+    unchanged()
+
+
+def test_a_round_on_a_plain_folder_is_told_apart_from_a_mount(st, tmp_path):
+    """Not a mount point at its first part (tests, a folder): the mount table is not asked again; the
+    device and the root's inode still are."""
+    m = tmp_path / "plain"
+    mkfile(m / "x" / "f", 1 * KIB)
+    st.start_round(str(m), P)
+    scan.run_part(str(st.db_path), str(m), budget=0, stdout=io.StringIO(), mounts_below=set(), mount_table=set())
+    with st._lock:
+        assert st._c().execute("SELECT mounted FROM part_rounds").fetchone()[0] == 0
+    rounds(st, str(m), budget=3600, below=set())
+    assert_same(st, str(m), set())
+
+
+def test_a_file_that_cannot_be_stated_counts_as_an_error_in_the_join(st, tmp_path, monkeypatch):
+    r = tmp_path / "errs"
+    mkfile(r / "d" / "bad", 1 * KIB)
+    mkfile(r / "d" / "good", 1 * KIB)
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, e):
+            self._e, self.name = e, e.name
+
+        def is_dir(self, follow_symlinks=True):
+            return self._e.is_dir(follow_symlinks=follow_symlinks)
+
+        def stat(self, follow_symlinks=True):
+            if self.name == "bad":
+                raise PermissionError(13, "denied")
+            return self._e.stat(follow_symlinks=follow_symlinks)
+
+    class Wrap:
+        def __init__(self, path):
+            self._it = real(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return Entry(next(self._it))
+
+    monkeypatch.setattr(scan.os, "scandir", Wrap)
+    st.start_round(str(r), P)
+    rounds(st, str(r), budget=0, below=set())
+    _, want = walk(str(r), params=P, mounts_below=set())
+    _, got = joined(st, str(r))
+    assert want.errors == 1 and got.errors == 1
+    assert_same(st, str(r), set())
+
+
+def test_an_error_in_the_middle_of_a_listing_counts_as_in_one_pass(st, tmp_path, monkeypatch):
+    r = tmp_path / "errs"
+    for i in range(6):
+        mkfile(r / "d" / f"f{i}", 1 * KIB)
+    real = os.scandir
+    broken = str(r / "d")
+
+    class Breaks:
+        def __init__(self, path):
+            self._it, self._n, self._b = real(path), 0, os.fspath(path) == broken
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self._n += 1
+            if self._b and self._n == 3:
+                raise OSError(5, "Input/output error")
+            return next(self._it)
+
+    monkeypatch.setattr(scan.os, "scandir", Breaks)
+    st.start_round(str(r), P)
+    rounds(st, str(r), budget=0, below=set())
+    _, want = walk(str(r), params=P, mounts_below=set())
+    _, got = joined(st, str(r))
+    assert want.errors == 1 and got.errors == 1 and got.files == want.files == 2
+    assert_same(st, str(r), set())
+
+
+def test_drop_round_gives_the_space_back_at_once(tmp_path):
+    r = tmp_path / "many"
+    for i in range(1500):
+        (r / f"dir-with-a-long-name-{i:04d}").mkdir(parents=True)
+    s = Store(tmp_path / "s", clock=lambda: NOW)
+    s.open()
+    s.start_round(str(r), P)
+    rounds(s, str(r), budget=3600, below=set())
+    s.housekeeping(NOW)
+    full = s.dir_bytes()
+    s.drop_round(str(r))                                 # no housekeeping after it
+    assert s.dir_bytes() < full - 100_000
+    s.close()
+
+
 # --- the store: schema, start-up, housekeeping, cap ----------------------------------------------
 
 def test_round_info_and_store_interface(st, drive):
@@ -641,6 +1038,8 @@ def test_round_info_and_store_interface(st, drive):
     assert st.start_round(m, P) is True
     assert st.start_round(m, P) is False
     info = st.round_info(m)
+    rid = info.pop("round")
+    assert isinstance(rid, int)
     assert info == {"mount": m, "started": NOW, "parts": 0, "level": 0, "left": 1, "read": 0, "denied": 0,
                     "gave_up": 0, "gone": 0, "reading": None, "done": False}
     scan.run_part(str(st.db_path), m, budget=3600, stdout=io.StringIO(), mounts_below=nested(drive))
