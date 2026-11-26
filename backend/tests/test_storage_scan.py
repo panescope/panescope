@@ -186,6 +186,56 @@ def test_other_device_not_crossed(tmp_path, monkeypatch):
     assert root["s"] < 300 * KIB
 
 
+def test_nested_mount_point_known_by_path_is_never_stated(tmp_path, monkeypatch):
+    """A drive mounted below the scanned one may not answer: its mount point is never stat'ed, nor its
+    entry asked whether it is a directory (the answer may need a stat), nor listed."""
+    r = tmp_path / "m"
+    mkfile(r / "share" / "f", 300 * KIB)
+    mkfile(r / "keep" / "f", 1 * KIB)
+    nested = str(r / "share")
+    real = os.scandir
+    touched = []
+
+    class Entry:
+        def __init__(self, e):
+            self._e, self.name, self.path = e, e.name, e.path
+
+        def is_dir(self, follow_symlinks=True):
+            if self.path == nested:
+                touched.append("is_dir")
+            return self._e.is_dir(follow_symlinks=follow_symlinks)
+
+        def stat(self, follow_symlinks=True):
+            if self.path == nested:
+                touched.append("stat")
+            return self._e.stat(follow_symlinks=follow_symlinks)
+
+    class Wrap:
+        def __init__(self, path):
+            if os.fspath(path) == nested:
+                touched.append("scandir")
+            self._it = real(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._it.close()
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return Entry(next(self._it))
+
+    monkeypatch.setattr(scan.os, "scandir", Wrap)
+    root, _ = walk(str(r), params=TINY, mounts_below={nested})
+    assert touched == []
+    share = child(root, "share")
+    assert share["k"] == "m" and share["s"] == 0 and share["t"] == 0 and "c" not in share
+    assert root["d"] == 2 and root["s"] < 300 * KIB
+
+
 @pytest.fixture
 def locked(tmp_path):
     r = tmp_path / "m"

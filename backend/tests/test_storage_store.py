@@ -195,3 +195,59 @@ def test_schema_version_mismatch(tmp_path):
     with pytest.raises(RuntimeError):
         Store(tmp_path / "s").open()
     assert os.path.exists(tmp_path / "s" / "storage.sqlite")
+
+
+# --- drive_state: a table added without raising the schema version --------------------------------
+
+OLD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY, mount TEXT NOT NULL, status TEXT NOT NULL,
+  reason TEXT, by TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER,
+  wall_s REAL, cpu_s REAL, scanned INTEGER, files INTEGER, dirs INTEGER, denied INTEGER,
+  df_used INTEGER, df_total INTEGER, docker TEXT, docker_total INTEGER,
+  unaccounted INTEGER, tree_file TEXT);
+CREATE INDEX IF NOT EXISTS scans_mount ON scans(mount, started);
+CREATE TABLE IF NOT EXISTS dir_sizes (scan_id INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
+  files INTEGER NOT NULL, PRIMARY KEY (path, scan_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS dir_sizes_scan ON dir_sizes(scan_id);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+"""
+
+
+def test_drive_state_keeps_schema_version_one_both_ways(tmp_path):
+    import sqlite3
+    assert store_mod.SCHEMA_VERSION == 1
+    # a database made by the release before the table: this one opens it and adds the table
+    d = tmp_path / "old"
+    d.mkdir()
+    c = sqlite3.connect(d / "storage.sqlite")
+    c.executescript(OLD_SCHEMA)
+    c.execute("INSERT INTO meta(k, v) VALUES ('schema_version', '1')")
+    c.commit()
+    c.close()
+    s = Store(d)
+    s.open()
+    s.set_drive_state("/mnt/share", silent_since=7)
+    s.close()
+    # the release before opens it again as it did (same schema text, same version check)
+    c = sqlite3.connect(d / "storage.sqlite")
+    c.executescript(OLD_SCHEMA)
+    assert c.execute("SELECT v FROM meta WHERE k='schema_version'").fetchone()[0] == "1"
+    assert c.execute("SELECT silent_since FROM drive_state WHERE mount='/mnt/share'").fetchone()[0] == 7
+    c.close()
+
+
+def test_drive_state_set_merges_and_recover_leaves_it(st):
+    assert st.drive_state("/x") is None and st.drive_states() == {}
+    st.set_drive_state("/x", silent_since=10)
+    st.set_drive_state("/x", answered=5)
+    st.set_drive_state("/x", scanner_pid=123, scanner_start=456)
+    assert st.drive_state("/x") == {"mount": "/x", "answered": 5, "silent_since": 10, "scanner_pid": 123,
+                                    "scanner_start": 456}
+    st.set_drive_state("/x", silent_since=None)
+    st.recover()
+    st.housekeeping()
+    assert st.drive_states() == {"/x": {"mount": "/x", "answered": 5, "silent_since": None, "scanner_pid": 123,
+                                        "scanner_start": 456}}
+    with pytest.raises(KeyError):
+        st.set_drive_state("/x", tree_file="/y")
+    st.set_drive_state("/x")                              # nothing to set: no row change

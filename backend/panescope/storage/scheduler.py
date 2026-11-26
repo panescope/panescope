@@ -8,10 +8,16 @@
 * Weekly mounts are queued Sundays at ``hour``:00; when a weekly scan comes up, the
   mount must be in ``/proc/self/mountinfo`` and ``timeout 10 stat -f`` + ``timeout 10
   ls`` must succeed, else the scan is recorded as ``skipped`` (absent / unreadable).
-  A probe that does not exit is abandoned, never awaited.
+  A probe that does not exit is abandoned, never awaited. A network mount (nfs, cifs, sshfs, …)
+  gets the same probe before every scan, daily or not.
 * The scanner is ``nice -n 19 ionice -c 3 <python> -m panescope.storage.scan …`` in its own
   process group; its JSON lines are parsed for progress and the final summary.
-  Cancel / timeout / shutdown: SIGTERM to the group, SIGKILL after ``kill_grace``.
+  Cancel / timeout / shutdown: SIGTERM to the group, SIGKILL after ``kill_grace``. A scanner that
+  prints no line for ``stall`` seconds (10 min; a healthy one prints every 2 s) is given up the same
+  way as ``stalled``, so a drive that stops answering holds the queue for minutes, not hours.
+* A scanner still alive after SIGKILL (a call stuck in the kernel) is not waited for: its pid and
+  start time go to ``drive_state``, and no new scan starts on that drive while it lives (also after
+  a restart of the backend); such a scan is recorded ``skipped``.
 * After a successful scan of the mount holding ``DockerRootDir``, ``docker system df
   -v`` is parsed and stored (D43); ``dir_sizes`` rows are written and housekeeping runs.
 
@@ -36,6 +42,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from ..aio import wait_event
+from . import mounts as mounts_mod
 from . import scan as scan_mod
 from .store import Store, dir_size_rows
 
@@ -44,6 +51,7 @@ log = logging.getLogger("panescope.storage.scheduler")
 STARTUP_DELAY = 600.0
 CATCHUP_AGE = 26 * 3600
 SCAN_TIMEOUT = 3 * 3600.0
+STALL_AFTER = 600.0           # no line from the scanner for this long: given up as stalled
 KILL_GRACE = 5.0
 PROBE_TIMEOUT = 15.0          # the commands themselves use `timeout 10`
 PROBE_CMDS = (("timeout", "10", "stat", "-f"), ("timeout", "10", "ls"))
@@ -53,6 +61,14 @@ STATVFS_TTL = 10.0
 STATVFS_WAIT = 2.0
 MAX_SLEEP = 3600.0
 STDERR_TAIL = 2000
+
+
+LEFT_REASON = "an earlier scanner of this drive is still running"
+
+
+def stalled_reason(stall: float) -> str:
+    """The reason of a scan given up because its scanner printed nothing for ``stall`` seconds."""
+    return f"stalled: no progress for {stall / 60:g} min" if stall >= 60 else f"stalled: no progress for {stall:g} s"
 
 
 class AlreadyQueued(Exception):
@@ -194,10 +210,35 @@ async def default_probe(mount: str) -> tuple[bool, str | None]:
     return True, None
 
 
+def is_network_mount(mount: str) -> bool:
+    """A mount of a remote filesystem (nfs, cifs, sshfs, …), from the mount table alone."""
+    return mount in mounts_mod.network_mounts()
+
+
+def proc_start(pid: int) -> int | None:
+    """The process's start time (clock ticks since boot) from ``/proc``; None when it is gone or a zombie."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            rest = f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    try:
+        return None if rest[0] == "Z" else int(rest[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def process_alive(pid: int, start: int | None) -> bool:
+    """The process ``pid`` that started at ``start`` still lives (a reused pid does not count)."""
+    s = proc_start(pid)
+    return s is not None and (start is None or s == start)
+
+
 class StatvfsCache:
     """``statvfs`` with a 10 s cache. Each call runs in its own daemon thread joined for
     at most ``wait`` seconds, so a hung mount costs one stuck thread, never a stuck
-    executor; while that thread is stuck, the path answers None without a new thread."""
+    executor; while that thread is stuck, the path answers None without a new thread.
+    :meth:`lookup` asks several paths side by side: ``wait`` seconds at most for all of them."""
 
     def __init__(self, ttl: float = STATVFS_TTL, wait: float = STATVFS_WAIT,
                  clock: Callable[[], float] = time.monotonic, statvfs: Callable = os.statvfs) -> None:
@@ -207,40 +248,55 @@ class StatvfsCache:
         self._lock = threading.Lock()
 
     def get(self, path: str, *, fresh: bool = False) -> dict | None:
+        return self.lookup([path], fresh=fresh)[path][0]
+
+    def lookup(self, paths: list[str], *, fresh: bool = False) -> dict[str, tuple[dict | None, bool]]:
+        """``{path: (sizes or None, answered)}``. ``answered`` is False for a path whose ``statvfs`` did not
+        return within the wait, or whose earlier call is still stuck; an error is an answer (sizes None)."""
         now = self.clock()
-        with self._lock:
-            c = self._cache.get(path)
-            if c and not fresh and now - c[0] < self.ttl:
-                return c[1]
-            t = self._stuck.get(path)
-            if t is not None:
-                if t.is_alive():
-                    return None
-                del self._stuck[path]
-        box: list[Any] = []
-
-        def work() -> None:
-            try:
-                box.append(self._statvfs(path))
-            except OSError as e:
-                box.append(e)
-
-        th = threading.Thread(target=work, name="panescope-statvfs", daemon=True)
-        th.start()
-        th.join(self.wait)
-        if th.is_alive():
+        out: dict[str, tuple[dict | None, bool]] = {}
+        started: list[tuple[str, threading.Thread, list]] = []
+        for path in dict.fromkeys(paths):
             with self._lock:
-                self._stuck[path] = th
-            log.warning("statvfs(%s) did not return in %.0f s", path, self.wait)
-            return None
-        v = box[0] if box else None
-        res = None
-        if v is not None and not isinstance(v, OSError):
-            res = {"total": v.f_blocks * v.f_frsize, "used": (v.f_blocks - v.f_bfree) * v.f_frsize,
-                   "free": v.f_bavail * v.f_frsize, "inodes_used": max(0, v.f_files - v.f_ffree)}
-        with self._lock:
-            self._cache[path] = (now, res)
-        return res
+                c = self._cache.get(path)
+                if c and not fresh and now - c[0] < self.ttl:
+                    out[path] = (c[1], True)
+                    continue
+                t = self._stuck.get(path)
+                if t is not None:
+                    if t.is_alive():
+                        out[path] = (None, False)
+                        continue
+                    del self._stuck[path]
+            box: list[Any] = []
+
+            def work(path: str = path, box: list = box) -> None:
+                try:
+                    box.append(self._statvfs(path))
+                except OSError as e:
+                    box.append(e)
+
+            th = threading.Thread(target=work, name="panescope-statvfs", daemon=True)
+            th.start()
+            started.append((path, th, box))
+        deadline = time.monotonic() + self.wait
+        for path, th, box in started:
+            th.join(max(0.0, deadline - time.monotonic()))
+            if th.is_alive():
+                with self._lock:
+                    self._stuck[path] = th
+                log.warning("statvfs(%s) did not return in %.0f s", path, self.wait)
+                out[path] = (None, False)
+                continue
+            v = box[0] if box else None
+            res = None
+            if v is not None and not isinstance(v, OSError):
+                res = {"total": v.f_blocks * v.f_frsize, "used": (v.f_blocks - v.f_bfree) * v.f_frsize,
+                       "free": v.f_bavail * v.f_frsize, "inodes_used": max(0, v.f_files - v.f_ffree)}
+            with self._lock:
+                self._cache[path] = (now, res)
+            out[path] = (res, True)
+        return {p: out[p] for p in paths}
 
 
 def df_public(d: dict | None) -> dict | None:
@@ -273,6 +329,7 @@ class Running:
     progress: dict = field(default_factory=lambda: {"dirs": 0, "files": 0, "bytes": 0, "path": ""})
     cancelled: bool = False
     timed_out: bool = False
+    stalled: bool = False
     stopping: bool = False
 
 
@@ -287,8 +344,13 @@ class Scheduler:
                  statvfs: StatvfsCache | None = None, startup_delay: float = STARTUP_DELAY,
                  catchup_age: float = CATCHUP_AGE, timeout: float = SCAN_TIMEOUT,
                  kill_grace: float = KILL_GRACE, cwd: Path | None = None,
-                 redetect: Callable[[], list[str]] | None = None) -> None:
+                 redetect: Callable[[], list[str]] | None = None, stall: float = STALL_AFTER,
+                 network: Callable[[str], bool] = is_network_mount,
+                 killpg: Callable[[int, int], None] = os.killpg) -> None:
         self.store = store
+        self.stall = stall
+        self.network = network
+        self._killpg = killpg
         self.redetect = redetect  # P20: re-run mount auto-detection before each nightly run
         self.mounts = list(mounts)
         self.weekly = list(weekly)
@@ -421,8 +483,10 @@ class Scheduler:
         return out
 
     def _small_first(self, mounts: list[str]) -> list[str]:
+        seen = self.statvfs.lookup([m for m in mounts if self.present(m)])
+
         def key(m: str) -> tuple[int, int]:
-            d = self.statvfs.get(m) if self.present(m) else None
+            d = seen[m][0] if m in seen else None
             return (0, d["inodes_used"]) if d else (1, 0)
         return sorted(mounts, key=key)
 
@@ -503,7 +567,12 @@ class Scheduler:
 
     async def _run_job_inner(self, job: Job) -> None:
         now = int(self.clock())
-        if job.mount in self.weekly:
+        if await self._exec(self._scanner_left, job.mount):
+            await self._exec(self.store.insert_scan, job.mount, job.by, status="skipped", started=now,
+                             finished=now, reason=LEFT_REASON)
+            log.warning("storage scan of %s skipped: %s", job.mount, LEFT_REASON)
+            return
+        if job.mount in self.weekly or await self._exec(self.network, job.mount):
             ok, reason = await self.probe(job.mount)
         else:
             present = await self._exec(self.present, job.mount)
@@ -545,6 +614,8 @@ class Scheduler:
                 tail.extend(chunk)
                 del tail[:-STDERR_TAIL]
 
+        heard = [time.monotonic()]   # when the scanner last printed a line
+
         async def stdout() -> None:
             nonlocal done, error
             assert proc.stdout is not None
@@ -552,9 +623,11 @@ class Scheduler:
                 try:
                     line = await proc.stdout.readline()
                 except ValueError:       # over the limit: skip it
+                    heard[0] = time.monotonic()
                     continue
                 if not line:
                     break
+                heard[0] = time.monotonic()
                 try:
                     msg = json.loads(line)
                 except ValueError:
@@ -569,26 +642,55 @@ class Scheduler:
                     error = str(msg.get("error", "error"))[:300]
             await proc.wait()
 
-        err_task = asyncio.get_running_loop().create_task(stderr())
-        try:
-            await asyncio.wait_for(stdout(), self.timeout)
-        except asyncio.TimeoutError:
-            cur.timed_out = True
-            await self._kill(proc)
-        try:
-            await asyncio.wait_for(err_task, 5)
+        loop = asyncio.get_running_loop()
+        err_task = loop.create_task(stderr())
+        reader = loop.create_task(stdout())
+        deadline = t0 + self.timeout
+        asked_to_end: float | None = None     # cancel or stop: the kill was sent then
+        while not reader.done():
+            now_m = time.monotonic()
+            left = min(deadline - now_m, heard[0] + self.stall - now_m)
+            if (cur.cancelled or cur.stopping) and asked_to_end is None:
+                asked_to_end = now_m
+            if asked_to_end is not None:       # a scanner that outlives its kill is not waited for
+                left = min(left, asked_to_end + 2 * self.kill_grace + 1 - now_m)
+            if left <= 0:
+                break
+            await asyncio.wait({reader}, timeout=min(left, 1.0))
+        if not reader.done():
+            if cur.cancelled or cur.stopping:
+                pass
+            elif time.monotonic() >= deadline:
+                cur.timed_out = True
+            else:
+                cur.stalled = True
+            reader.cancel()
+            try:
+                await reader
+            except (asyncio.CancelledError, Exception):
+                pass
+            if asked_to_end is None:           # cancel and stop have sent their own kill
+                await self._kill(proc)
+            if proc.returncode is None:
+                await self._exec(self._note_left, job.mount, proc.pid)
+        else:
+            reader.result()
+        try:   # a scanner that is still alive keeps its stderr open: no wait for it
+            await asyncio.wait_for(err_task, 5 if proc.returncode is not None else 0)
         except (asyncio.TimeoutError, Exception):
             err_task.cancel()
         rc = proc.returncode
         wall = time.monotonic() - t0
         finished = int(self.clock())
-        if cur.cancelled or cur.stopping or cur.timed_out or rc != 0 or done is None:
+        if cur.cancelled or cur.stopping or cur.timed_out or cur.stalled or rc != 0 or done is None:
             if cur.cancelled:
                 status, reason = "cancelled", None
             elif cur.stopping:
                 status, reason = "failed", "backend stopped"
             elif cur.timed_out:
                 status, reason = "failed", f"timeout after {self.timeout:.0f} s"
+            elif cur.stalled:
+                status, reason = "failed", stalled_reason(self.stall)
             else:
                 status = "failed"
                 lines = bytes(tail).decode(errors="replace").strip().splitlines()
@@ -659,17 +761,40 @@ class Scheduler:
         return self._docker_root
 
     async def _kill(self, proc: asyncio.subprocess.Process) -> None:
-        """SIGTERM to the scanner's process group, SIGKILL after ``kill_grace``."""
+        """SIGTERM to the scanner's process group, SIGKILL after ``kill_grace``; then up to ``kill_grace``
+        more for it to end (a process stuck in the kernel may not: it is left, never awaited)."""
         if proc.returncode is not None:
             return
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            self._killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            await asyncio.wait_for(proc.wait(), self.kill_grace)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            self._killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             return
         try:
             await asyncio.wait_for(proc.wait(), self.kill_grace)
         except asyncio.TimeoutError:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            log.warning("storage scanner %d still alive after SIGKILL (stuck in the kernel?)", proc.pid)
+
+    # -- a scanner that outlived its kill --
+    def _note_left(self, mount: str, pid: int) -> None:
+        start = proc_start(pid)
+        if start is not None:
+            self.store.set_drive_state(mount, scanner_pid=pid, scanner_start=start)
+
+    def _scanner_left(self, mount: str) -> bool:
+        """True while a scanner given up on ``mount`` still lives; clears the record once it has ended."""
+        row = self.store.drive_state(mount)
+        if row is None or row.get("scanner_pid") is None:
+            return False
+        if process_alive(int(row["scanner_pid"]), row.get("scanner_start")):
+            return True
+        self.store.set_drive_state(mount, scanner_pid=None, scanner_start=None)
+        return False

@@ -6,7 +6,9 @@ group). Single threaded: ``os.scandir`` + ``lstat`` only. It
 * counts disk usage (``st_blocks × 512``, like ``du``), each directory's own blocks included;
 * counts hard-linked non-directories once per scan (inode set only for ``st_nlink > 1``);
 * never crosses ``st_dev`` and never descends into a mount point listed in
-  ``/proc/self/mountinfo`` (bind mounts of the same device): those become ``mount`` nodes;
+  ``/proc/self/mountinfo`` (bind mounts of the same device): those become ``mount`` nodes. A mount
+  point from that table is recognised by its path before any ``stat``, so a drive mounted below the
+  scanned one that does not answer is never touched (its node has no time stamp);
 * never follows symlinks and never opens a file;
 * reduces while walking (D40): a directory's subtree is folded into one node as soon
   as it is finished, so memory stays proportional to the kept tree;
@@ -171,6 +173,11 @@ def walk(mount: str, *, params: Params | None = None, mounts_below: set[str] | N
                 if counter >= CHECK_EVERY_ENTRIES:
                     counter = 0
                     tick(path)
+                if below and child_path(path, e.name) in below:
+                    # A mount point from the mount table: known by its path, never stat'ed (a drive
+                    # mounted there that does not answer would hold the scan in the kernel).
+                    special(fr, e.name, "m", 0)
+                    continue
                 try:
                     is_dir = e.is_dir(follow_symlinks=False)
                 except OSError:
@@ -193,8 +200,7 @@ def walk(mount: str, *, params: Params | None = None, mounts_below: set[str] | N
                     continue
                 mt = int(s.st_mtime)
                 if is_dir and stat_mod.S_ISDIR(s.st_mode):
-                    cp = child_path(path, e.name)
-                    if s.st_dev != dev or cp in below:
+                    if s.st_dev != dev:
                         special(fr, e.name, "m", mt)
                         if mt > fr.mtime:
                             fr.mtime = mt

@@ -243,6 +243,10 @@ A marked drive is left out of the daily and weekly scans and out of the nightly 
 every other mount point of the same filesystem (a bind mount of it). Whether a path lies on a marked drive is
 decided from the path's text and the mount table, without touching the drive. Nothing is marked by default:
 `panescope doctor` names each network mount that is not marked and prints the line that marks it.
+A drive that is not marked and stops answering holds the other drives' scans for minutes, not hours: a
+network mount is probed for 10 seconds before each scan and skipped when it does not answer, a scan that
+reports no progress for 10 minutes is given up as stalled, and no new scan of a drive starts while an
+earlier scanner of it is still alive. A scan never touches another drive mounted inside the one it scans.
 
 State (the process history, storage scans, project settings, decisions) lives under `[paths] state_dir`.
 

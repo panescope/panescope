@@ -1,6 +1,8 @@
 """/api/storage routes: shapes, validation (D44), compare (D45), POSTs, security (D8/D24) and audit."""
 import json
 import logging
+import os
+import threading
 import time
 from pathlib import Path
 
@@ -9,9 +11,10 @@ from fastapi.testclient import TestClient
 
 from panescope.config import Settings
 from panescope.main import create_app
+from panescope.routers import storage as mounts_router
 from panescope.routers.storage import StorageConfig, StorageState
 from panescope.storage import scan as scan_mod
-from panescope.storage.scheduler import Scheduler, parse_docker_df
+from panescope.storage.scheduler import LEFT_REASON, Scheduler, StatvfsCache, parse_docker_df
 from panescope.storage.store import Store, dir_size_rows
 from tests.conftest import ORIGIN, SECRET
 
@@ -90,7 +93,9 @@ def test_mounts_shape(api, store):
     ms = {m["mount"]: m for m in body["mounts"]}
     assert list(ms) == MOUNTS + ["/mnt/backup"]
     root = ms["/"]
-    assert set(root) == {"mount", "slug", "schedule", "present", "df", "last", "last_ok", "scan", "netdata_chart"}
+    assert set(root) == {"mount", "slug", "schedule", "present", "df", "last", "last_ok", "scan", "netdata_chart",
+                         "silent_since", "suggest_slow"}
+    assert root["silent_since"] is None and root["suggest_slow"] is False
     assert root["slug"] == "root" and root["schedule"] == "daily" and root["present"] is True
     assert set(root["df"]) == {"total", "used", "free"} and root["df"]["total"] > 0
     assert root["last"]["status"] == "failed" and root["last_ok"]["id"] == store.ids[-1]
@@ -101,6 +106,122 @@ def test_mounts_shape(api, store):
     if not weekly["present"]:
         assert weekly["df"] is None
     assert ms["/scratch"]["slug"] == "_scratch"
+
+
+# --- /mounts: drives that do not answer --------------------------------------------------------
+
+class GatedVfs:
+    """statvfs that waits on a gate for the paths in ``hung`` (a drive that does not answer)."""
+
+    def __init__(self, hung):
+        self.hung, self.gate, self.calls = set(hung), threading.Event(), []
+
+    def __call__(self, path):
+        self.calls.append(path)
+        if path in self.hung:
+            self.gate.wait(30)
+        return os.statvfs("/")
+
+
+def hung_app(tmp_path, monkeypatch, hung, wait=0.5):
+    st = Store(tmp_path / "st")
+    st.open()
+    monkeypatch.setattr(mounts_router.scan_mod, "mount_points", lambda *a: {"/scratch", "/srv/media"})
+    vfs = GatedVfs(hung)
+    cfg = StorageConfig(enabled=False, dir=st.dir, mounts=MOUNTS, weekly=[], hour=4, cap_bytes=1 << 30)
+    app = create_app(Settings(secret=SECRET, allowed_origin=ORIGIN))
+    app.state.storage = StorageState(cfg, store=st)
+    app.state.storage.statvfs = StatvfsCache(wait=wait, ttl=0, statvfs=vfs)
+    return TestClient(app), st, vfs
+
+
+def rows(api):
+    return {m["mount"]: m for m in get(api, "/api/storage/mounts").json()["mounts"]}
+
+
+def test_mounts_ask_statvfs_side_by_side(tmp_path, monkeypatch):
+    api, st, vfs = hung_app(tmp_path, monkeypatch, MOUNTS, wait=0.5)
+    try:
+        t = time.monotonic()
+        ms = rows(api)
+        took = time.monotonic() - t
+        assert took < 1.2, took                       # three drives that hang cost one wait, not three
+        assert all(ms[m]["df"] is None and ms[m]["present"] for m in MOUNTS)
+    finally:
+        vfs.gate.set()
+
+
+def test_mounts_store_since_when_a_drive_does_not_answer(tmp_path, monkeypatch):
+    api, st, vfs = hung_app(tmp_path, monkeypatch, {"/scratch"}, wait=0.3)
+    clock = [1_000_000]
+    monkeypatch.setattr(mounts_router, "_now", lambda: clock[0])
+    try:
+        ms = rows(api)
+        assert ms["/scratch"]["silent_since"] == 1_000_000 and ms["/scratch"]["suggest_slow"] is True
+        assert ms["/scratch"]["df"] is None
+        assert ms["/"]["silent_since"] is None and ms["/"]["suggest_slow"] is False and ms["/"]["df"]
+        assert ms["/srv/media"]["silent_since"] is None
+        row = st.drive_state("/scratch")
+        assert row["silent_since"] == 1_000_000 and row["answered"] is None
+        assert st.drive_state("/")["answered"] == 1_000_000 and st.drive_state("/")["silent_since"] is None
+        clock[0] += 120
+        assert rows(api)["/scratch"]["silent_since"] == 1_000_000      # the first moment stays
+        # a restart (a new store and cache on the same database, the drive still hung) keeps it
+        st2 = Store(st.dir)
+        st2.open()
+        app2 = create_app(Settings(secret=SECRET, allowed_origin=ORIGIN))
+        app2.state.storage = StorageState(api.app.state.storage.config, store=st2)
+        app2.state.storage.statvfs = StatvfsCache(wait=0.3, ttl=0, statvfs=vfs)
+        assert rows(TestClient(app2))["/scratch"]["silent_since"] == 1_000_000
+        st2.close()
+        vfs.gate.set()
+        for _ in range(100):                                          # the stuck call ends
+            if not any(t.is_alive() for t in api.app.state.storage.statvfs._stuck.values()):
+                break
+            time.sleep(0.02)
+        clock[0] += 60
+        ms = rows(api)
+        assert ms["/scratch"]["silent_since"] is None and ms["/scratch"]["suggest_slow"] is False
+        assert ms["/scratch"]["df"] is not None
+        assert st.drive_state("/scratch") == {"mount": "/scratch", "answered": 1_000_180, "silent_since": None,
+                                              "scanner_pid": None, "scanner_start": None}
+    finally:
+        vfs.gate.set()
+
+
+def test_mounts_answered_is_written_at_most_every_ten_minutes(tmp_path, monkeypatch):
+    api, st, vfs = hung_app(tmp_path, monkeypatch, set())
+    clock = [2_000_000]
+    monkeypatch.setattr(mounts_router, "_now", lambda: clock[0])
+    rows(api)
+    assert st.drive_state("/")["answered"] == 2_000_000
+    clock[0] += mounts_router.ANSWER_EVERY - 1
+    rows(api)
+    assert st.drive_state("/")["answered"] == 2_000_000
+    clock[0] += 1
+    rows(api)
+    assert st.drive_state("/")["answered"] == 2_000_000 + mounts_router.ANSWER_EVERY
+
+
+def test_mounts_since_cleared_when_the_drive_is_unmounted(tmp_path, monkeypatch):
+    api, st, vfs = hung_app(tmp_path, monkeypatch, set())
+    st.set_drive_state("/scratch", silent_since=5)
+    monkeypatch.setattr(mounts_router.scan_mod, "mount_points", lambda *a: set())
+    ms = rows(api)
+    assert ms["/scratch"]["present"] is False and ms["/scratch"]["silent_since"] is None
+    assert st.drive_state("/scratch")["silent_since"] is None
+
+
+@pytest.mark.parametrize("status,reason,want", [
+    ("failed", "stalled: no progress for 10 min", True), ("skipped", "unreadable", True),
+    ("skipped", LEFT_REASON, True), ("failed", "exit 1: x", False), ("skipped", "absent", False),
+    ("ok", None, False), ("failed", "timeout after 10800 s", False)])
+def test_mounts_suggest_marking_after_a_scan_given_up_on_the_drive(tmp_path, monkeypatch, status, reason, want):
+    api, st, vfs = hung_app(tmp_path, monkeypatch, set())
+    st.insert_scan("/srv/media", "schedule", status=status, reason=reason, started=NOW - 10, finished=NOW - 5)
+    ms = rows(api)
+    assert ms["/srv/media"]["suggest_slow"] is want and ms["/srv/media"]["silent_since"] is None
+    assert ms["/scratch"]["suggest_slow"] is False
 
 
 # --- /tree ------------------------------------------------------------------------------------

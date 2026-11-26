@@ -49,7 +49,15 @@ CREATE TABLE IF NOT EXISTS dir_sizes (scan_id INTEGER NOT NULL, path TEXT NOT NU
   files INTEGER NOT NULL, PRIMARY KEY (path, scan_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dir_sizes_scan ON dir_sizes(scan_id);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS drive_state (mount TEXT PRIMARY KEY, answered INTEGER, silent_since INTEGER,
+  scanner_pid INTEGER, scanner_start INTEGER);
 """
+# drive_state came after schema 1 without raising it: a release that does not know the table starts on
+# the database and leaves it alone. Every column may be NULL. ``answered``: the last time the drive's
+# statvfs answered (written at most every ANSWER_EVERY); ``silent_since``: since when it does not answer
+# (NULL while it answers); ``scanner_pid`` / ``scanner_start``: a scanner given up on the drive that was
+# still alive after SIGKILL (its pid and its start time in clock ticks since boot, from /proc).
+DRIVE_COLS = ("answered", "silent_since", "scanner_pid", "scanner_start")
 
 SCAN_COLS = ("id", "mount", "status", "reason", "by", "started", "finished", "wall_s", "cpu_s", "scanned",
              "files", "dirs", "denied", "df_used", "df_total", "docker", "docker_total", "unaccounted",
@@ -226,6 +234,29 @@ class Store:
                 r = c.execute(base + "AND finished<=? ORDER BY finished DESC, id DESC LIMIT 1",
                               (viewed["mount"], viewed["id"], ref - gap)).fetchone()
         return dict(r) if r else None
+
+    # -- drive_state --
+    def drive_states(self) -> dict[str, dict]:
+        with self._lock:
+            return {r["mount"]: dict(r) for r in self._c().execute("SELECT * FROM drive_state")}
+
+    def drive_state(self, mount: str) -> dict | None:
+        with self._lock:
+            r = self._c().execute("SELECT * FROM drive_state WHERE mount=?", (mount,)).fetchone()
+        return dict(r) if r else None
+
+    def set_drive_state(self, mount: str, **fields: Any) -> None:
+        """Sets the given columns of the mount's row (made when missing); the others stay."""
+        if not fields:
+            return
+        for k in fields:
+            if k not in DRIVE_COLS:
+                raise KeyError(k)
+        cols = ",".join(fields)
+        with self._lock:
+            self._c().execute(
+                f"INSERT INTO drive_state(mount,{cols}) VALUES (?{',?' * len(fields)}) ON CONFLICT(mount) DO UPDATE "
+                f"SET {','.join(f'{k}=excluded.{k}' for k in fields)}", (mount, *fields.values()))
 
     # -- dir_sizes / trend --
     def insert_dir_sizes(self, scan_id: int, rows: list[tuple[str, int, int]]) -> None:

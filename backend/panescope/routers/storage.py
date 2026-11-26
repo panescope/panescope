@@ -32,7 +32,8 @@ from ..security import audit
 from ..storage import mounts as mounts_mod
 from ..storage import scan as scan_mod
 from ..storage import tree as tree_mod
-from ..storage.scheduler import (AlreadyQueued, NothingToCancel, Scheduler, StatvfsCache, df_public)
+from ..storage.scheduler import (LEFT_REASON, AlreadyQueued, NothingToCancel, Scheduler, StatvfsCache,
+                                 df_public)
 from ..storage.store import DEFAULT_CAP, Store, public_scan, slug
 from .procs import resolve_range
 
@@ -43,6 +44,7 @@ NETDATA_TTL = 60.0
 NETDATA_WAIT = 3.0
 ID_RE = re.compile(r"[0-9]{1,15}")
 COMPARE_SPECS = ("prev", "1d", "7d", "30d")
+ANSWER_EVERY = 600   # drive_state.answered is rewritten at most this often
 
 
 StorageConfigError = mounts_mod.StorageConfigError
@@ -205,15 +207,61 @@ async def _netdata_charts(request: Request, st: StorageState) -> set[str]:
     return ids
 
 
+def _now() -> int:
+    return int(time.time())
+
+
+def _silent_since(store: Store, mounts: list[str], seen: dict[str, tuple[dict | None, bool]],
+                  now: int) -> dict[str, int | None]:
+    """Since when each drive's ``statvfs`` does not answer (None while it answers or is not mounted), kept in
+    ``drive_state`` so that it survives a restart. Written only when it changes, and ``answered`` at most
+    every ``ANSWER_EVERY`` seconds."""
+    rows = store.drive_states()
+    out: dict[str, int | None] = {}
+    for m in mounts:
+        row = rows.get(m) or {}
+        was = row.get("silent_since")
+        if m not in seen:                      # not mounted: no hang to report
+            if was is not None:
+                store.set_drive_state(m, silent_since=None)
+            out[m] = None
+        elif seen[m][1]:
+            if was is not None or (row.get("answered") or 0) <= now - ANSWER_EVERY:
+                store.set_drive_state(m, answered=now, silent_since=None)
+            out[m] = None
+        else:
+            if was is None:
+                was = now
+                store.set_drive_state(m, silent_since=now)
+            out[m] = int(was)
+    return out
+
+
+def _suggest_slow(last: dict | None, silent_since: int | None) -> bool:
+    """Whether the card suggests marking the drive as slow: it does not answer now, or its last scan was
+    given up on a drive that did not answer (stalled, the probe unanswered, an earlier scanner stuck)."""
+    if silent_since is not None:
+        return True
+    if not last:
+        return False
+    reason = last.get("reason") or ""
+    return ((last["status"] == "failed" and reason.startswith("stalled"))
+            or (last["status"] == "skipped" and reason in ("unreadable", LEFT_REASON)))
+
+
 def _mounts_blocking(st: StorageState) -> list[dict]:
     last, ok = st.store.last_by_mount()
     points = scan_mod.mount_points()
+    mounts = st.all_mounts
+    present = {m: m == "/" or m in points for m in mounts}
+    seen = st.statvfs.lookup([m for m in mounts if present[m]])   # side by side: one wait for all
+    since = _silent_since(st.store, mounts, seen, _now())
     out = []
-    for m in st.all_mounts:
-        present = m == "/" or m in points
-        df = df_public(st.statvfs.get(m)) if present else None
-        out.append({"mount": m, "slug": slug(m), "schedule": st.schedule_of(m), "present": present, "df": df,
-                    "last": public_scan(last.get(m)), "last_ok": public_scan(ok.get(m))})
+    for m in mounts:
+        df = df_public(seen[m][0]) if present[m] else None
+        out.append({"mount": m, "slug": slug(m), "schedule": st.schedule_of(m), "present": present[m], "df": df,
+                    "last": public_scan(last.get(m)), "last_ok": public_scan(ok.get(m)),
+                    "silent_since": since[m], "suggest_slow": _suggest_slow(last.get(m), since[m])})
     return out
 
 

@@ -2,6 +2,9 @@
 import asyncio
 import datetime
 import json
+import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -486,3 +489,265 @@ def test_run_cmd_timeout_abandons():
         assert rc is None
 
     asyncio.run(go())
+
+
+# --- a drive that stops answering (not marked as slow) -----------------------------------------
+
+def by_mount(**modes):
+    """Scanner argv per mount: a fake mode, or the real scanner for mounts not named."""
+    def argv(mount, out, sid):
+        mode = modes.get(mount)
+        return real_argv(mount, out, sid) if mode is None else fake_argv(mode[0], mode[1])(mount, out, sid)
+    return argv
+
+
+def test_stall_reason_text():
+    assert S.STALL_AFTER == 600.0
+    assert S.stalled_reason(S.STALL_AFTER) == "stalled: no progress for 10 min"
+    assert S.stalled_reason(0.5) == "stalled: no progress for 0.5 s"
+
+
+@pytest.mark.parametrize("mode", ["hang", "mute"])
+def test_silent_scanner_is_given_up_as_stalled_and_the_next_scan_runs(tmp_path, mode):
+    log = tmp_path / "log"
+    a, b = tree(tmp_path, "a"), tree(tmp_path, "b")
+    st, sch = mk(tmp_path, [a, b], clock=time.time, argv=by_mount(**{a: (mode, log)}), stall=0.5,
+                 kill_grace=0.3)
+
+    async def go():
+        await sch.start()
+        try:
+            t = time.monotonic()
+            sch.enqueue(a, "x")
+            sch.enqueue(b, "x")
+            await until(lambda: st.last(b) is not None and st.last(b)["status"] == "ok", 10)
+            assert time.monotonic() - t < 6
+        finally:
+            await sch.stop()
+
+    asyncio.run(go())
+    r = st.last(a)
+    assert (r["status"], r["reason"]) == ("failed", "stalled: no progress for 0.5 s") and r["tree_file"] is None
+    pid = int(log.read_text().split()[1])
+    assert gone(pid)
+    assert (st.drive_state(a) or {}).get("scanner_pid") is None      # it ended: nothing left to wait for
+
+
+def test_a_busy_scanner_is_not_stalled(tmp_path):
+    """Lines keep coming for three times the stall limit: the scan is not given up."""
+    m = tree(tmp_path, "m")
+    st, sch = mk(tmp_path, [m], clock=time.time, argv=fake_argv("ticking", tmp_path / "log"), stall=0.5)
+
+    async def go():
+        await sch.start()
+        try:
+            sch.enqueue(m, "x")
+            await until(lambda: st.last(m) is not None and st.last(m)["status"] != "running", 10)
+        finally:
+            await sch.stop()
+
+    asyncio.run(go())
+    assert st.last(m)["status"] == "ok", st.last(m)
+
+
+def test_timeout_still_wins_over_a_longer_stall_limit(tmp_path):
+    m = tree(tmp_path, "m")
+    st, sch = mk(tmp_path, [m], clock=time.time, argv=fake_argv("hang", tmp_path / "log"), timeout=0.5,
+                 stall=60, kill_grace=0.3)
+
+    async def go():
+        await sch.start()
+        try:
+            sch.enqueue(m, "x")
+            await until(lambda: st.last(m) is not None and st.last(m)["status"] == "failed", 10)
+        finally:
+            await sch.stop()
+
+    asyncio.run(go())
+    assert st.last(m)["reason"].startswith("timeout")
+
+
+def probe_log(calls, answer=(False, "unreadable")):
+    async def probe(mount):
+        calls.append(mount)
+        return answer
+    return probe
+
+
+def test_network_mount_is_probed_before_a_daily_scan(tmp_path):
+    a, b = tree(tmp_path, "a"), tree(tmp_path, "b")
+    calls = []
+    st, sch = mk(tmp_path, [a, b], clock=time.time, probe=probe_log(calls), network=lambda m: m == a)
+
+    async def go():
+        await sch.start()
+        try:
+            sch.enqueue(a, "schedule")
+            sch.enqueue(b, "schedule")
+            await until(lambda: st.last(b) is not None and st.last(b)["status"] == "ok")
+        finally:
+            await sch.stop()
+
+    asyncio.run(go())
+    assert calls == [a]                                   # the local drive is not probed
+    r = st.last(a)
+    assert (r["status"], r["reason"]) == ("skipped", "unreadable")
+
+
+def test_network_mount_that_answers_is_scanned(tmp_path):
+    m = tree(tmp_path, "m")
+    calls = []
+    st, sch = mk(tmp_path, [m], clock=time.time, probe=probe_log(calls, (True, None)), network=lambda _: True)
+
+    async def go():
+        await sch.start()
+        try:
+            sch.enqueue(m, "x")
+            await until(lambda: st.last(m) is not None and st.last(m)["status"] == "ok")
+        finally:
+            await sch.stop()
+
+    asyncio.run(go())
+    assert calls == [m]
+
+
+def test_is_network_mount_reads_the_mount_table(monkeypatch):
+    text = ("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+            "40 22 0:50 / /mnt/share rw - nfs4 nas.example.test:/export rw\n")
+    monkeypatch.setattr(S.mounts_mod, "read_mountinfo", lambda: text)
+    assert S.is_network_mount("/mnt/share") and not S.is_network_mount("/")
+
+
+def test_proc_start_and_alive():
+    me = S.proc_start(os.getpid())
+    assert isinstance(me, int) and me > 0
+    assert S.process_alive(os.getpid(), me) and S.process_alive(os.getpid(), None)
+    assert not S.process_alive(os.getpid(), me + 1)          # a reused pid is another process
+    p = subprocess.Popen(["true"])
+    p.wait()
+    assert S.proc_start(p.pid) is None and not S.process_alive(p.pid, None)
+
+
+def keep_sigkill(calls):
+    """A killpg under which the group survives SIGKILL, as a process stuck in the kernel does."""
+    def killpg(pid, sig):
+        calls.append(sig)
+        if sig != signal.SIGKILL:
+            os.killpg(pid, sig)
+    return killpg
+
+
+def test_no_second_scanner_beside_one_still_alive(tmp_path):
+    log = tmp_path / "log"
+    m = tree(tmp_path, "m")
+    sigs = []
+    first = {"n": 0}
+
+    def argv(mount, out, sid):
+        first["n"] += 1
+        return fake_argv("stubborn", log)(mount, out, sid) if first["n"] == 1 else real_argv(mount, out, sid)
+
+    st, sch = mk(tmp_path, [m], clock=time.time, argv=argv, stall=0.5, kill_grace=0.3, killpg=keep_sigkill(sigs))
+    pid = None
+
+    async def go():
+        nonlocal pid
+        await sch.start()
+        try:
+            sch.enqueue(m, "x")
+            await until(lambda: st.last(m) is not None and st.last(m)["status"] == "failed", 10)
+            await until(lambda: sch.state(m) == {"state": "idle"})
+            pid = int(log.read_text().split()[1])
+            assert not gone(pid) and signal.SIGKILL in sigs
+            row = st.drive_state(m)
+            assert row["scanner_pid"] == pid and row["scanner_start"] == S.proc_start(pid)
+            sch.enqueue(m, "x")
+            await until(lambda: st.last(m)["status"] == "skipped")
+            assert st.last(m)["reason"] == S.LEFT_REASON and first["n"] == 1
+        finally:
+            await sch.stop()
+
+    asyncio.run(go())
+    assert st.last(m)["reason"] == S.LEFT_REASON
+
+    # A new backend on the same database still knows the scanner (the bound holds across a restart).
+    st2 = Store(tmp_path / "store", clock=time.time)
+    st2.open()
+    sch2 = Scheduler(st2, mounts=[m], weekly=[], clock=time.time, scanner_argv=argv, docker_root=no_docker_root,
+                     present=lambda _: True, statvfs=StatvfsCache(statvfs=FakeVfs()))
+
+    async def again(expect):
+        await sch2.start()
+        try:
+            n = len(st2.scans(m, 50))
+            sch2.enqueue(m, "x")
+            await until(lambda: len(st2.scans(m, 50)) > n and st2.last(m)["status"] in ("skipped", "ok", "failed"))
+            await until(lambda: st2.last(m)["status"] == expect)
+        finally:
+            await sch2.stop()
+
+    asyncio.run(again("skipped"))
+    assert first["n"] == 1
+    os.kill(pid, signal.SIGKILL)
+    for _ in range(100):
+        if gone(pid):
+            break
+        time.sleep(0.02)
+    asyncio.run(again("ok"))                               # it ended: the record is cleared, the scan runs
+    assert first["n"] == 2 and st2.drive_state(m)["scanner_pid"] is None
+
+
+def test_cancel_of_a_scanner_that_outlives_its_kill_does_not_wait(tmp_path):
+    log = tmp_path / "log"
+    m = tree(tmp_path, "m")
+    st, sch = mk(tmp_path, [m], clock=time.time, argv=fake_argv("stubborn", log), kill_grace=0.2,
+                 killpg=keep_sigkill([]))
+    pid = None
+
+    async def go():
+        nonlocal pid
+        await sch.start()
+        try:
+            sch.enqueue(m, "x")
+            await until(lambda: sch.state(m).get("files") == 7)
+            pid = int(log.read_text().split()[1])
+            t = time.monotonic()
+            sch.cancel(m)
+            await until(lambda: st.last(m)["status"] == "cancelled", 10)
+            assert time.monotonic() - t < 4
+            await until(lambda: sch.state(m) == {"state": "idle"})
+        finally:
+            await sch.stop()
+
+    try:
+        asyncio.run(go())
+        assert st.drive_state(m)["scanner_pid"] == pid
+    finally:
+        if pid:
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_statvfs_lookup_asks_side_by_side():
+    def vfs(path):
+        if path.startswith("/hung"):
+            time.sleep(1.5)
+        return FakeVfs(used={path: 4096})(path)
+
+    c = StatvfsCache(wait=0.4, statvfs=vfs)
+    t = time.monotonic()
+    got = c.lookup(["/hung1", "/ok", "/hung2", "/hung3"])
+    took = time.monotonic() - t
+    assert took < 0.8, took                                  # one wait for all, not one per drive
+    assert list(got) == ["/hung1", "/ok", "/hung2", "/hung3"]
+    assert got["/ok"][1] is True and got["/ok"][0]["used"] == 4096
+    assert all(got[p] == (None, False) for p in ("/hung1", "/hung2", "/hung3"))
+    t = time.monotonic()
+    assert c.lookup(["/hung1"]) == {"/hung1": (None, False)}  # still stuck: no new thread, no wait
+    assert time.monotonic() - t < 0.1
+
+
+def test_statvfs_error_is_an_answer():
+    def vfs(path):
+        raise PermissionError(path)
+
+    assert StatvfsCache(statvfs=vfs).lookup(["/x"]) == {"/x": (None, True)}

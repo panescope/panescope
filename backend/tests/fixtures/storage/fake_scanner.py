@@ -4,7 +4,9 @@
 * ``hang``  — one progress line, a ``sleep`` child in the same process group (pid logged), hang;
 * ``stubborn`` — ignore SIGTERM, one progress line, hang (needs SIGKILL);
 * ``fail``  — a line on stderr, exit 3;
-* ``nodone`` — exit 0 without a summary.
+* ``nodone`` — exit 0 without a summary;
+* ``ticking`` — a progress line every 0.1 s for 1.5 s, then the real scanner (busy, never silent);
+* ``mute`` — no line at all, hang (pid logged).
 """
 import json
 import os
@@ -48,3 +50,13 @@ elif mode == "fail":
     sys.exit(3)
 elif mode == "nodone":
     progress()
+elif mode == "ticking":
+    end = time.time() + 1.5
+    while time.time() < end:
+        progress()
+        time.sleep(0.1)
+    from panescope.storage import scan
+    scan.run(mount, out, int(sid), progress_every=0.0, mounts_below=set())
+elif mode == "mute":
+    note(f"pid {os.getpid()}")
+    time.sleep(300)

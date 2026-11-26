@@ -10,7 +10,8 @@
 #   nfs_guest.sh teardown  release, unmount, unexport, stop the server
 #   nfs_guest.sh prove     the proof that the hang is real and the release works ("ok"/"bad" lines)
 #   nfs_guest.sh queue     the panel's scan queue while the drive hangs (QUEUE_EXPECT below; needs setup)
-#   nfs_guest.sh check     what run.sh runs: prove, then queue (only after a real hang), then teardown
+#   nfs_guest.sh nested    the export mounted again below a scanned drive, hung: that scan and the next finish
+#   nfs_guest.sh check     what run.sh runs: prove, then queue and nested (only after a real hang), then teardown
 # From the host, in a VM kept with run.sh --keep:
 #   deploy/test-vm/ssh.sh [NAME] debian 'sudo bash /opt/harness/nfs_guest.sh hang'
 # A probe here is `timeout -s KILL`: a process with a SIGTERM handler would not end on TERM while it waits.
@@ -89,11 +90,16 @@ prove() {
 # --- the scan queue while the drive hangs -----------------------------------------------------
 # The panel scans the hung drive and a healthy one (a tmpfs) from the same queue. QUEUE_EXPECT is the
 # behaviour this check expects and QUEUE_TOML the [storage] table it runs under:
-#   held   the healthy drive's scan waits behind the hung one (the release that has one queue for all)
+#   held   the healthy drive's scan waits behind the hung one (releases with one queue for all and no
+#          probe before a daily scan: the scanner of the hung drive held the queue for up to 3 hours)
 #   moves  the healthy drive's scan finishes within QUEUE_WAIT seconds while the other one hangs
+# This release: moves, with the hung drive unmarked. It is a network mount, so its scan is preceded by
+# the 10-second probe, which does not answer: the scan is recorded skipped ("unreadable") and the queue
+# goes on. QUEUE_SKIP is the reason the hung drive's own record must then carry ("" checks nothing).
 # A release that changes that behaviour changes these lines (for example, the hung drive marked in
-# QUEUE_TOML and QUEUE_EXPECT=moves); the check reports what it saw either way.
-QUEUE_EXPECT=held
+# QUEUE_TOML); the check reports what it saw either way.
+QUEUE_EXPECT=moves
+QUEUE_SKIP=unreadable
 QUEUE_TOML='[storage]
 mounts = ["/mnt/slowdrive", "/mnt/fastdrive"]'
 QUEUE_WAIT=60
@@ -121,6 +127,14 @@ for r in json.load(sys.stdin)["mounts"]:
     print(r["mount"], r["scan"]["state"], (r["last_ok"] or {}).get("id", "-"))'
 }
 state_of() { scan_states | awk -v m="$1" '$1 == m {print $2}'; }
+# One field of a drive's row in GET /api/storage/mounts: MOUNT CODE (Python code over the row r).
+row_of() {
+  api GET /api/storage/mounts | sed '$d' | python3 -c '
+import json, sys
+for r in json.load(sys.stdin)["mounts"]:
+    if r["mount"] == sys.argv[1]:
+        print(eval(sys.argv[2]))' "$1" "$2"
+}
 ok_id_of() { scan_states | awk -v m="$1" '$1 == m {print $3}'; }
 wait_idle() {  # until neither drive is queued or running, up to $1 s
   for _ in $(seq 1 "$1"); do
@@ -154,10 +168,23 @@ queue() {
   [ -n "$seen" ] || seen=held
   [ "$c1" = 202 ] && [ "$c2" = 202 ] || bad "queue: a scan request was refused while the drive hung (POSTs $c1 $c2)"
   pids=$(pgrep -u demo -f -- "--mount $MNT" | tr '\n' ' ')
-  local what="hung $MNT: $(state_of "$MNT"); $FAST: $(state_of "$FAST") $(( $(date +%s) - t0 )) s after its POST (POSTs $c1 $c2; scanner pids [${pids% }])"
+  local rec; rec=$(row_of "$MNT" '(r["last"] or {}).get("status"), (r["last"] or {}).get("reason")')
+  local what="hung $MNT: $(state_of "$MNT"), last record $rec; $FAST: $(state_of "$FAST") $(( $(date +%s) - t0 )) s after its POST (POSTs $c1 $c2; scanner pids [${pids% }])"
   if [ "$seen" = "$QUEUE_EXPECT" ]; then ok "queue ($QUEUE_EXPECT, as expected): $what"
   else bad "queue: expected $QUEUE_EXPECT, saw $seen: $what"; fi
+  if [ -n "$QUEUE_SKIP" ]; then
+    [ "$rec" = "('skipped', '$QUEUE_SKIP')" ] && ok "queue: the hung drive's scan was skipped ($QUEUE_SKIP) after the probe, no scanner started on it" \
+      || bad "queue: the hung drive's last record is $rec, expected skipped ($QUEUE_SKIP)"
+  fi
+  # GET /api/storage/mounts asks statvfs side by side and stores since when a drive does not answer.
+  local s1 s2 took
+  t0=$(date +%s%N); s1=$(row_of "$MNT" 'r["silent_since"], r["suggest_slow"]'); sleep 2
+  s2=$(row_of "$MNT" 'r["silent_since"], r["suggest_slow"]'); took=$(( ($(date +%s%N) - t0) / 1000000 - 2000 ))
+  if [[ $s1 == "("[0-9]*", True)" ]] && [ "$s1" = "$s2" ]; then
+    ok "queue: the hung drive does not answer since $s1 (silent_since, suggest_slow; the same 2 s later; two GETs in ${took} ms)"
+  else bad "queue: silent_since of the hung drive: $s1 then $s2"; fi
   # Clean up: cancel the hung scan (its scanner gives way to SIGKILL), release, let the queue run out.
+  # (409 when nothing runs on it: the probe skipped the scan)
   c1=$(api POST /api/storage/scan/cancel "{\"mount\":\"$MNT\"}" | tail -1)
   release
   if wait_idle 120; then
@@ -172,13 +199,69 @@ queue() {
   restart_panel && ok "queue: toml put back, panel restarted" || bad "queue: the panel did not come back with the toml put back"
 }
 
-check() {  # what run.sh runs: the proof, then the queue (only on a real hang), then the teardown
+# --- the export hung below a scanned drive -----------------------------------------------------
+# A tmpfs drive with the same export mounted again inside it, at $OUTER/share, and not marked. The
+# scanner learns that mount point from the mount table and never stat's it, so with the export hung
+# the scan of $OUTER finishes and the scan queued after it starts and finishes too. (A release that
+# stat'ed every entry first sat in the kernel on $OUTER/share until the scan's 3-hour limit.)
+OUTER=/mnt/outerdrive
+NESTED_TOML='[storage]
+mounts = ["/mnt/outerdrive", "/mnt/fastdrive"]'
+NESTED_WAIT=60
+
+nested() {
+  local o0 f0 o1 f1 t0 c1 c2 kind
+  mkdir -p "$OUTER" "$FAST"
+  mountpoint -q "$OUTER" || mount -t tmpfs -o size=64m panescope-outer "$OUTER"
+  mountpoint -q "$FAST" || mount -t tmpfs -o size=64m panescope-fast "$FAST"
+  mkdir -p "$OUTER/share" "$OUTER/work" "$FAST/work"
+  head -c 131072 /dev/urandom > "$OUTER/work/a.bin"; head -c 131072 /dev/urandom > "$FAST/work/a.bin"
+  chmod -R a+rX "$OUTER" "$FAST"
+  mountpoint -q "$OUTER/share" || mount -t nfs -o "$OPTS" "127.0.0.1:$EXPORT" "$OUTER/share" \
+    || { bad "nested: the export could not be mounted on $OUTER/share"; return; }
+  cp "$TOML" /root/panescope.toml.nested
+  printf '\n%s\n' "$NESTED_TOML" >> "$TOML"
+  restart_panel || { bad "nested: the panel did not come back with [storage] for $OUTER and $FAST"; cp /root/panescope.toml.nested "$TOML"; return; }
+  api POST /api/storage/scan "{\"mount\":\"$OUTER\"}" >/dev/null; api POST /api/storage/scan "{\"mount\":\"$FAST\"}" >/dev/null
+  for _ in $(seq 1 60); do [ "$(ok_id_of "$OUTER")" != - ] && [ "$(ok_id_of "$FAST")" != - ] && break; sleep 1; done
+  o0=$(ok_id_of "$OUTER"); f0=$(ok_id_of "$FAST")
+  [ "$o0" != - ] && [ "$f0" != - ] && ok "nested: with the export answering, both drives scan (scans $o0, $f0)" \
+    || bad "nested: the first scans did not finish ($(scan_states | tr '\n' ';'))"
+  hang
+  probe && bad "nested: the export still answers after the hang"
+  c1=$(api POST /api/storage/scan "{\"mount\":\"$OUTER\"}" | tail -1)
+  c2=$(api POST /api/storage/scan "{\"mount\":\"$FAST\"}" | tail -1)
+  t0=$(date +%s); o1=$o0; f1=$f0
+  while [ $(( $(date +%s) - t0 )) -lt "$NESTED_WAIT" ]; do
+    o1=$(ok_id_of "$OUTER"); f1=$(ok_id_of "$FAST")
+    [ -n "$o1" ] && [ "$o1" != - ] && [ "$o1" != "$o0" ] && [ -n "$f1" ] && [ "$f1" != - ] && [ "$f1" != "$f0" ] && break
+    sleep 2
+  done
+  kind=$(api GET "/api/storage/tree?mount=$OUTER" | sed '$d' | python3 -c '
+import json, sys
+print(*[c["kind"] for c in json.load(sys.stdin)["node"].get("children", ()) if c["name"] == "share"] or ["none"])' 2>/dev/null)
+  if [ "$o1" != "$o0" ] && [ "$o1" != - ] && [ "$f1" != "$f0" ] && [ "$f1" != - ]; then
+    ok "nested: with the export hung on $OUTER/share (unmarked), the scan of $OUTER finished (scan $o0 -> $o1, share as kind $kind) and the next one, $FAST, too ($f0 -> $f1) within $(( $(date +%s) - t0 )) s (POSTs $c1 $c2)"
+  else
+    bad "nested: with the export hung on $OUTER/share: $OUTER scan $o0 -> $o1, $FAST $f0 -> $f1 after $(( $(date +%s) - t0 )) s ($(scan_states | tr '\n' ';'); POSTs $c1 $c2)"
+  fi
+  [ "$kind" = mount ] && ok "nested: the tree shows $OUTER/share as a mount node" || bad "nested: $OUTER/share in the tree: $kind"
+  release
+  for _ in $(seq 1 30); do probe && break; sleep 1; done
+  for _ in $(seq 1 60); do [ "$(state_of "$OUTER")" = idle ] && [ "$(state_of "$FAST")" = idle ] && break; sleep 1; done
+  cp /root/panescope.toml.nested "$TOML"; rm -f /root/panescope.toml.nested
+  umount "$OUTER/share" 2>/dev/null || umount -f "$OUTER/share" 2>/dev/null || umount -l "$OUTER/share"
+  umount "$OUTER" && umount "$FAST" || bad "nested: $OUTER or $FAST could not be unmounted"
+  restart_panel && ok "nested: toml put back, panel restarted" || bad "nested: the panel did not come back with the toml put back"
+}
+
+check() {  # what run.sh runs: the proof, then the queue and nested (only on a real hang), then the teardown
   local out; out=$(prove); echo "$out"
-  grep -q '^bad ' <<<"$out" || queue
+  grep -q '^bad ' <<<"$out" || { queue; nested; }
   teardown && ok "nfs: teardown: $MNT unmounted, export removed, server stopped" || bad "nfs: teardown of $MNT"
 }
 
 case "${1:-}" in
-  setup|hang|release|status|teardown|prove|queue|check) "$1" ;;
-  *) echo "usage: $0 setup|hang|release|status|teardown|prove|queue|check" >&2; exit 2 ;;
+  setup|hang|release|status|teardown|prove|queue|nested|check) "$1" ;;
+  *) echo "usage: $0 setup|hang|release|status|teardown|prove|queue|nested|check" >&2; exit 2 ;;
 esac

@@ -85,9 +85,16 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
    the hung drive and a healthy tmpfs (`/mnt/fastdrive`): both scan while the drive answers; with it hung, a
    scan of each is asked for, and the check expects what `QUEUE_EXPECT` in `nfs_guest.sh` says (`held`: the
    healthy drive's scan still waits after 60 s behind the hung one, which is how one queue for every drive
-   behaves; `moves`: it finishes meanwhile); then the hung scan is cancelled, the server started, the
-   healthy scan done, the toml put back, the drive unmounted. A release that changes the queue changes
-   `QUEUE_EXPECT` (and `QUEUE_TOML`, the `[storage]` table the check runs under).
+   behaves; `moves`: it finishes meanwhile). Today it expects `moves` with the hung drive unmarked: as a
+   network mount it gets the 10-second probe before its scan, and its record must read skipped
+   (`unreadable`, `QUEUE_SKIP`); `GET /api/storage/mounts` must give the same `silent_since` twice, 2 s
+   apart, with `suggest_slow`. Then any hung scan is cancelled, the server started, the healthy scan done,
+   the toml put back. A release that changes the queue changes `QUEUE_EXPECT` (and `QUEUE_TOML`, the
+   `[storage]` table the check runs under). Then the export below a scanned drive (`nested`): the same
+   export mounted again at `/mnt/outerdrive/share` inside a tmpfs drive, `[storage] mounts` set to
+   `/mnt/outerdrive` and `/mnt/fastdrive`, nothing marked; with the export hung, a scan of each is asked
+   for and both must finish within 60 s, the tree showing `share` as a mount node; then the release, the
+   toml put back, the mounts removed, and the drive unmounted.
    Then the memory helper (`memory_guest.sh`, as root in the guest, its output kept in
    `<out-dir>/memory.log`): the state the panel reports with the switch off, on without the helper, and ready;
    the helper installed by running the output of `panescope memory-helper` as root; the owner and mode of the
