@@ -40,7 +40,10 @@ MAX_DIRS = 300
 MAX_FILES = 50
 PROGRESS_EVERY = 2.0
 DENIED_PATHS_MAX = 200
-CHECK_EVERY_ENTRIES = 4096
+# The clock is read every this many entries of one listing. Small on purpose: on a drive that answers
+# slowly (100 ms per entry) a large count would leave minutes between two progress lines, and the
+# scheduler gives up a scan that reports nothing for 10 minutes.
+CHECK_EVERY_ENTRIES = 64
 
 _OCTAL = re.compile(r"\\([0-7]{3})")
 

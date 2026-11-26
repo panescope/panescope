@@ -338,3 +338,17 @@ def test_mountinfo_parsing(tmp_path):
     assert "/mnt/my disk" in pts
     assert scan.nested_mounts("/srv", pts) == {"/srv/media"}
     assert scan.nested_mounts("/", pts) == {"/mnt/my disk", "/srv", "/srv/media"}
+
+
+def test_progress_inside_one_large_folder(tmp_path):
+    """One flat folder of a few hundred files reports progress while it is listed: on a drive that
+    answers slowly the scheduler would otherwise see no line for minutes and give the scan up."""
+    big = tmp_path / "flat"
+    big.mkdir()
+    for i in range(300):
+        (big / f"f{i:03}").write_bytes(b"x")
+    ticks = iter(range(0, 10_000, 5))
+    seen = []
+    walk(str(tmp_path), mounts_below=set(), progress=lambda st: seen.append(st.path),
+         progress_every=2.0, clock=lambda: float(next(ticks)))
+    assert seen.count(str(big)) >= 4      # every 64 entries, not once per folder

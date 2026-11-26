@@ -245,7 +245,10 @@ print(*[c["kind"] for c in json.load(sys.stdin)["node"].get("children", ()) if c
   else
     bad "nested: with the export hung on $OUTER/share: $OUTER scan $o0 -> $o1, $FAST $f0 -> $f1 after $(( $(date +%s) - t0 )) s ($(scan_states | tr '\n' ';'); POSTs $c1 $c2)"
   fi
-  [ "$kind" = mount ] && ok "nested: the tree shows $OUTER/share as a mount node" || bad "nested: $OUTER/share in the tree: $kind"
+  # Only the tree of the scan made during the hang counts: an older tree would show the same node.
+  [ "$kind" = mount ] && [ "$o1" != "$o0" ] && [ -n "$o1" ] && [ "$o1" != - ] \
+    && ok "nested: the tree of scan $o1 shows $OUTER/share as a mount node" \
+    || bad "nested: $OUTER/share in the tree: $kind (scan $o0 -> $o1)"
   release
   for _ in $(seq 1 30); do probe && break; sleep 1; done
   for _ in $(seq 1 60); do [ "$(state_of "$OUTER")" = idle ] && [ "$(state_of "$FAST")" = idle ] && break; sleep 1; done

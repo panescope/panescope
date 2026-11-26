@@ -246,7 +246,7 @@ decided from the path's text and the mount table, without touching the drive. No
 A drive that is not marked and stops answering holds the other drives' scans for minutes, not hours: a
 network mount is probed for 10 seconds before each scan and skipped when it does not answer, a scan that
 reports no progress for 10 minutes is given up as stalled, and no new scan of a drive starts while an
-earlier scanner of it is still alive. A scan never touches another drive mounted inside the one it scans.
+earlier scanner of it is still alive. A scan does not touch another drive that was mounted inside the one it scans when the scan started.
 
 State (the process history, storage scans, project settings, decisions) lives under `[paths] state_dir`.
 
