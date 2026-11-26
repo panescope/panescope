@@ -463,6 +463,8 @@ class Store:
     def _vacuum(self) -> None:
         with self._lock:
             c = self._c()
-            # the pragma frees one page per step: read it to its end, or it gives back a single page
-            c.execute("PRAGMA incremental_vacuum").fetchall()
+            # The pragma frees one page per step, and Python before 3.12 steps it only once whatever is
+            # fetched: ask for one page as many times as there are free pages.
+            for _ in range(c.execute("PRAGMA freelist_count").fetchone()[0]):
+                c.execute("PRAGMA incremental_vacuum(1)").fetchall()
             c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
