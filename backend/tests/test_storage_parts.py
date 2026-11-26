@@ -322,32 +322,59 @@ def test_denied_folders_and_root(st, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("change", ["vanishes", "turns unreadable"])
 def test_folder_that_changes_after_a_part_began_it(st, drive, monkeypatch, change):
-    st.start_round(str(drive), P)
+    real = os.scandir
     large = drive / "large"
-    for _ in range(2000):                         # until the large folder is begun
+    blocked = []
+
+    class Sorted:
+        """Listings in reverse name order (the large folder lists "sub" and "huge.bin" first), for the
+        parts and the reference pass alike."""
+
+        def __init__(self, path):
+            if blocked and os.fspath(path) == str(large):
+                raise PermissionError(13, "denied", str(large))
+            with real(path) as it:
+                self._es = iter(sorted(it, key=lambda e: e.name, reverse=True))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._es)
+
+    monkeypatch.setattr(scan.os, "scandir", Sorted)
+    st.start_round(str(drive), P)
+    raw = os.fsencode(str(large))
+    for _ in range(2000):                         # until two entries of the large folder are written
         rounds(st, str(drive), budget=0, below=nested(drive), limit=1)
         with st._lock:
-            if st._c().execute("SELECT next_idx FROM part_dirs WHERE path=?", (os.fsencode(str(large)),)) \
-                    .fetchone() not in (None, (0,)):
-                break
-    rounds(st, str(drive), budget=0, below=nested(drive), limit=3)
+            r = st._c().execute("SELECT id, next_idx FROM part_dirs WHERE path=?", (raw,)).fetchone()
+        if r and r[1] >= 2:
+            break
+    lid = r[0]
+    with st._lock:                                # what was read of it: a folder found in it, a big file
+        c = st._c()
+        assert c.execute("SELECT COUNT(*) FROM part_dirs WHERE parent=?", (lid,)).fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM part_entries WHERE dir=?", (lid,)).fetchone()[0] == 1
     if change == "vanishes":
         shutil.rmtree(large)
     else:
-        real = os.scandir
-
-        def scandir(path):
-            if os.fspath(path) == str(large):
-                raise PermissionError(13, "denied", str(large))
-            return real(path)
-
-        monkeypatch.setattr(scan.os, "scandir", scandir)
+        blocked.append(True)
     rounds(st, str(drive), budget=0, below=nested(drive))
     assert_same(st, str(drive), nested(drive), progress=change != "vanishes")
     info = st.round_info(str(drive))
     assert (info["gone"], info["denied"]) == ((1, 0) if change == "vanishes" else (0, 1))
     with st._lock:                                # nothing of what was read of it is left
-        assert st._c().execute("SELECT COUNT(*) FROM part_seen").fetchone()[0] == 0
+        c = st._c()
+        assert c.execute("SELECT COUNT(*) FROM part_seen").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM part_dirs WHERE parent=?", (lid,)).fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM part_entries WHERE dir=?", (lid,)).fetchone()[0] == 0
 
 
 def test_nested_mount_point_is_never_touched_by_a_part(st, drive, monkeypatch):
