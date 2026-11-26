@@ -53,7 +53,12 @@ CREATE INDEX IF NOT EXISTS dir_sizes_scan ON dir_sizes(scan_id);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS drive_state (mount TEXT PRIMARY KEY, answered INTEGER, silent_since INTEGER,
   scanner_pid INTEGER, scanner_start INTEGER);
+CREATE TABLE IF NOT EXISTS slow_lane (mount TEXT PRIMARY KEY, next_round INTEGER, by TEXT, requested INTEGER,
+  hung_row INTEGER, outcome TEXT, outcome_at INTEGER, sizes TEXT, sizes_at INTEGER);
 """ + scan_mod.PART_SCHEMA
+# slow_lane (a drive marked as slow, lane.py), also without a version raise: when its next round is due,
+# who asked for it, parts in a row that hung, the last round's outcome, the sizes of its last probe (JSON).
+LANE_COLS = ("next_round", "by", "requested", "hung_row", "outcome", "outcome_at", "sizes", "sizes_at")
 # drive_state came after schema 1 without raising it: a release that does not know the table starts on
 # the database and leaves it alone. Every column may be NULL. ``answered``: the last time the drive's
 # statvfs answered (written at most every ANSWER_EVERY); ``silent_since``: since when it does not answer
@@ -258,6 +263,23 @@ class Store:
         with self._lock:
             self._c().execute(
                 f"INSERT INTO drive_state(mount,{cols}) VALUES (?{',?' * len(fields)}) ON CONFLICT(mount) DO UPDATE "
+                f"SET {','.join(f'{k}=excluded.{k}' for k in fields)}", (mount, *fields.values()))
+
+    # -- slow_lane --
+    def lane_rows(self) -> dict[str, dict]:
+        with self._lock:
+            return {r["mount"]: dict(r) for r in self._c().execute("SELECT * FROM slow_lane")}
+
+    def set_lane(self, mount: str, **fields: Any) -> None:
+        for k in fields:
+            if k not in LANE_COLS:
+                raise KeyError(k)
+        if not fields:
+            return
+        cols = ",".join(fields)
+        with self._lock:
+            self._c().execute(
+                f"INSERT INTO slow_lane(mount,{cols}) VALUES (?{',?' * len(fields)}) ON CONFLICT(mount) DO UPDATE "
                 f"SET {','.join(f'{k}=excluded.{k}' for k in fields)}", (mount, *fields.values()))
 
     # -- partial rounds (slow drives; the part processes of scan.py write the rows) --

@@ -32,6 +32,7 @@ from ..security import audit
 from ..storage import mounts as mounts_mod
 from ..storage import scan as scan_mod
 from ..storage import tree as tree_mod
+from ..storage.lane import SlowLane
 from ..storage.scheduler import (LEFT_REASON, AlreadyQueued, NothingToCancel, Scheduler, StatvfsCache,
                                  df_public)
 from ..storage.store import DEFAULT_CAP, Store, public_scan, slug
@@ -114,7 +115,7 @@ class StorageState:
     """Held on ``app.state.storage``; the router lifespan opens the store and starts the scheduler."""
 
     def __init__(self, config: StorageConfig | None = None, *, store: Store | None = None,
-                 scheduler: Scheduler | None = None) -> None:
+                 scheduler: Scheduler | None = None, lane: SlowLane | None = None) -> None:
         self.config = config or StorageConfig.from_env()
         self.store = store or Store(self.config.dir, cap_bytes=self.config.cap_bytes)
         self.scheduler = scheduler
@@ -123,18 +124,39 @@ class StorageState:
                                        hour=self.config.hour,
                                        redetect=partial(detect_mounts, self.config.weekly, list(self.config.slow))
                                        if self.config.auto else None)
+        # The lane of the drives marked as slow: made even when the scheduler is off (the routes read its
+        # stored state), started only with the scheduler.
+        self.lane = lane
+        if lane is None and self.config.slow:
+            self.lane = SlowLane(self.store, list(self.config.slow))
         self.statvfs = self.scheduler.statvfs if self.scheduler else StatvfsCache()
         self._netdata: tuple[float, set[str]] | None = None
 
     @property
-    def all_mounts(self) -> list[str]:
+    def slow(self) -> list[str]:
+        return self.lane.mounts if self.lane is not None else []
+
+    @property
+    def ordinary_mounts(self) -> list[str]:
         if self.scheduler is not None:   # its daily list follows nightly re-detection (P20)
             return self.scheduler.all_mounts
         return self.config.mounts + [m for m in self.config.weekly if m not in self.config.mounts]
 
+    @property
+    def all_mounts(self) -> list[str]:
+        return self.ordinary_mounts + [m for m in self.slow if m not in self.ordinary_mounts]
+
     def schedule_of(self, mount: str) -> str:
+        if mount in self.slow:
+            return "slow"
         daily = self.scheduler.mounts if self.scheduler is not None else self.config.mounts
         return "daily" if mount in daily else "weekly"
+
+    def queue_of(self, mount: str) -> Scheduler | SlowLane | None:
+        """The queue that scans ``mount``: the lane for a marked drive, else the scheduler (None: off)."""
+        if self.scheduler is None:
+            return None
+        return self.lane if mount in self.slow else self.scheduler
 
 
 def get_state(app) -> StorageState:
@@ -157,10 +179,17 @@ async def lifespan(app):
     except Exception:
         log.exception("storage: cannot start (the API will answer 503)")
     try:
+        if st.lane is not None:
+            await asyncio.to_thread(st.lane.load)
+            if st.scheduler is not None:
+                await st.lane.start()
+    except Exception:
+        log.exception("storage: the slow-drive lane cannot start")
+    try:
         yield
-    finally:
-        if st.scheduler is not None:
-            await st.scheduler.stop()
+    finally:   # side by side: neither stop waits for the other
+        await asyncio.gather(*(x.stop() for x in (st.lane, st.scheduler) if x is not None),
+                             return_exceptions=True)
         await asyncio.to_thread(st.store.close)
 
 
@@ -252,7 +281,7 @@ def _suggest_slow(last: dict | None, silent_since: int | None) -> bool:
 def _mounts_blocking(st: StorageState) -> list[dict]:
     last, ok = st.store.last_by_mount()
     points = scan_mod.mount_points()
-    mounts = st.all_mounts
+    mounts = st.ordinary_mounts
     present = {m: m == "/" or m in points for m in mounts}
     seen = st.statvfs.lookup([m for m in mounts if present[m]])   # side by side: one wait for all
     since = _silent_since(st.store, mounts, seen, _now())
@@ -261,7 +290,19 @@ def _mounts_blocking(st: StorageState) -> list[dict]:
         df = df_public(seen[m][0]) if present[m] else None
         out.append({"mount": m, "slug": slug(m), "schedule": st.schedule_of(m), "present": present[m], "df": df,
                     "last": public_scan(last.get(m)), "last_ok": public_scan(ok.get(m)),
-                    "silent_since": since[m], "suggest_slow": _suggest_slow(last.get(m), since[m])})
+                    "silent_since": since[m], "suggest_slow": _suggest_slow(last.get(m), since[m]), "slow": None})
+    lane = st.lane
+    for m in st.slow:
+        if m in mounts:
+            continue
+        # A marked drive: what the lane stored (its last probe's sizes, since when it does not answer), and
+        # whether the mount table shows it. Nothing here touches the drive.
+        info = lane.info(m)
+        d = lane.drives[m]
+        out.append({"mount": m, "slug": slug(m), "schedule": "slow", "present": m in points,
+                    "df": df_public(d.sizes) if m in points else None,
+                    "last": public_scan(last.get(m)), "last_ok": public_scan(ok.get(m)),
+                    "silent_since": info["silent_since"], "suggest_slow": False, "slow": info})
     return out
 
 
@@ -272,7 +313,8 @@ async def mounts(request: Request) -> dict:
     charts = await _netdata_charts(request, st)
     sch = st.scheduler
     for r in rows:
-        r["scan"] = sch.state(r["mount"]) if sch else {"state": "idle"}
+        q = st.queue_of(r["mount"])
+        r["scan"] = q.state(r["mount"]) if q else {"state": "idle"}
         cid = f"disk_space.{r['mount']}"
         r["netdata_chart"] = cid if cid in charts else None
     return {"ts": int(time.time()), "mounts": rows, "queue": sch.queue_list() if sch else []}
@@ -376,11 +418,12 @@ class MountBody(BaseModel):
 async def scan_now(request: Request, body: MountBody):
     st = get_state(request.app)
     mount = _mount(st, body.mount)
-    if st.scheduler is None:
+    q = st.queue_of(mount)
+    if q is None:
         raise HTTPException(503, "storage scheduler disabled")
     who = getattr(request.state, "identity", "unknown")
     try:
-        pos = st.scheduler.enqueue(mount, who)
+        pos = q.enqueue(mount, who)
     except AlreadyQueued:
         raise HTTPException(409, "already queued or running") from None
     audit(request, "storage.scan", mount=mount, position=pos)
@@ -391,10 +434,11 @@ async def scan_now(request: Request, body: MountBody):
 async def scan_cancel(request: Request, body: MountBody) -> dict:
     st = get_state(request.app)
     mount = _mount(st, body.mount)
-    if st.scheduler is None:
+    q = st.queue_of(mount)
+    if q is None:
         raise HTTPException(503, "storage scheduler disabled")
     try:
-        st.scheduler.cancel(mount)
+        q.cancel(mount)
     except NothingToCancel:
         raise HTTPException(409, "nothing to cancel") from None
     audit(request, "storage.cancel", mount=mount)

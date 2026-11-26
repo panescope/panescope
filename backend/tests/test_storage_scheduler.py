@@ -751,3 +751,78 @@ def test_statvfs_error_is_an_answer():
         raise PermissionError(path)
 
     assert StatvfsCache(statvfs=vfs).lookup(["/x"]) == {"/x": (None, True)}
+
+# --- a process left after its kill: a probe's group (the one-stuck bound) -----------------------------
+
+def _kill(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def test_group_alive_sees_a_child_left_by_its_leader(tmp_path):
+    p = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time\n"
+                          "c = subprocess.Popen(['sleep', '30']); print(c.pid, flush=True)"],
+                         stdout=subprocess.PIPE, start_new_session=True, text=True)
+    start = S.proc_start(p.pid)
+    kid = int(p.stdout.readline())
+    p.wait()
+    try:
+        assert not S.process_alive(p.pid, start)
+        assert S.group_alive(p.pid, start)
+        assert not S.group_alive(p.pid, None)
+    finally:
+        _kill(kid)
+    time.sleep(0.1)
+    assert not S.group_alive(p.pid, start)
+
+
+def test_unmarked_network_drive_no_probe_beside_one_left(tmp_path):
+    """The ordinary scheduler: a probe killed on its timeout is recorded; no probe starts beside it."""
+    st = Store(tmp_path / "store")
+    st.open()
+    calls = []
+    sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+
+    async def probe(mount, left=None):
+        calls.append(mount)
+        if len(calls) == 1:
+            left.append((sleeper.pid, S.proc_start(sleeper.pid)))
+            return False, "unreadable"
+        return True, None
+    probe.notes_left = True
+    m = tree(tmp_path, "m")
+    sch = Scheduler(st, mounts=[m], weekly=[], clock=time.time, network=lambda x: True, probe=probe,
+                    present=lambda x: True, statvfs=StatvfsCache(statvfs=lambda p: os.statvfs("/")),
+                    docker_root=lambda: asyncio.sleep(0, None),
+                    scanner_argv=lambda mount, out, sid: [sys.executable, "-I", S.scan_mod.__file__, "--mount", mount,
+                                                          "--out", out, "--scan-id", str(sid)])
+
+    async def go():
+        await sch.start()
+        try:
+            sch.enqueue(m, "x")
+            await until(lambda: len(st.scans(m, 5)) == 1 and not sch.busy(m))
+            assert st.drive_state(m)["scanner_pid"] == sleeper.pid
+            sch.enqueue(m, "x")
+            await until(lambda: len(st.scans(m, 5)) == 2 and not sch.busy(m))
+            assert st.scans(m, 1)[0]["reason"] == S.LEFT_REASON and len(calls) == 1
+            _kill(sleeper.pid)
+            sleeper.wait()
+            sch.enqueue(m, "x")
+            await until(lambda: st.scans(m, 1)[0]["status"] == "ok")
+        finally:
+            await sch.stop()
+
+    try:
+        asyncio.run(go())
+    finally:
+        _kill(sleeper.pid)
+    assert len(calls) == 2 and st.drive_state(m)["scanner_pid"] is None
+
+
+def test_run_cmd_notes_the_group_it_left(tmp_path):
+    left = []
+    rc, _, err = asyncio.run(S.run_cmd([sys.executable, "-c", "import time; time.sleep(30)"], 0.3, left))
+    assert rc is None and err == "timeout" and len(left) == 1 and left[0][1] is not None

@@ -317,7 +317,9 @@ def test_slow_drive_not_redetected(storage_cfg, monkeypatch, tmp_path):
         NET, include=include, exclude=exclude, is_dir=lambda p: True, **kw))
     found = st.scheduler.redetect()
     assert "/mnt/share" not in found and "/srv/team-projects" not in found and "/mnt/other" in found
-    assert "/mnt/share" not in st.all_mounts
+    # in no list of the ordinary scheduler; listed (and scanned) only through the slow-drive lane
+    assert "/mnt/share" not in st.ordinary_mounts and "/mnt/share" not in st.scheduler.all_mounts
+    assert st.slow == ["/mnt/share"] and st.all_mounts[-1] == "/mnt/share" and st.queue_of("/mnt/share") is st.lane
 
 
 # A USB disk through a FUSE daemon (ntfs-3g), marked as slow, with a disk mounted inside it.

@@ -11,7 +11,8 @@
 #   nfs_guest.sh prove     the proof that the hang is real and the release works ("ok"/"bad" lines)
 #   nfs_guest.sh queue     the panel's scan queue while the drive hangs (QUEUE_EXPECT below; needs setup)
 #   nfs_guest.sh nested    the export mounted again below a scanned drive, hung: that scan and the next finish
-#   nfs_guest.sh check     what run.sh runs: prove, then queue and nested (only after a real hang), then teardown
+#   nfs_guest.sh lane      the export marked as slow: partial rounds, a hang inside one, a restart, the release
+#   nfs_guest.sh check     what run.sh runs: prove, then queue, nested and lane (only after a real hang), then teardown
 # From the host, in a VM kept with run.sh --keep:
 #   deploy/test-vm/ssh.sh [NAME] debian 'sudo bash /opt/harness/nfs_guest.sh hang'
 # A probe here is `timeout -s KILL`: a process with a SIGTERM handler would not end on TERM while it waits.
@@ -258,13 +259,135 @@ print(*[c["kind"] for c in json.load(sys.stdin)["node"].get("children", ()) if c
   restart_panel && ok "nested: toml put back, panel restarted" || bad "nested: the panel did not come back with the toml put back"
 }
 
-check() {  # what run.sh runs: the proof, then the queue and nested (only on a real hang), then the teardown
+# --- the export marked as slow: its own lane ---------------------------------------------------------
+# $MNT marked in [storage] slow, $FAST an ordinary drive. A round of $MNT with the drive answering equals one
+# ordinary pass of the scanner over it. Then a large folder is added, the drive hangs while a part reads it,
+# and: the part runs in a scope of its own, $FAST scans on time, the mounts route answers fast, a restart of
+# the service is quick and clean, the round goes on after it (its part hangs, is given up on silence, the
+# folder is marked gave up, the drive does not answer since …), and after the release the rest finishes.
+LANE_TOML='[storage]
+mounts = ["/mnt/fastdrive"]
+slow = ["/mnt/slowdrive"]'
+STORE=/home/demo/.local/state/panescope/storage
+PANEL_PY=/home/demo/.local/share/pipx/venvs/panescope/bin/python
+BIG=$EXPORT/big
+BIG_FILES=${BIG_FILES:-100000}
+
+ms_now() { date +%s%N | cut -c1-13; }
+wait_ok_new() {  # MOUNT OLD SECONDS: prints the drive's new last ok scan id once it differs from OLD
+  local now
+  for _ in $(seq 1 "$3"); do
+    now=$(ok_id_of "$1"); [ -n "$now" ] && [ "$now" != - ] && [ "$now" != "$2" ] && { echo "$now"; return 0; }; sleep 1
+  done; return 1
+}
+same_nodes() {  # TREE_A TREE_B NAME...: "same" when the named children of both roots are equal
+  python3 - "$@" <<'EOF'
+import gzip, json, sys
+a, b = (json.load(gzip.open(p))["root"] for p in sys.argv[1:3])
+kids = lambda n: {c["n"]: c for c in n.get("c", ())}
+names = sys.argv[3:]
+if not names:
+    print("same" if a == b else "differ", a["s"], b["s"])
+else:
+    print("same" if all(kids(a).get(x) == kids(b).get(x) is not None for x in names) else "differ",
+          [kids(a).get(x, {}).get("s") for x in names])
+EOF
+}
+lane_back() {
+  rm -rf "$BIG"
+  cp /root/panescope.toml.lane "$TOML"; rm -f /root/panescope.toml.lane
+  umount "$FAST" 2>/dev/null
+  restart_panel && ok "lane: toml put back, panel restarted" || bad "lane: the panel did not come back with the toml put back"
+}
+
+lane() {
+  local s0 s1 f0 f1 t0 took path pid cg rc res gave since n
+  mkdir -p "$FAST"; mountpoint -q "$FAST" || mount -t tmpfs -o size=64m panescope-fast "$FAST"
+  mkdir -p "$FAST/work"; head -c 131072 /dev/urandom > "$FAST/work/a.bin"; chmod -R a+rX "$FAST"
+  cp "$TOML" /root/panescope.toml.lane
+  printf '\n%s\n' "$LANE_TOML" >> "$TOML"
+  restart_panel || { bad "lane: the panel did not come back with $MNT marked"; lane_back; return; }
+  [ "$(row_of "$MNT" 'r["schedule"], r["slow"] is not None')" = "('slow', True)" ] \
+    && ok "lane: $MNT is listed as marked (schedule slow, its lane's state)" || bad "lane: $MNT row: $(row_of "$MNT" 'r')"
+  # 1. a round with the drive answering (the queue check scanned $MNT before: only a new scan counts)
+  s0=$(ok_id_of "$MNT")
+  api POST /api/storage/scan "{\"mount\":\"$MNT\"}" >/dev/null
+  if s0=$(wait_ok_new "$MNT" "$s0" 120); then ok "lane: a round of $MNT finished (scan $s0, $(row_of "$MNT" 'r["last_ok"]["by"], r["slow"]["state"]'))"
+  else bad "lane: no finished round of $MNT in 120 s ($(row_of "$MNT" 'r["slow"]'))"; lane_back; return; fi
+  sudo -u demo "$PANEL_PY" -I "$(sudo -u demo "$PANEL_PY" -I -c 'import panescope.storage.scan as s; print(s.__file__)')" \
+    --mount "$MNT" --out /tmp/one-pass.json.gz --scan-id 0 >/dev/null
+  res=$(same_nodes "$STORE/trees/_mnt_slowdrive/$s0.json.gz" /tmp/one-pass.json.gz)
+  [[ $res == same* ]] && ok "lane: the round's tree equals one ordinary pass over the same data ($res bytes)" \
+    || bad "lane: the round's tree and one ordinary pass differ ($res)"
+  # 2. a large folder, and the drive hangs while a part reads it
+  mkdir -p "$BIG"; (cd "$BIG" && seq -f 'f%06g' 1 "$BIG_FILES" | xargs touch); chmod -R a+rX "$BIG"
+  for _ in $(seq 1 30); do [ "$(state_of "$MNT")" = idle ] && break; sleep 1; done
+  res=$(api POST /api/storage/scan "{\"mount\":\"$MNT\"}" | tail -1)
+  [ "$res" = 202 ] || bad "lane: the second round's request answered $res"
+  t0=$(date +%s); path=""
+  while [ $(( $(date +%s) - t0 )) -lt 120 ]; do
+    path=$(row_of "$MNT" 'r["scan"].get("path", "")'); [[ $path == "$MNT/big"* ]] && break; sleep 0.2
+  done
+  if [[ $path != "$MNT/big"* ]]; then
+    bad "lane: no part was seen reading $MNT/big ($BIG_FILES files) within 120 s (last path [$path], $(row_of "$MNT" 'r["slow"]'))"
+    lane_back; return
+  fi
+  hang
+  ok "lane: the drive hung while a part read $path"
+  pid=$(pgrep -u demo -f -- "--part --db" | head -1); cg=$(cat "/proc/$pid/cgroup" 2>/dev/null)
+  [[ -n $pid && $cg == *.scope* && $cg != *panescope.service* ]] \
+    && ok "lane: the part (pid $pid) runs outside the service's control group (${cg#0::})" \
+    || bad "lane: the part [$pid] has cgroup [$cg]"
+  f0=$(ok_id_of "$FAST"); t0=$(ms_now)
+  api POST /api/storage/scan "{\"mount\":\"$FAST\"}" >/dev/null
+  if f1=$(wait_ok_new "$FAST" "$f0" 30); then ok "lane: while $MNT hangs, $FAST was scanned $(( $(ms_now) - t0 )) ms after its request (scan $f1)"
+  else bad "lane: while $MNT hangs, $FAST did not scan in 30 s ($(scan_states | tr '\n' ';'))"; fi
+  t0=$(ms_now); res=$(api GET /api/storage/mounts | tail -1); took=$(( $(ms_now) - t0 ))
+  [ "$res" = 200 ] && [ "$took" -lt 1500 ] && ok "lane: GET /api/storage/mounts answers $res in $took ms while $MNT hangs" \
+    || bad "lane: GET /api/storage/mounts answered $res in $took ms while $MNT hangs"
+  # 3. a restart of the service with the hung part (the check restarted the unit often by now: its start
+  # limit, 5 starts in 120 s, is reset first so that only this restart is measured)
+  systemctl --user --machine=demo@ reset-failed panescope.service 2>/dev/null
+  t0=$(ms_now); systemctl --user --machine=demo@ restart panescope.service; rc=$?; took=$(( $(ms_now) - t0 ))
+  res=$(systemctl --user --machine=demo@ show panescope.service -p Result -p ActiveState | sort | tr '\n' ' ')
+  [ "$rc" = 0 ] && [ "$took" -lt 15000 ] && [ "$res" = "ActiveState=active Result=success " ] \
+    && ok "lane: a restart with the hung part took $took ms and was clean ($res)" \
+    || bad "lane: a restart with the hung part: exit $rc, $took ms, $res"
+  sleep 1; kill -0 "$pid" 2>/dev/null && bad "lane: the part from before the restart (pid $pid) is still alive" \
+    || ok "lane: the part from before the restart (pid $pid) has ended (in this guest a wait on the hung mount ends on a signal)"
+  for _ in $(seq 1 30); do [ "$(api GET /api/health | tail -1)" = 200 ] && break; sleep 1; done
+  # 4. the round goes on: its next part hangs too, is given up on silence, and the folder is marked
+  t0=$(date +%s); gave=0
+  while [ $(( $(date +%s) - t0 )) -lt 150 ]; do
+    gave=$(row_of "$MNT" '(r["slow"]["round"] or {}).get("gave_up", 0)'); [ "${gave:-0}" -ge 1 ] 2>/dev/null && break; sleep 2
+  done
+  since=$(row_of "$MNT" 'r["slow"]["silent_since"], r["slow"]["state"], r["silent_since"]')
+  [ "${gave:-0}" -ge 1 ] 2>/dev/null && [[ $since == "("[0-9]*", 'not answering', "[0-9]*")" ]] \
+    && ok "lane: $(( $(date +%s) - t0 )) s after the restart the hung part was given up: gave up $gave, (since, state) $since" \
+    || bad "lane: after the restart: gave up [$gave], $since ($(row_of "$MNT" 'r["slow"]'))"
+  # 5. the release: the probe finds the drive again and the rest of the round finishes
+  release; t0=$(date +%s)
+  if s1=$(wait_ok_new "$MNT" "$s0" 240); then
+    ok "lane: $(( $(date +%s) - t0 )) s after the release the round finished (scan $s1, $(row_of "$MNT" '(r["last_ok"]["reason"], r["slow"]["silent_since"], r["slow"]["state"])'))"
+    n=$(api GET "/api/storage/tree?mount=$MNT" | sed '$d' | python3 -c '
+import json, sys
+print(sorted((c["name"], c["kind"]) for c in json.load(sys.stdin)["node"].get("children", ())))')
+    [[ $n == *"('big', 'gave_up')"* ]] && ok "lane: the tree of scan $s1 shows big as gave up ($n)" \
+      || bad "lane: the tree of scan $s1: $n"
+    res=$(same_nodes "$STORE/trees/_mnt_slowdrive/$s1.json.gz" "$STORE/trees/_mnt_slowdrive/$s0.json.gz" projects archive)
+    [[ $res == same* ]] && ok "lane: the rest of the drive (projects, archive) equals the first round ($res)" \
+      || bad "lane: the rest after the release differs from the first round ($res)"
+  else bad "lane: no finished round 240 s after the release ($(row_of "$MNT" 'r["slow"]'))"; fi
+  lane_back
+}
+
+check() {  # what run.sh runs: the proof, then queue, nested and lane (only on a real hang), then the teardown
   local out; out=$(prove); echo "$out"
-  grep -q '^bad ' <<<"$out" || { queue; nested; }
+  grep -q '^bad ' <<<"$out" || { queue; nested; lane; }
   teardown && ok "nfs: teardown: $MNT unmounted, export removed, server stopped" || bad "nfs: teardown of $MNT"
 }
 
 case "${1:-}" in
-  setup|hang|release|status|teardown|prove|queue|nested|check) "$1" ;;
-  *) echo "usage: $0 setup|hang|release|status|teardown|prove|queue|nested|check" >&2; exit 2 ;;
+  setup|hang|release|status|teardown|prove|queue|nested|lane|check) "$1" ;;
+  *) echo "usage: $0 setup|hang|release|status|teardown|prove|queue|nested|lane|check" >&2; exit 2 ;;
 esac

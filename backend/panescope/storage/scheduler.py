@@ -17,7 +17,10 @@
   way as ``stalled``, so a drive that stops answering holds the queue for minutes, not hours.
 * A scanner still alive after SIGKILL (a call stuck in the kernel) is not waited for: its pid and
   start time go to ``drive_state``, and no new scan starts on that drive while it lives (also after
-  a restart of the backend); such a scan is recorded ``skipped``.
+  a restart of the backend); such a scan is recorded ``skipped``. A probe killed on its timeout is
+  recorded the same way (its group: ``timeout`` ends, a ``stat`` stuck in the kernel may not), so no new
+  probe starts beside one that survived its kill.
+* Drives marked as slow are not here: ``lane.SlowLane`` scans them, with its own task and state.
 * After a successful scan of the mount holding ``DockerRootDir``, ``docker system df
   -v`` is parsed and stored (D43); ``dir_sizes`` rows are written and housekeeping runs.
 
@@ -159,14 +162,16 @@ def holding_mount(path: str | None, mounts: list[str]) -> str | None:
     return best
 
 
-async def run_cmd(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
-    """Run a short command; on timeout kill it and do not wait for it (abandon)."""
+async def run_cmd(argv: list[str], timeout: float, left: list | None = None) -> tuple[int | None, str, str]:
+    """Run a short command; on timeout kill it and do not wait for it (abandon). ``left``: on a timeout the
+    group's ``(pid, start)`` is appended, for the one-stuck bound (whether it still lives is looked at later)."""
     try:
         proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.PIPE, start_new_session=True)
     except OSError as e:
         return None, "", str(e)
+    start = proc_start(proc.pid) if left is not None else None
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
@@ -174,6 +179,8 @@ async def run_cmd(argv: list[str], timeout: float) -> tuple[int | None, str, str
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+        if left is not None and start is not None:
+            left.append((proc.pid, start))
         return None, "", "timeout"
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
@@ -198,16 +205,19 @@ def mount_present(mount: str, mountinfo: str = "/proc/self/mountinfo") -> bool:
     return mount == "/" or mount in scan_mod.mount_points(mountinfo)
 
 
-async def default_probe(mount: str) -> tuple[bool, str | None]:
-    """D41 weekly probe. ``(ok, reason)``; reason ``absent`` or ``unreadable``."""
+async def default_probe(mount: str, left: list | None = None) -> tuple[bool, str | None]:
+    """D41 weekly probe. ``(ok, reason)``; reason ``absent`` or ``unreadable``. ``left``: see run_cmd."""
     present = await asyncio.get_running_loop().run_in_executor(None, mount_present, mount)
     if not present:
         return False, "absent"
     for argv in PROBE_CMDS:
-        rc, _, _ = await run_cmd([*argv, mount], PROBE_TIMEOUT)
+        rc, _, _ = await run_cmd([*argv, mount], PROBE_TIMEOUT, left)
         if rc != 0:
             return False, "unreadable"
     return True, None
+
+
+default_probe.notes_left = True   # the scheduler passes ``left`` to a probe marked so
 
 
 def is_network_mount(mount: str) -> bool:
@@ -232,6 +242,36 @@ def process_alive(pid: int, start: int | None) -> bool:
     """The process ``pid`` that started at ``start`` still lives (a reused pid does not count)."""
     s = proc_start(pid)
     return s is not None and (start is None or s == start)
+
+
+GROUP_WINDOW = 30.0   # members of a probe's or a part's group start within this long of its leader
+
+
+def group_alive(pgid: int, start: int | None, proc_dir: str = "/proc") -> bool:
+    """The process group led by ``pgid`` (started at ``start``) still has a live member: the leader, or a
+    child stuck after the leader ended (``timeout`` ends, its ``stat`` waits in the kernel). A member
+    counts when it started within ``GROUP_WINDOW`` of the leader, so a later group that reuses the number
+    does not."""
+    if process_alive(pgid, start):
+        return True
+    if start is None:
+        return False
+    window = int(GROUP_WINDOW * os.sysconf("SC_CLK_TCK"))
+    try:
+        names = os.listdir(proc_dir)
+    except OSError:
+        return False
+    for n in names:
+        if not n.isdigit():
+            continue
+        try:
+            with open(f"{proc_dir}/{n}/stat", encoding="ascii", errors="replace") as f:
+                rest = f.read().rsplit(")", 1)[1].split()
+            if rest[0] != "Z" and int(rest[2]) == pgid and start <= int(rest[19]) <= start + window:
+                return True
+        except (OSError, IndexError, ValueError):
+            continue
+    return False
 
 
 class StatvfsCache:
@@ -573,7 +613,14 @@ class Scheduler:
             log.warning("storage scan of %s skipped: %s", job.mount, LEFT_REASON)
             return
         if job.mount in self.weekly or await self._exec(self.network, job.mount):
-            ok, reason = await self.probe(job.mount)
+            if getattr(self.probe, "notes_left", False):
+                left: list = []
+                ok, reason = await self.probe(job.mount, left)
+                if left:    # a probe killed on its timeout: counted in the one-stuck bound until it ends
+                    await self._exec(self.store.set_drive_state, job.mount, scanner_pid=left[0][0],
+                                     scanner_start=left[0][1])
+            else:
+                ok, reason = await self.probe(job.mount)
         else:
             present = await self._exec(self.present, job.mount)
             ok, reason = (True, None) if present else (False, "absent")
@@ -794,7 +841,7 @@ class Scheduler:
         row = self.store.drive_state(mount)
         if row is None or row.get("scanner_pid") is None:
             return False
-        if process_alive(int(row["scanner_pid"]), row.get("scanner_start")):
+        if group_alive(int(row["scanner_pid"]), row.get("scanner_start")):
             return True
         self.store.set_drive_state(mount, scanner_pid=None, scanner_start=None)
         return False

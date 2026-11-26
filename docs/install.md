@@ -243,6 +243,20 @@ A marked drive is left out of the daily and weekly scans and out of the nightly 
 every other mount point of the same filesystem (a bind mount of it). Whether a path lies on a marked drive is
 decided from the path's text and the mount table, without touching the drive. Nothing is marked by default:
 `panescope doctor` names each network mount that is not marked and prints the line that marks it.
+
+A marked drive is scanned on its own, beside the other drives and never in their way: in short parts (each one
+a small process that reads a few folders, level by level) with pauses between them, one marked drive at a
+time, once a day; a rescan from the Storage page starts a round at once. When the parts are done they are put
+together into one tree like any other drive's. A part that stays silent for a minute is stopped, the folder it
+was reading is shown as "gave up", and the drive counts as not answering until a 10-second check (`stat -f`)
+answers again; then the round goes on. Three folders in a row that hang end the round, to be tried again the
+next day. The Storage page shows since when the drive does not answer, its sizes from the last check with their
+age, and how far the round is; asking the page never touches the drive. A process stuck on the drive is
+not waited for, and no second one starts on that drive while it lives. When the panel runs as a systemd user
+service, these processes run in a scope of their own (`systemd-run --user --scope`), so a stop or restart of the
+service does not wait for a stuck one. Without a user manager they stay inside the service: a stop then waits
+for a stuck process until systemd's stop timeout (90 seconds by default) and the stop is reported as failed.
+
 A drive that is not marked and stops answering holds the other drives' scans for minutes, not hours: a
 network mount is probed for 10 seconds before each scan and skipped when it does not answer, a scan that
 reports no progress for 10 minutes is given up as stalled, and no new scan of a drive starts while an

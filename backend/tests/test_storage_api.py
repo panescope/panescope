@@ -94,8 +94,8 @@ def test_mounts_shape(api, store):
     assert list(ms) == MOUNTS + ["/mnt/backup"]
     root = ms["/"]
     assert set(root) == {"mount", "slug", "schedule", "present", "df", "last", "last_ok", "scan", "netdata_chart",
-                         "silent_since", "suggest_slow"}
-    assert root["silent_since"] is None and root["suggest_slow"] is False
+                         "silent_since", "suggest_slow", "slow"}
+    assert root["silent_since"] is None and root["suggest_slow"] is False and root["slow"] is None
     assert root["slug"] == "root" and root["schedule"] == "daily" and root["present"] is True
     assert set(root["df"]) == {"total", "used", "free"} and root["df"]["total"] > 0
     assert root["last"]["status"] == "failed" and root["last_ok"]["id"] == store.ids[-1]
