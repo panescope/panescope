@@ -411,6 +411,9 @@ def _fake_probes(monkeypatch, **res):
     # Never this machine's own installed memory helper (it may be an older version's copy).
     from panescope.system import memory
     monkeypatch.setattr(memory, "helper_problems", lambda: [])
+    # Nor this machine's own mounts: no network mount unless a test sets one.
+    from panescope.storage import mounts
+    monkeypatch.setattr(mounts, "read_mountinfo", lambda: "")
 
 
 STATUSES = {"ok", "warn", "fail", "info"}
@@ -517,6 +520,74 @@ def test_doctor_real_probes(served, capsys):
     _shape(rep)
     assert rc == 0 and rep["ok"] is True
     assert {"tmux", "netdata", "gpu", "docker", "vscode", "git"} <= {c["id"] for c in rep["checks"]}
+
+
+SHARES = """\
+22 1 253:0 / / rw - ext4 /dev/mapper/vg-root rw
+50 22 0:70 / /mnt/share rw - nfs4 filer.example:/export/team rw
+51 22 0:72 / /mnt/other rw - fuse.sshfs someone@host.example:/data rw
+52 22 0:73 / /mnt/pool rw - zfs tank/pool rw
+"""
+
+
+def _slow_doctor(monkeypatch, capsys, mountinfo: str, slow: str | None) -> tuple[int, dict, str]:
+    """doctor with this mount table and ``PANESCOPE_STORAGE_SLOW``: (exit code, checks by id, the text)."""
+    from panescope.cli import doctor
+    from panescope.routers import storage  # noqa: F401  (imported before os is fenced off below)
+    from panescope.storage import mounts
+    _fake_probes(monkeypatch)
+    monkeypatch.setattr(mounts, "read_mountinfo", lambda: mountinfo)
+    if slow is None:
+        monkeypatch.delenv("PANESCOPE_STORAGE_SLOW", raising=False)
+    else:
+        monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", slow)
+    names = ("stat", "lstat", "statvfs", "scandir", "listdir")
+    real = {n: getattr(os, n) for n in names}
+
+    def touched(*a, **k):
+        raise AssertionError(f"doctor touched a drive: {a!r}")
+    for n in names:   # the check itself never touches a drive
+        setattr(os, n, touched)
+    try:
+        alone = doctor._slow_drives_check()
+    finally:
+        for n, f in real.items():
+            setattr(os, n, f)
+    rc = main(["doctor", "--json"])
+    rep = json.loads(capsys.readouterr().out)
+    _shape(rep)
+    by = {c["id"]: c for c in rep["checks"]}
+    assert by.get("slow_drives") == alone
+    return rc, by, doctor.render(rep)
+
+
+def test_doctor_names_unmarked_network_mounts(served, monkeypatch, capsys):
+    rc, by, text = _slow_doctor(monkeypatch, capsys, SHARES, None)
+    c = by["slow_drives"]
+    assert rc == 0 and c["status"] == "info"
+    assert "/mnt/share, /mnt/other" in c["detail"] and "/mnt/pool" not in c["detail"]   # zfs is local
+    assert c["steps"][0]["cmd"] == '[storage]\nslow = ["/mnt/share", "/mnt/other"]'
+    assert '           slow = ["/mnt/share", "/mnt/other"]' in text and "[info] Slow drives:" in text
+
+
+def test_doctor_slow_drives_marked(served, monkeypatch, capsys):
+    rc, by, _ = _slow_doctor(monkeypatch, capsys, SHARES, "/mnt/share, /mnt/gone")
+    c = by["slow_drives"]
+    assert c["status"] == "info" and "/mnt/share (mounted), /mnt/gone (not mounted now)" in c["detail"]
+    assert "not marked as slow: /mnt/other " in c["detail"]
+    assert c["steps"][0]["cmd"] == '[storage]\nslow = ["/mnt/share", "/mnt/gone", "/mnt/other"]'
+    rc, by, _ = _slow_doctor(monkeypatch, capsys, SHARES, "/mnt/share,/mnt/other")
+    assert by["slow_drives"]["status"] == "ok" and "steps" not in by["slow_drives"]
+
+
+def test_doctor_slow_drives_quiet_without_network_mounts(served, monkeypatch, capsys):
+    _, by, _ = _slow_doctor(monkeypatch, capsys, SHARES.splitlines(keepends=True)[0], None)
+    assert "slow_drives" not in by
+
+
+def test_doctor_bad_slow_path_fails(served, monkeypatch, capsys):
+    rc, by, _ = _slow_doctor(monkeypatch, capsys, SHARES, "mnt/share")
+    assert rc == 1 and by["slow_drives"]["status"] == "fail" and "storage.slow" in by["slow_drives"]["detail"]
 
 
 # --- init origin, doctor in standalone (P37, P41, P43) --------------------------

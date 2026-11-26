@@ -1,5 +1,8 @@
 """P20 mount auto-detection: mountinfo parsing, rules, config wiring, nightly re-detect."""
 import asyncio
+import contextlib
+import dataclasses
+import os
 
 import pytest
 
@@ -111,12 +114,16 @@ def storage_cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("PANESCOPE_CONFIG", str(path))
     monkeypatch.delenv("PANESCOPE_STORAGE_MOUNTS", raising=False)
     monkeypatch.delenv("PANESCOPE_STORAGE_WEEKLY", raising=False)
+    monkeypatch.delenv("PANESCOPE_STORAGE_SLOW", raising=False)
     real = M.detect
-    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(): real(BOX, include=include,
+    table = {"text": BOX}
+    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(): real(table["text"], include=include,
                                                                                   exclude=exclude,
                                                                                   is_dir=lambda p: True))
+    monkeypatch.setattr(M, "read_mountinfo", lambda: table["text"])
 
-    def load(text: str):
+    def load(text: str, mountinfo: str = BOX):
+        table["text"] = mountinfo
         path.write_text(text)
         config.reload()
         return R.StorageConfig.from_env()
@@ -163,3 +170,152 @@ def test_nightly_redetect(tmp_path):
         assert sch.mounts == ["/", "/mnt/a"]
 
     asyncio.run(go())
+
+
+# --- drives marked as slow ([storage] slow) -----------------------------------------------
+
+DETECT = M.detect
+
+# BOX plus a share on a file server, a bind mount of a folder of it, the same export mounted again (its own
+# device number), a second server's share, a local disk mounted inside the share, and a zfs pool.
+NET = BOX + """\
+50 22 0:70 / /mnt/share rw shared:50 - nfs4 filer.example:/export/team rw
+51 22 0:70 /projects /srv/team-projects rw shared:50 - nfs4 filer.example:/export/team rw
+52 22 0:71 / /mnt/share-again rw shared:52 - nfs4 filer.example:/export/team rw
+53 22 0:72 / /mnt/other rw shared:53 - fuse.sshfs someone@host.example:/data rw
+54 50 8:49 / /mnt/share/inner rw shared:54 - ext4 /dev/sdd1 rw
+55 22 0:73 / /mnt/pool rw shared:55 - zfs tank/pool rw
+"""
+
+
+@contextlib.contextmanager
+def no_drive_calls():
+    """Inside, every call that touches a drive raises: the path test must not need one. Restored at once on
+    the way out, so nothing else (pytest's report, temp-dir clean-up) ever sees the fence."""
+    touched_calls: list = []
+
+    def touched(*a, **k):
+        touched_calls.append(a)
+        raise AssertionError(f"a drive was touched: {a!r}")
+    fenced = [(os, n) for n in ("stat", "lstat", "statvfs", "listdir", "scandir", "access")] + \
+             [(os.path, n) for n in ("realpath", "isdir", "exists", "islink", "ismount")]
+    real = [(mod, n, getattr(mod, n)) for mod, n in fenced]
+    for mod, n in fenced:
+        setattr(mod, n, touched)
+    try:
+        yield touched_calls
+    finally:
+        for mod, n, f in real:
+            setattr(mod, n, f)
+
+
+@pytest.mark.parametrize("path, drive", [
+    ("/mnt/share", "/mnt/share"),
+    ("/mnt/share/a/b.txt", "/mnt/share"),
+    ("/mnt/share/", "/mnt/share"),
+    ("//mnt//share/./a", "/mnt/share"),
+    ("/mnt/share/../elsewhere", "/mnt/share"),       # the walk passes through the drive
+    ("/mnt/x/../share/a", "/mnt/share"),
+    ("/mnt/share/inner/f", "/mnt/share"),            # a disk mounted inside the drive is reached through it
+    ("/srv/team-projects/p1", "/mnt/share"),         # a bind mount of a folder of the drive
+    ("/mnt/share-again/a", "/mnt/share"),            # the same export mounted again
+    ("/mnt/shared/a", None),                         # a longer name is not "under"
+    ("/mnt/share-again2", None),
+    ("/mnt/other/a", None),
+    ("/mnt", None),
+    ("/", None),
+    ("/mnt/x/..", None),
+    ("/../../mnt/x", None),
+])
+def test_slow_test_text_and_mount_table_only(path, drive):
+    with no_drive_calls() as touched:
+        try:
+            got = M.slow_drive_of(path, ["/mnt/share"], text=NET)
+        except AssertionError:
+            got = "raised"
+    assert touched == [] and got == drive
+
+
+def test_slow_test_reads_the_mount_table_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(M, "read_mountinfo", lambda: calls.append(1) or NET)
+    test = M.slow_test(["/mnt/share", "/mnt/other"])
+    assert [test(p) for p in ("/mnt/other/x", "/srv/team-projects", "/srv", "/mnt/share")] == \
+        ["/mnt/other", "/mnt/share", None, "/mnt/share"]
+    assert calls == [1]
+
+
+def test_slow_test_nothing_marked_reads_nothing(monkeypatch):
+    def boom():
+        raise AssertionError("read")
+    monkeypatch.setattr(M, "read_mountinfo", boom)
+    assert M.slow_drive_of("/mnt/share/x", []) is None
+
+
+def test_slow_test_not_mounted_marks_the_path_alone():
+    with no_drive_calls() as touched:
+        got = [M.slow_drive_of("/mnt/gone/a", ["/mnt/gone"], text=BOX),
+               M.slow_drive_of("/mnt/gone2", ["/mnt/gone"], text=BOX),
+               M.slow_drive_of("/srv/a", ["/mnt/gone"], text="")]
+    assert touched == [] and got == ["/mnt/gone", None, None]
+
+
+def test_slow_test_root_and_relative():
+    assert M.slow_drive_of("/anything", ["/"], text=NET) == "/"
+    real = os.getcwd
+    try:
+        os.getcwd = lambda: "/mnt/share/work"
+        inside = M.slow_drive_of("notes.txt", ["/mnt/share"], text=NET)
+        os.getcwd = lambda: "/srv"
+        outside = M.slow_drive_of("notes.txt", ["/mnt/share"], text=NET)
+    finally:
+        os.getcwd = real
+    assert inside == "/mnt/share" and outside is None
+
+
+def test_network_mounts_from_the_table_alone():
+    with no_drive_calls() as touched:
+        got = M.network_mounts(NET), M.network_mounts(BOX)
+    assert touched == [] and got == (["/mnt/share", "/srv/team-projects", "/mnt/share-again", "/mnt/other"], [])
+
+
+def test_slow_drive_leaves_both_lists(storage_cfg):
+    c = storage_cfg('[storage]\nslow = ["/mnt/share"]\nweekly = ["/media", "/mnt/share"]\n'
+                    'include = ["/mnt/share/inner", "/data"]\n', NET)
+    assert c.slow == ("/mnt/share",)
+    assert c.mounts == ["/", "/srv", "/srv/vm", "/mnt/other", "/mnt/pool", "/data"]
+    assert c.weekly == ["/media"]
+
+
+def test_slow_drive_leaves_explicit_mounts(storage_cfg):
+    c = storage_cfg('[storage]\nslow = ["/mnt/share"]\nmounts = ["/", "/mnt/share", "/srv/team-projects"]\n'
+                    'weekly = ["/mnt/share-again", "/media"]\n', NET)
+    assert not c.auto and c.mounts == ["/"] and c.weekly == ["/media"]
+
+
+def test_slow_drive_env_form(storage_cfg, monkeypatch):
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", "/mnt/other, /mnt/share")
+    c = storage_cfg("", NET)
+    assert c.slow == ("/mnt/other", "/mnt/share")
+    assert "/mnt/other" not in c.mounts and "/mnt/share" not in c.mounts and "/mnt/share-again" not in c.mounts
+
+
+def test_bad_slow_refuses(storage_cfg):
+    from panescope.routers.storage import StorageConfigError
+    with pytest.raises(StorageConfigError, match="storage.slow"):
+        storage_cfg('[storage]\nslow = ["mnt/share"]\n', NET)
+
+
+def test_slow_drive_not_redetected(storage_cfg, monkeypatch, tmp_path):
+    from panescope.routers import storage as R
+    c = storage_cfg('[storage]\nslow = ["/mnt/share"]\n', BOX)   # not mounted at the start
+    assert c.auto and "/mnt/share" not in c.mounts
+    st = R.StorageState(dataclasses.replace(c, enabled=True, dir=tmp_path))
+    # mounted later: the nightly re-detection sees it, and leaves it (and its bind mount) out
+    monkeypatch.setattr(M, "read_mountinfo", lambda: NET)
+    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(): DETECT(NET, include=include,
+                                                                                    exclude=exclude,
+                                                                                    is_dir=lambda p: True))
+    found = st.scheduler.redetect()
+    assert "/mnt/share" not in found and "/srv/team-projects" not in found and "/mnt/other" in found
+    assert "/mnt/share" not in st.all_mounts

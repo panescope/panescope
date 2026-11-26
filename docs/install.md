@@ -219,7 +219,7 @@ to start and names the key. The sections:
 | `[tls]` | `cert`, `key`, `client_ca` (defaults: the instance CA's files) |
 | `[tmux]` | `bin`, `socket` |
 | `[projects]` | `roots`: a list of paths or `{name = "…", path = "…"}`; default `["~/Projects"]` |
-| `[storage]` | `enabled`, `include`, `exclude` (mounts are detected), `weekly`, `hour`, `cap_bytes` |
+| `[storage]` | `enabled`, `include`, `exclude` (mounts are detected), `weekly`, `hour`, `cap_bytes`; `slow`: drives that may stop answering (below) |
 | `[netdata]` | `url` (default `http://127.0.0.1:19999`); `interfaces`: more network interfaces to chart (below) |
 | `[recorder]` | `enabled`, `cap_bytes` (the process history) |
 | `[system]` | `memory_actions`: the "Clear RAM cache" action, default `false` (above) |
@@ -236,6 +236,13 @@ own network cards, such as `eno1`, `enp3s0` or `wlan0`). Interfaces Netdata labe
 pairs, `docker0`, VPN and tunnel links such as `wg0` or `tailscale0`) are charted only when `[netdata]
 interfaces` names them, for example `interfaces = ["wg0", "docker0"]`. Netdata's own setting decides which
 interfaces it collects at all (by default it leaves out `lo`).
+
+**Slow drives.** A drive that may stop answering, such as a network share whose server goes away, can be marked
+by its mount path: `slow = ["/mnt/share"]` in `[storage]` (environment: `PANESCOPE_STORAGE_SLOW`, comma-separated).
+A marked drive is left out of the daily and weekly scans and out of the nightly detection of mounts, and so is
+every other mount point of the same filesystem (a bind mount of it). Whether a path lies on a marked drive is
+decided from the path's text and the mount table, without touching the drive. Nothing is marked by default:
+`panescope doctor` names each network mount that is not marked and prints the line that marks it.
 
 State (the process history, storage scans, project settings, decisions) lives under `[paths] state_dir`.
 

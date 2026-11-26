@@ -83,17 +83,22 @@ def _safe_is_dir(is_dir: Callable[[str], bool], path: str) -> bool:
         return False
 
 
+def read_mountinfo() -> str:
+    """This process's mount table as text ("" when unreadable). Reading it never touches a mounted drive."""
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
+            return f.read()
+    except OSError as e:
+        log.warning("cannot read %s: %s", MOUNTINFO, e)
+        return ""
+
+
 def detect(text: str | None = None, *, include: list[str] = (), exclude: list[str] = (),
            is_dir: Callable[[str], bool] = os.path.isdir) -> list[str]:
     """The mount list (P20). ``text`` defaults to this process's mountinfo. ``is_dir`` is
     only called for block-device mounts (a stat of a dead network mount can hang)."""
     if text is None:
-        try:
-            with open(MOUNTINFO, encoding="utf-8", errors="surrogateescape") as f:
-                text = f.read()
-        except OSError as e:
-            log.warning("cannot read %s: %s", MOUNTINFO, e)
-            text = ""
+        text = read_mountinfo()
     every = parse_mountinfo(text)
     # A later mount on the same mount point hides the earlier one (even a tmpfs): keep the last.
     last = {e.mountpoint: e for e in every}
@@ -121,3 +126,106 @@ def detect(text: str | None = None, *, include: list[str] = (), exclude: list[st
             out.append(m)
     ex = set(exclude)
     return [m for m in out if m not in ex]
+
+
+# --- configured mount paths and drives marked as slow ([storage] slow) ----------------------
+
+# Filesystems served over a network or by another machine: a drive that can stop answering. Local pools
+# (zfs, btrfs) are in NETWORK_TYPES only because their source is not a /dev path.
+REMOTE_TYPES = NETWORK_TYPES - {"zfs", "btrfs"}
+
+
+class StorageConfigError(RuntimeError):
+    pass
+
+
+def normalize(raw: list[str], what: str) -> list[str]:
+    """Configured mount paths (D44): absolute and normalized, else :class:`StorageConfigError` naming ``what``."""
+    out: list[str] = []
+    for m in raw:
+        m = m.strip()
+        if not m:
+            continue
+        if not m.startswith("/") or (m != "/" and m.endswith("/")) or "//" in m or "\0" in m \
+                or any(p in (".", "..") for p in m.split("/")):
+            raise StorageConfigError(f"{what}: {m!r} is not a normalized absolute path")
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def _visible(text: str) -> list[MountEntry]:
+    every = parse_mountinfo(text)
+    last = {e.mountpoint: e for e in every}   # a later mount on the same point hides the earlier one
+    return [e for e in every if last[e.mountpoint] is e]
+
+
+def _remote(e: MountEntry) -> bool:
+    return e.fstype in REMOTE_TYPES and not e.source.startswith("/dev/")
+
+
+def network_mounts(text: str | None = None) -> list[str]:
+    """Mount points of remote filesystems (``REMOTE_TYPES``), from the mount table alone."""
+    entries = _visible(read_mountinfo() if text is None else text)
+    return [e.mountpoint for e in entries if wanted(e) and _remote(e)]
+
+
+def slow_test(slow: list[str], text: str | None = None) -> Callable[[str], str | None]:
+    """The test "is this path under a drive marked as slow", built once from the marked mount paths and the
+    mount table (``text``; default: read now). The returned function takes a path and gives the marked mount
+    path it lies under, or ``None``. It looks at the path's text and the mount table only: no ``stat``,
+    ``realpath`` or ``statvfs``, so it is safe to call before anything touches a drive that does not answer.
+
+    A drive is the marked mount path plus every other mount point the mount table shows for the same
+    filesystem (a bind mount of it or of a folder in it: the same device; the same remote export mounted
+    twice: the same type and source). The path is walked component by component as the kernel would, ``..``
+    included, so a path that passes through a marked drive counts even when it leaves it again
+    (``/drive/../x``); so does a path on another mount nested below a marked drive. Symbolic links are not
+    followed: a link from elsewhere into the drive is the caller's to resolve, in a place that may wait."""
+    marked = [m for m in slow if m]
+    if not marked:
+        return lambda path: None
+    entries = _visible(read_mountinfo() if text is None else text)
+    by_point = {e.mountpoint: e for e in entries}
+    roots: list[tuple[str, str]] = [(m, m) for m in marked]   # (root, the marked path it belongs to)
+    for m in marked:
+        e = by_point.get(m)
+        if e is None:
+            continue   # not mounted now: its path alone is marked
+        for o in entries:
+            if o.mountpoint != m and (o.dev == e.dev or (_remote(e) and (o.fstype, o.source) == (e.fstype, e.source))):
+                roots.append((o.mountpoint, m))
+    roots.sort(key=lambda r: len(r[0]), reverse=True)   # the deepest root names the drive
+
+    def hit(cur: str) -> str | None:
+        for root, m in roots:
+            if root == "/" or _under(cur, root):
+                return m
+        return None
+
+    def test(path: str) -> str | None:
+        p = os.fspath(path)
+        if not isinstance(p, str):
+            raise TypeError("a str path is required")
+        if not p.startswith("/"):
+            p = os.getcwd() + "/" + p
+        stack: list[str] = []
+        found = hit("/")
+        for c in p.split("/"):
+            if found is not None:
+                return found
+            if c in ("", "."):
+                continue
+            if c == "..":
+                if stack:
+                    stack.pop()
+            else:
+                stack.append(c)
+            found = hit("/" + "/".join(stack))
+        return found
+    return test
+
+
+def slow_drive_of(path: str, slow: list[str], *, text: str | None = None) -> str | None:
+    """The marked mount path that ``path`` lies under, or ``None`` (:func:`slow_test` for one path)."""
+    return slow_test(slow, text)(path)

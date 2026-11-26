@@ -45,36 +45,34 @@ ID_RE = re.compile(r"[0-9]{1,15}")
 COMPARE_SPECS = ("prev", "1d", "7d", "30d")
 
 
-class StorageConfigError(RuntimeError):
-    pass
+StorageConfigError = mounts_mod.StorageConfigError
+_mount_list = mounts_mod.normalize
 
 
-def _mount_list(raw: list[str], what: str) -> list[str]:
-    out: list[str] = []
-    for m in raw:
-        m = m.strip()
-        if not m:
-            continue
-        if not m.startswith("/") or (m != "/" and m.endswith("/")) or "//" in m or "\0" in m \
-                or any(p in (".", "..") for p in m.split("/")):
-            raise StorageConfigError(f"{what}: {m!r} is not a normalized absolute path")
-        if m not in out:
-            out.append(m)
-    return out
+def slow_mounts() -> list[str]:
+    """``[storage] slow``: the mount paths of drives marked as slow (they may stop answering)."""
+    return _mount_list(config.value("storage.slow"), "storage.slow")
 
 
-def detect_mounts(weekly: list[str]) -> list[str]:
-    """P20 auto-detection with ``[storage] include/exclude``; weekly mounts are never daily.
+def _unmarked(paths: list[str], slow: list[str], text: str | None = None) -> list[str]:
+    """``paths`` without those on a drive marked as slow (the path test: text and mount table only)."""
+    marked = mounts_mod.slow_test(slow, text)
+    return [m for m in paths if marked(m) is None]
+
+
+def detect_mounts(weekly: list[str], slow: list[str] = ()) -> list[str]:
+    """P20 auto-detection with ``[storage] include/exclude``; weekly mounts are never daily, and a drive
+    marked as slow is in neither list.
     Detected paths that fail the D44 normalization are skipped, configured ones refuse."""
     include = _mount_list(config.value("storage.include"), "storage.include")
     exclude = _mount_list(config.value("storage.exclude"), "storage.exclude")
     out = []
-    for m in mounts_mod.detect(include=include, exclude=exclude + weekly):
+    for m in mounts_mod.detect(include=include, exclude=exclude + list(weekly) + list(slow)):
         try:
             out += _mount_list([m], "detected")
         except StorageConfigError:
             log.warning("storage: skipping mount %r (not a normalized path)", m)
-    return out
+    return _unmarked(out, list(slow))
 
 
 @dataclass(frozen=True)
@@ -86,19 +84,24 @@ class StorageConfig:
     hour: int
     cap_bytes: int
     auto: bool = False   # P20: mounts were auto-detected (re-detected nightly)
+    slow: tuple[str, ...] = ()   # [storage] slow: in neither list, never re-detected into one
 
     @classmethod
     def from_env(cls) -> "StorageConfig":
         explicit = config.value("storage.mounts")
+        slow = slow_mounts()
+        text = mounts_mod.read_mountinfo() if slow else ""
         if explicit is not None:
-            mounts = _mount_list(explicit, "storage.mounts")
+            mounts = _unmarked(_mount_list(explicit, "storage.mounts"), slow, text)
             weekly = [m for m in _mount_list(config.value("storage.weekly"), "storage.weekly") if m not in mounts]
         else:
             weekly = _mount_list(config.value("storage.weekly"), "storage.weekly")
-            mounts = detect_mounts(weekly)
+            mounts = detect_mounts(weekly, slow)
+        weekly = _unmarked(weekly, slow, text)
         return cls(enabled=config.value("storage.enabled"), dir=config.state_path("storage.dir", "storage"),
                    mounts=mounts, weekly=weekly, hour=config.value("storage.hour"),
-                   cap_bytes=config.value("storage.cap_bytes") or DEFAULT_CAP, auto=explicit is None)
+                   cap_bytes=config.value("storage.cap_bytes") or DEFAULT_CAP, auto=explicit is None,
+                   slow=tuple(slow))
 
 
 class StorageState:
@@ -112,7 +115,8 @@ class StorageState:
         if scheduler is None and self.config.enabled:
             self.scheduler = Scheduler(self.store, mounts=self.config.mounts, weekly=self.config.weekly,
                                        hour=self.config.hour,
-                                       redetect=partial(detect_mounts, self.config.weekly) if self.config.auto else None)
+                                       redetect=partial(detect_mounts, self.config.weekly, list(self.config.slow))
+                                       if self.config.auto else None)
         self.statvfs = self.scheduler.statvfs if self.scheduler else StatvfsCache()
         self._netdata: tuple[float, set[str]] | None = None
 

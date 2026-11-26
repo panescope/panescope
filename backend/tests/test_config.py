@@ -66,6 +66,19 @@ def test_toml_values_and_env_wins(toml, monkeypatch):
     assert value("storage.hour") == 7
 
 
+def test_storage_slow_key_and_env(toml, monkeypatch):
+    monkeypatch.delenv("PANESCOPE_STORAGE_SLOW", raising=False)
+    assert value("storage.slow") == []                       # nothing is marked by default
+    toml('[storage]\nslow = ["/mnt/share", " /mnt/other "]\n')
+    assert value("storage.slow") == ["/mnt/share", "/mnt/other"]
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", "/a,/b")
+    assert value("storage.slow") == ["/a", "/b"]
+    monkeypatch.delenv("PANESCOPE_STORAGE_SLOW")
+    with pytest.raises(ConfigError, match="storage.slow"):
+        toml("[storage]\nslow = [1]\n")
+        value("storage.slow")
+
+
 @pytest.mark.parametrize("text, msg", [
     ("[tmux]\nbinn = 'x'\n", "unknown key 'tmux.binn'"),
     ("[nope]\nx = 1\n", "unknown key 'nope.x'"),

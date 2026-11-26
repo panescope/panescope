@@ -15,7 +15,8 @@ Checks, in order: the config file (every key valid), the auth mode (P37), then b
 then the P21 probes worded as the UI's missing-dependency cards (P24, catalog
 ``panescope.deps``; after a working tmux, whether each server's version can be checked), the memory actions
 (off, on but the helper is missing, ready; an installed helper that differs or that someone other than root could
-change), then the user unit and linger (``panescope.cli.service``).
+change), the drives marked as slow and each network mount that is not (only when there is one; from the mount
+table, never touching a drive), then the user unit and linger (``panescope.cli.service``).
 
 Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
 certificate or CRL, an address mismatch), else 0, warnings included.
@@ -428,6 +429,39 @@ def _memory_check() -> dict:
                   enables=enables, steps=install[:1])
 
 
+def _slow_drives_check() -> dict | None:
+    """``[storage] slow``: the drives marked as slow, and each network mount that is not marked, with the line
+    that marks it. From the config and the mount table alone: nothing here touches a drive. ``None`` when there
+    is neither."""
+    from ..routers.storage import StorageConfigError, slow_mounts
+    from ..storage import mounts
+    title = "Slow drives"
+    try:
+        slow = slow_mounts()
+    except StorageConfigError as e:
+        return _check("slow_drives", title, "fail", f"{e}: the panel refuses to start")
+    text = mounts.read_mountinfo()
+    marked = mounts.slow_test(slow, text)
+    unmarked = [m for m in mounts.network_mounts(text) if marked(m) is None]
+    if not slow and not unmarked:
+        return None
+    points = {e.mountpoint for e in mounts.parse_mountinfo(text)}
+    bits = []
+    if slow:
+        bits.append("marked as slow: " + ", ".join(f"{m} ({'mounted' if m in points else 'not mounted now'})"
+                                                    for m in slow))
+    if not unmarked:
+        return _check("slow_drives", title, "ok", "; ".join(bits))
+    bits.append("network mounts not marked as slow: " + ", ".join(unmarked)
+                + " (each is scanned in one pass, like a local disk)")
+    listed = ", ".join(json.dumps(m) for m in [*slow, *unmarked])
+    return _check("slow_drives", title, "info", "; ".join(bits),
+                  steps=[{"text": "A drive that may stop answering (its server goes away, a slow link) is better "
+                                  "marked: add it in panescope.toml (keep only the ones you mean), then restart "
+                                  "the panel",
+                          "cmd": f"[storage]\nslow = [{listed}]"}])
+
+
 def _service_checks() -> list[dict]:
     from .service import doctor_checks  # same code as `panescope service status`
     return doctor_checks()
@@ -443,6 +477,9 @@ def collect() -> dict:
                 if n == "tmux" and features[n].get("ok"):
                     checks.append(_tmux_servers_check())
         checks.append(_memory_check())
+        slow = _slow_drives_check()
+        if slow is not None:
+            checks.append(slow)
     checks += _service_checks()
     path, _ = config.config_path()
     return {"version": __version__, "config": str(path),

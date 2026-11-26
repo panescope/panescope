@@ -215,6 +215,8 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "storage.include": (None, _str_list, []),
     "storage.exclude": (None, _str_list, []),
     "storage.weekly": ("PANESCOPE_STORAGE_WEEKLY", _str_list, []),
+    # mount paths of drives that may stop answering: in neither scan list (storage/mounts.py slow_test)
+    "storage.slow": ("PANESCOPE_STORAGE_SLOW", _str_list, []),
     "storage.hour": ("PANESCOPE_STORAGE_HOUR", _int(0, 23), 4),
     "storage.cap_bytes": ("PANESCOPE_STORAGE_CAP_BYTES", _int(1), None),
     "netdata.url": ("PANESCOPE_NETDATA_URL", _http_url, "http://127.0.0.1:19999"),
