@@ -13,6 +13,8 @@ deploy/test-vm/run.sh list                   # the VMs of this cache: name, ssh 
 deploy/test-vm/run.sh stop [NAME]            # stop that kept VM and drop its run directory; no name: every kept VM of this cache
 deploy/test-vm/ssh.sh [NAME] demo|debian 'command'  # a shell in a kept VM (NAME when more than one is up; debian has sudo, demo has not)
 deploy/test-vm/prepare.sh --force            # rebuild the base disk
+# in a VM kept with --keep: hang the NFS drive, test it, release it (setup first; teardown unmounts)
+deploy/test-vm/ssh.sh [NAME] debian 'sudo bash /opt/harness/nfs_guest.sh setup|hang|status|release|teardown'
 ```
 
 **What the host needs** (`run.sh` checks the commands, Chrome, Playwright, tmux and the wheel first, and names what is missing):
@@ -32,7 +34,8 @@ deploy/test-vm/prepare.sh --force            # rebuild the base disk
 **The base** (`prepare.sh`, cache `~/.cache/panescope-test-vm/`, override with `PANESCOPE_TEST_VM_CACHE`):
 the Debian 13 generic cloud image pinned in `lib.sh` (dated release, SHA-512 from Debian's
 `SHA512SUMS`), downloaded once and verified before use; copied to `base.qcow2`, grown to 8 GB and
-booted once with a cloud-init seed (`xorriso`): `python3`, `pipx`, `curl`, `dbus-user-session`, the
+booted once with a cloud-init seed (`xorriso`): `python3`, `pipx`, `curl`, `dbus-user-session`,
+`nfs-kernel-server` (disabled at boot; only the hung-drive case below starts it), the
 login user `demo` with linger and no sudo, the cloud user `debian` with sudo for the harness, a
 throwaway client key and host key generated in the cache (never the user's keys), then
 cloud-init disabled and the guest powered off. `base.qcow2` is then read-only. `base.stamp`
@@ -74,7 +77,18 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
 7. `curl /api/health` inside the guest: 200 with `X-Panescope-Secret` and an identity header
    (`X-Auth-Email`; the gate refuses the secret alone), 401 without the secret (P35).
 8. `check.py`: the view pass (`deploy/degraded-test/check.py`) over every view, desktop and phone.
-9. `panescope doctor`; then the memory helper (`memory_guest.sh`, as root in the guest, its output kept in
+9. `panescope doctor`; then a drive that really hangs (`nfs_guest.sh check`, as root in the guest, its output
+   kept in `<out-dir>/nfs.log`): a folder exported over NFS and mounted hard over loopback on
+   `/mnt/slowdrive`; with its server stopped, `stat -f` waits until killed after 5 s, and a `stat` with no
+   limit still waits in the kernel (state D) 8 s later; started again, the waiting `stat` finishes and the
+   mount answers. Only when the hang was real: the scan queue while it hangs, with `[storage] mounts` set to
+   the hung drive and a healthy tmpfs (`/mnt/fastdrive`): both scan while the drive answers; with it hung, a
+   scan of each is asked for, and the check expects what `QUEUE_EXPECT` in `nfs_guest.sh` says (`held`: the
+   healthy drive's scan still waits after 60 s behind the hung one, which is how one queue for every drive
+   behaves; `moves`: it finishes meanwhile); then the hung scan is cancelled, the server started, the
+   healthy scan done, the toml put back, the drive unmounted. A release that changes the queue changes
+   `QUEUE_EXPECT` (and `QUEUE_TOML`, the `[storage]` table the check runs under).
+   Then the memory helper (`memory_guest.sh`, as root in the guest, its output kept in
    `<out-dir>/memory.log`): the state the panel reports with the switch off, on without the helper, and ready;
    the helper installed by running the output of `panescope memory-helper` as root; the owner and mode of the
    installed files, `sudo -l -U demo` (`drop-caches` only); sudo refusing demo every other call, and the helper

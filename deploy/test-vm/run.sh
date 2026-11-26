@@ -379,6 +379,17 @@ esac
 as_demo 'pgrep -u demo -x "ffmpeg|ffprobe|bwrap|systemd-run" >/dev/null' && bad "an ffmpeg process runs in the guest" || ok "no ffmpeg process in the guest"
 as_demo 'rm -f ~/Projects/film.mkv'
 
+step "a drive that really hangs: a hard NFS mount over loopback, its server stopped and started again; the scan queue meanwhile"
+# nfs_guest.sh runs as root in the guest; its full output is kept in OUT_DIR. The queue part runs only
+# when the hang proved real, and the drive is unmounted again before the reboot below.
+vssh debian 'sudo install -D -m 755 /dev/stdin /opt/harness/nfs_guest.sh' < "$here/nfs_guest.sh"
+as_root 'timeout -s KILL 900 bash /opt/harness/nfs_guest.sh check' 2>&1 | tee "$out/nfs.log"
+n=0
+while IFS= read -r l; do
+  case "$l" in "ok "*) ok "${l#ok }"; n=$((n+1)) ;; "bad "*) bad "${l#bad }"; n=$((n+1)) ;; esac
+done < "$out/nfs.log"
+[ "$n" -gt 0 ] || bad "nfs: nfs_guest.sh printed no result"
+
 step "the memory helper: installed the documented way, the cache cleared, busy, too soon, the refusals, the removal"
 # memory_guest.sh runs as root in the guest (root is ours only here); its full output is kept in OUT_DIR.
 vssh debian 'sudo install -D -m 755 /dev/stdin /opt/harness/memory_guest.sh' < "$here/memory_guest.sh"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The test VM's base disk, prepared once into ~/.cache/panescope-test-vm (README.md):
 #   the pinned Debian 13 cloud image (downloaded once, SHA-512 verified before use), copied and
-#   grown to 8 GB, booted once with a cloud-init seed: python3, pipx, curl, dbus-user-session;
+#   grown to 8 GB, booted once with a cloud-init seed: python3, pipx, curl, dbus-user-session,
+#   nfs-kernel-server (disabled at boot: only the hung-drive case starts it, nfs_guest.sh);
 #   a login user `demo` with linger (no sudo, like the container); the cloud user `debian` (sudo)
 #   for the harness; a throwaway ssh key and host key made here; cloud-init then disabled and the
 #   guest powered off. base.qcow2 is read-only afterwards; every run starts on an overlay of it.
@@ -56,12 +57,13 @@ EOF
   cat <<EOF
   ed25519_public: $(cat "$CACHE/host_ed25519.pub")
 package_update: true
-packages: [python3, pipx, curl, dbus-user-session]
+packages: [python3, pipx, curl, dbus-user-session, nfs-kernel-server]
 runcmd:
   - [loginctl, enable-linger, demo]
+  - [systemctl, disable, --now, nfs-server.service]
   - [touch, /etc/cloud/cloud-init.disabled]
   - [apt-get, clean]
-  - [sh, -c, 'test "\$(loginctl show-user demo -p Linger --value)" = yes && command -v pipx && echo PANESCOPE-TEST-VM-PREPARED > /dev/ttyS0']
+  - [sh, -c, 'test "\$(loginctl show-user demo -p Linger --value)" = yes && command -v pipx && command -v exportfs && echo PANESCOPE-TEST-VM-PREPARED > /dev/ttyS0']
 power_state:
   mode: poweroff
   timeout: 60
