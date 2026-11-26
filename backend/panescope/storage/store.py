@@ -26,6 +26,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import scan as scan_mod
+
 log = logging.getLogger("panescope.storage.store")
 
 SCHEMA_VERSION = 1
@@ -51,7 +53,7 @@ CREATE INDEX IF NOT EXISTS dir_sizes_scan ON dir_sizes(scan_id);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS drive_state (mount TEXT PRIMARY KEY, answered INTEGER, silent_since INTEGER,
   scanner_pid INTEGER, scanner_start INTEGER);
-"""
+""" + scan_mod.PART_SCHEMA
 # drive_state came after schema 1 without raising it: a release that does not know the table starts on
 # the database and leaves it alone. Every column may be NULL. ``answered``: the last time the drive's
 # statvfs answered (written at most every ANSWER_EVERY); ``silent_since``: since when it does not answer
@@ -257,6 +259,38 @@ class Store:
             self._c().execute(
                 f"INSERT INTO drive_state(mount,{cols}) VALUES (?{',?' * len(fields)}) ON CONFLICT(mount) DO UPDATE "
                 f"SET {','.join(f'{k}=excluded.{k}' for k in fields)}", (mount, *fields.values()))
+
+    # -- partial rounds (slow drives; the part processes of scan.py write the rows) --
+    # The start-up recovery and the housekeeping leave these rows alone; they count toward cap_bytes
+    # like the rest of the database, and drop_round gives their space back.
+    def start_round(self, mount: str, params: scan_mod.Params | None = None) -> bool:
+        """A new partial round of ``mount``; False when it has one already."""
+        with self._lock:
+            return scan_mod.start_round(self._c(), mount, params, int(self.clock()))
+
+    def round_info(self, mount: str) -> dict | None:
+        with self._lock:
+            return scan_mod.round_info(self._c(), mount)
+
+    def round_mounts(self) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._c().execute("SELECT mount FROM part_rounds ORDER BY mount")]
+
+    def round_reading(self, mount: str) -> str | None:
+        """The folder the last part was reading when it died (killed, or hung and killed); None when the
+        part ended by itself (on its budget, or with the round done)."""
+        with self._lock:
+            return scan_mod.reading(self._c(), mount)
+
+    def give_up_folder(self, mount: str, path: str | None = None) -> str | None:
+        """Mark the folder being read (or ``path``) as given up; returns its path or None."""
+        with self._lock:
+            return scan_mod.give_up(self._c(), mount, path)
+
+    def drop_round(self, mount: str) -> None:
+        with self._lock:
+            scan_mod.drop_round(self._c(), mount)
+        self._vacuum()
 
     # -- dir_sizes / trend --
     def insert_dir_sizes(self, scan_id: int, rows: list[tuple[str, int, int]]) -> None:

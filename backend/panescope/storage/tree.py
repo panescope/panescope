@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 PATH_MAX = 4096
-KIND = {"d": "dir", "f": "file", "m": "mount", "x": "denied"}
+KIND = {"d": "dir", "f": "file", "m": "mount", "x": "denied", "g": "gave_up"}
 OTHER_DIRS_NAME = "other folders"
 SMALL_FILES_NAME = "small files"
 REMOVED_MAX = 20
@@ -106,7 +106,7 @@ def convert(n: dict, path: str, depth: int, docker: dict | None = None) -> dict:
     kind = KIND[n["k"]]
     out: dict[str, Any] = {"name": n["n"], "path": path, "kind": kind, "size": n["s"], "files": n["f"],
                            "dirs": n["d"], "mtime": n["t"] or None, "has_children": bool(n.get("c"))}
-    if kind in ("denied", "mount"):
+    if kind in ("denied", "mount", "gave_up"):     # gave_up: a slow drive's folder that hung, size unknown
         out.update(size=None, files=None, dirs=None)
     # Ancestors of the docker root include docker's estimate, so share bars add up (D43).
     if (kind == "dir" and docker and docker.get("total") and docker.get("root")
