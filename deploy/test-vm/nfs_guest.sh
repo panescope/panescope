@@ -78,7 +78,8 @@ prove() {
   t0=$(date +%s)
   for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; bad "nfs: the waiting stat still waits 60 s after the release"
-  else wait "$pid"; ok "nfs: after the release the waiting stat finished within $(( $(date +%s) - t0 )) s (exit $?)"; fi
+  else local rc=0; wait "$pid" || rc=$?
+    ok "nfs: after the release the waiting stat finished within $(( $(date +%s) - t0 )) s (exit $rc)"; fi
   for _ in $(seq 1 30); do probe && break; sleep 1; done
   probe && ls -R "$MNT" >/dev/null 2>&1 && cat "$MNT/projects/beta/notes.txt" >/dev/null 2>&1 \
     && ok "nfs: after the release the mount answers again (stat -f, ls -R, a file read)" \
@@ -128,7 +129,7 @@ wait_idle() {  # until neither drive is queued or running, up to $1 s
 }
 
 queue() {
-  local fast0 slow0 t0 c1 c2 seen fast1 slow1 pids
+  local fast0 slow0 t0 c1 c2 seen fast1 slow1 pids now
   mkdir -p "$FAST"; mountpoint -q "$FAST" || mount -t tmpfs -o size=64m panescope-fast "$FAST"
   mkdir -p "$FAST/work"; head -c 131072 /dev/urandom > "$FAST/work/a.bin"; chmod -R a+rX "$FAST"
   cp "$TOML" /root/panescope.toml.queue
@@ -146,9 +147,12 @@ queue() {
   c2=$(api POST /api/storage/scan "{\"mount\":\"$FAST\"}" | tail -1)
   t0=$(date +%s); seen=""
   while [ $(( $(date +%s) - t0 )) -lt "$QUEUE_WAIT" ]; do
-    [ "$(ok_id_of "$FAST")" != "$fast0" ] && { seen=moves; break; }; sleep 2
+    # "moves" needs a real new scan id: an API that does not answer gives no id and is never "moves".
+    now=$(ok_id_of "$FAST")
+    [ -n "$now" ] && [ "$now" != - ] && [ "$now" != "$fast0" ] && { seen=moves; break; }; sleep 2
   done
   [ -n "$seen" ] || seen=held
+  [ "$c1" = 202 ] && [ "$c2" = 202 ] || bad "queue: a scan request was refused while the drive hung (POSTs $c1 $c2)"
   pids=$(pgrep -u demo -f -- "--mount $MNT" | tr '\n' ' ')
   local what="hung $MNT: $(state_of "$MNT"); $FAST: $(state_of "$FAST") $(( $(date +%s) - t0 )) s after its POST (POSTs $c1 $c2; scanner pids [${pids% }])"
   if [ "$seen" = "$QUEUE_EXPECT" ]; then ok "queue ($QUEUE_EXPECT, as expected): $what"
@@ -164,7 +168,7 @@ queue() {
       || bad "queue: after cancel ($c1) and release: $FAST scan $fast0 -> $fast1, scanners left [$pids]"
   else bad "queue: still busy 120 s after cancel and release ($(scan_states | tr '\n' ';'))"; fi
   cp /root/panescope.toml.queue "$TOML"; rm -f /root/panescope.toml.queue
-  umount "$FAST"
+  umount "$FAST" || bad "queue: $FAST could not be unmounted"
   restart_panel && ok "queue: toml put back, panel restarted" || bad "queue: the panel did not come back with the toml put back"
 }
 
