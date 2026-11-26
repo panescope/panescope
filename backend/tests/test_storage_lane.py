@@ -65,12 +65,35 @@ class Rig:
         defaults.update(kw)
         self.kw = defaults
         self.mounts = list(mounts)
-        self.lane = SlowLane(self.store, self.mounts, **defaults)
+        self.lane = self._resting(SlowLane(self.store, self.mounts, **defaults))
 
     def again(self, **kw):
         """A new lane on the same store (a restart of the backend)."""
-        self.lane = SlowLane(self.store, self.mounts, **{**self.kw, **kw})
+        self.lane = self._resting(SlowLane(self.store, self.mounts, **{**self.kw, **kw}))
         return self.lane
+
+    def _resting(self, lane):
+        """Marks when the lane's loop sleeps: its step (a part, a probe, a join, a cancel) is over, with
+        every write of it in memory and in the store. ``_due`` without an action is the loop's last call
+        before its sleep; the next step begins with a cancel or with ``_due`` returning an action."""
+        lane.resting = False
+        due, do_cancel = lane._due, lane._do_cancel
+
+        def _due(now):
+            act, wait = due(now)
+            lane.resting = act is None
+            return act, wait
+
+        async def _do_cancel(d):
+            lane.resting = False
+            await do_cancel(d)
+
+        lane._due, lane._do_cancel = _due, _do_cancel
+        return lane
+
+    async def settled(self, cond, timeout=20.0):
+        """Waits until ``cond`` holds while the lane sleeps between two steps, never in the middle of one."""
+        await until(lambda: self.lane.resting and cond(), timeout)
 
     def part_argv(self, mount, db):
         m = self.mode[mount]
@@ -191,7 +214,7 @@ def test_round_in_parts_with_pauses_equals_one_pass(tmp_path):
             assert rig.lane.enqueue(m, "op@example.test") == 1
             with pytest.raises(AlreadyQueued):
                 rig.lane.enqueue(m, "op@example.test")
-            await until(lambda: rig.ok_scans(m) and rig.lane.drives[m].phase == "idle")
+            await rig.settled(lambda: rig.ok_scans(m) and rig.lane.drives[m].phase == "idle")
         finally:
             await rig.lane.stop()
 
@@ -291,7 +314,7 @@ def test_hang_gives_up_the_folder_then_the_probe_brings_the_drive_back(tmp_path)
         await rig.lane.start()
         try:
             rig.lane.enqueue(m, "op@example.test")
-            await until(lambda: rig.lane.drives[m].silent_since is not None)
+            await rig.settled(lambda: rig.lane.drives[m].silent_since is not None)
             info = rig.lane.info(m)
             assert info["state"] == "not answering" and info["round"]["gave_up"] == 1 and info["hung_in_row"] == 1
             assert rig.store.drive_state(m)["silent_since"] == info["silent_since"]
@@ -351,7 +374,7 @@ def test_three_in_a_row_end_the_round(tmp_path):
         await rig.lane.start()
         try:
             rig.lane.enqueue(m, "op@example.test")
-            await until(lambda: rig.store.scans(m, 5))
+            await rig.settled(lambda: rig.store.scans(m, 5))
         finally:
             await rig.lane.stop()
 
@@ -437,7 +460,7 @@ def test_mount_changed_drops_the_round_and_starts_again(tmp_path):
     async def go():
         await rig.lane.start()
         try:
-            await until(lambda: rig.ok_scans(m))
+            await rig.settled(lambda: rig.ok_scans(m))
         finally:
             await rig.lane.stop()
 
@@ -627,7 +650,7 @@ def test_cancel(tmp_path):
             rig.lane.enqueue(m, "x")
             await until(lambda: rig.lane.drives[m].round and rig.lane.drives[m].round["read"] >= 1)
             rig.lane.cancel(m)
-            await until(lambda: rig.store.scans(m, 5))
+            await rig.settled(lambda: rig.store.scans(m, 5))
             rig.mode[m] = ["mute"]
             rig.lane.drives[m].next_round = 0
             rig.lane.enqueue(m, "x")
@@ -635,7 +658,9 @@ def test_cancel(tmp_path):
             t0 = time.monotonic()
             rig.lane.cancel(m)
             await until(lambda: len(rig.store.scans(m, 5)) == 2)
-            return time.monotonic() - t0
+            took = time.monotonic() - t0
+            await rig.settled(lambda: True)
+            return took
         finally:
             await rig.lane.stop()
 
@@ -873,7 +898,9 @@ def test_a_cancel_while_a_part_hangs_ends_it_at_once(tmp_path):
             t0 = time.monotonic()
             rig.lane.cancel(m)
             await until(lambda: rig.store.scans(m, 5), timeout=5)
-            return time.monotonic() - t0, pid
+            took = time.monotonic() - t0
+            await rig.settled(lambda: True, timeout=5)
+            return took, pid
         finally:
             await rig.lane.stop()
 
@@ -1007,7 +1034,7 @@ def test_a_failing_join_ends_once_and_the_other_drive_gets_the_lane(tmp_path, ho
             rig.lane.enqueue(bad, "x")
             await until(lambda: st.scans(bad, 5))
             rig.lane.enqueue(good, "x")
-            await until(lambda: rig.ok_scans(good), timeout=20)
+            await rig.settled(lambda: rig.ok_scans(good), timeout=20)
             await asyncio.sleep(0.5)
         finally:
             await rig.lane.stop()
