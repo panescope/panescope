@@ -63,16 +63,20 @@ def _unmarked(paths: list[str], slow: list[str], text: str | None = None) -> lis
 def detect_mounts(weekly: list[str], slow: list[str] = ()) -> list[str]:
     """P20 auto-detection with ``[storage] include/exclude``; weekly mounts are never daily, and a drive
     marked as slow is in neither list.
+    A marked drive is dropped before detection stats any mount point (a drive that does not answer would
+    hang the start or the nightly run).
     Detected paths that fail the D44 normalization are skipped, configured ones refuse."""
     include = _mount_list(config.value("storage.include"), "storage.include")
     exclude = _mount_list(config.value("storage.exclude"), "storage.exclude")
+    text = mounts_mod.read_mountinfo() if slow else None
+    marked = mounts_mod.slow_test(list(slow), text) if slow else None
     out = []
-    for m in mounts_mod.detect(include=include, exclude=exclude + list(weekly) + list(slow)):
+    for m in mounts_mod.detect(text, include=include, exclude=exclude + list(weekly) + list(slow), skip=marked):
         try:
             out += _mount_list([m], "detected")
         except StorageConfigError:
             log.warning("storage: skipping mount %r (not a normalized path)", m)
-    return _unmarked(out, list(slow))
+    return [m for m in out if marked(m) is None] if marked else out
 
 
 @dataclass(frozen=True)

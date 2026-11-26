@@ -116,14 +116,14 @@ def storage_cfg(tmp_path, monkeypatch):
     monkeypatch.delenv("PANESCOPE_STORAGE_WEEKLY", raising=False)
     monkeypatch.delenv("PANESCOPE_STORAGE_SLOW", raising=False)
     real = M.detect
-    table = {"text": BOX}
-    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(): real(table["text"], include=include,
-                                                                                  exclude=exclude,
-                                                                                  is_dir=lambda p: True))
+    table = {"text": BOX, "is_dir": lambda p: True}
+    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(), **kw: real(
+        table["text"], include=include, exclude=exclude, is_dir=table["is_dir"], **kw))
     monkeypatch.setattr(M, "read_mountinfo", lambda: table["text"])
 
-    def load(text: str, mountinfo: str = BOX):
+    def load(text: str, mountinfo: str = BOX, is_dir=None):
         table["text"] = mountinfo
+        table["is_dir"] = is_dir or (lambda p: True)
         path.write_text(text)
         config.reload()
         return R.StorageConfig.from_env()
@@ -313,9 +313,74 @@ def test_slow_drive_not_redetected(storage_cfg, monkeypatch, tmp_path):
     st = R.StorageState(dataclasses.replace(c, enabled=True, dir=tmp_path))
     # mounted later: the nightly re-detection sees it, and leaves it (and its bind mount) out
     monkeypatch.setattr(M, "read_mountinfo", lambda: NET)
-    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(): DETECT(NET, include=include,
-                                                                                    exclude=exclude,
-                                                                                    is_dir=lambda p: True))
+    monkeypatch.setattr(M, "detect", lambda text=None, include=(), exclude=(), **kw: DETECT(
+        NET, include=include, exclude=exclude, is_dir=lambda p: True, **kw))
     found = st.scheduler.redetect()
     assert "/mnt/share" not in found and "/srv/team-projects" not in found and "/mnt/other" in found
     assert "/mnt/share" not in st.all_mounts
+
+
+# A USB disk through a FUSE daemon (ntfs-3g), marked as slow, with a disk mounted inside it.
+USB = """\
+1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:17 / /mnt/usb rw - fuseblk /dev/sdb1 rw
+3 2 8:33 / /mnt/usb/inner rw - ext4 /dev/sdc1 rw
+4 1 8:49 / /mnt/data rw - ext4 /dev/sdd1 rw
+"""
+
+
+def test_detection_never_stats_a_marked_drive(storage_cfg, tmp_path):
+    from panescope.routers import storage as R
+    seen = []
+
+    def is_dir(p):
+        seen.append(p)
+        if M.slow_drive_of(p, ["/mnt/usb"], text=USB) is not None:
+            raise AssertionError(f"a marked drive was touched: {p}")
+        return True
+    c = storage_cfg('[storage]\nslow = ["/mnt/usb"]\n', USB, is_dir=is_dir)
+    assert c.mounts == ["/", "/mnt/data"] and sorted(seen) == ["/", "/mnt/data"]
+    seen.clear()
+    st = R.StorageState(dataclasses.replace(c, enabled=True, dir=tmp_path))
+    assert st.scheduler.redetect() == ["/", "/mnt/data"] and sorted(seen) == ["/", "/mnt/data"]
+
+
+def test_detect_skip_drops_before_is_dir():
+    seen = []
+    out = M.detect(USB, is_dir=lambda p: seen.append(p) or True, skip=lambda p: p.startswith("/mnt/usb") or None)
+    assert out == ["/", "/mnt/data"] and seen == ["/", "/mnt/data"]
+
+
+# The root filesystem on 8:1 with bind mounts of folders of it and of all of it, and btrfs subvolumes of one pool.
+SAME_DEV = """\
+1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:1 /srv/share /mnt/share rw - ext4 /dev/sda1 rw
+3 1 8:1 /srv/share/sub /mnt/sub rw - ext4 /dev/sda1 rw
+4 1 8:1 /srv/www /var/www rw - ext4 /dev/sda1 rw
+5 1 8:1 / /mnt/whole rw - ext4 /dev/sda1 rw
+10 1 0:40 /@data /data rw - btrfs /dev/sdb1 rw
+11 10 0:40 /@data/proj /data/proj rw - btrfs /dev/sdb1 rw
+12 1 0:40 /@scratch /scratch rw - btrfs /dev/sdb1 rw
+"""
+
+
+@pytest.mark.parametrize("slow, path, drive", [
+    (["/mnt/share"], "/", None),                   # the root filesystem shares the device: not swallowed
+    (["/mnt/share"], "/data", None),
+    (["/mnt/share"], "/home/u", None),
+    (["/mnt/share"], "/var/www/a", None),          # a bind mount of another folder of the same filesystem
+    (["/mnt/share"], "/mnt/share/a", "/mnt/share"),
+    (["/mnt/share"], "/mnt/sub/a", "/mnt/share"),  # a bind mount of a folder inside the drive
+    (["/mnt/share"], "/mnt/whole/x", None),        # a bind mount of the whole filesystem holds more than the drive
+    (["/mnt/whole"], "/mnt/share/a", "/mnt/whole"),
+    (["/mnt/whole"], "/home/u", None),             # never the root, though it shows the same filesystem
+    (["/data/proj"], "/data/x", None),             # a mount that holds the marked one is not marked
+    (["/data/proj"], "/scratch/x", None),          # another subvolume of the same pool
+    (["/data/proj"], "/data/proj/x", "/data/proj"),
+    (["/data"], "/scratch/x", None),
+    (["/data"], "/data/proj/x", "/data"),
+])
+def test_slow_test_same_device_never_swallows_more(slow, path, drive):
+    with no_drive_calls() as touched:
+        got = M.slow_drive_of(path, slow, text=SAME_DEV)
+    assert touched == [] and got == drive

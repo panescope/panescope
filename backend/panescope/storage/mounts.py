@@ -6,7 +6,8 @@ docker's layers, …). The same device + fs root mounted twice (a bind mount) is
 once, at its shortest path, in the position of its first appearance; a bind mount of
 a sub-tree (fs root not ``/``) of a device that is also listed at its root is dropped
 (it lies inside a scanned mount); a local mount point that is not a directory (a
-bind-mounted file, as containers have for /etc/hosts) is dropped. Then
+bind-mounted file, as containers have for /etc/hosts) is dropped. A mount for which ``skip``
+answers (a drive marked as slow) is dropped before any of that, so it is never stat'ed. Then
 ``include`` is appended and ``exclude`` removed. Order otherwise follows mountinfo.
 """
 from __future__ import annotations
@@ -94,15 +95,20 @@ def read_mountinfo() -> str:
 
 
 def detect(text: str | None = None, *, include: list[str] = (), exclude: list[str] = (),
-           is_dir: Callable[[str], bool] = os.path.isdir) -> list[str]:
+           is_dir: Callable[[str], bool] = os.path.isdir,
+           skip: Callable[[str], object] | None = None) -> list[str]:
     """The mount list (P20). ``text`` defaults to this process's mountinfo. ``is_dir`` is
-    only called for block-device mounts (a stat of a dead network mount can hang)."""
+    only called for block-device mounts (a stat of a dead network mount can hang), and never
+    for a mount point for which ``skip`` answers something other than ``None`` (:func:`slow_test`):
+    those are dropped first."""
     if text is None:
         text = read_mountinfo()
     every = parse_mountinfo(text)
     # A later mount on the same mount point hides the earlier one (even a tmpfs): keep the last.
     last = {e.mountpoint: e for e in every}
     entries = [e for e in every if last[e.mountpoint] is e and wanted(e)]
+    if skip is not None:
+        entries = [e for e in entries if skip(e.mountpoint) is None]
     local = [e for e in entries if e.source.startswith("/dev/")]
     whole = {e.dev for e in local if e.root == "/"}
     entries = [e for e in entries
@@ -177,11 +183,13 @@ def slow_test(slow: list[str], text: str | None = None) -> Callable[[str], str |
     ``realpath`` or ``statvfs``, so it is safe to call before anything touches a drive that does not answer.
 
     A drive is the marked mount path plus every other mount point the mount table shows for the same
-    filesystem (a bind mount of it or of a folder in it: the same device; the same remote export mounted
-    twice: the same type and source). The path is walked component by component as the kernel would, ``..``
-    included, so a path that passes through a marked drive counts even when it leaves it again
-    (``/drive/../x``); so does a path on another mount nested below a marked drive. Symbolic links are not
-    followed: a link from elsewhere into the drive is the caller's to resolve, in a place that may wait."""
+    filesystem (a bind mount of it or of a folder in it: the same device and a filesystem root inside the
+    marked one's; the same remote export mounted twice: the same type and source). A mount point that holds
+    the marked path (``/`` above all) is never added, though it may show the same filesystem: a bind mount
+    on the root filesystem or a btrfs subvolume would otherwise mark every path. The path is walked component
+    by component as the kernel would, ``..`` included, so a path that passes through a marked drive counts
+    even when it leaves it again (``/drive/../x``); so does a path on another mount nested below a marked
+    drive. Symbolic links are not followed: a link from elsewhere into the drive is the caller's to resolve, in a place that may wait."""
     marked = [m for m in slow if m]
     if not marked:
         return lambda path: None
@@ -193,7 +201,10 @@ def slow_test(slow: list[str], text: str | None = None) -> Callable[[str], str |
         if e is None:
             continue   # not mounted now: its path alone is marked
         for o in entries:
-            if o.mountpoint != m and (o.dev == e.dev or (_remote(e) and (o.fstype, o.source) == (e.fstype, e.source))):
+            if o.mountpoint == "/" or _under(m, o.mountpoint):
+                continue   # the marked mount itself, or one that holds it
+            same_fs = o.dev == e.dev and (e.root == "/" or _under(o.root, e.root))
+            if same_fs or (_remote(e) and (o.fstype, o.source) == (e.fstype, e.source)):
                 roots.append((o.mountpoint, m))
     roots.sort(key=lambda r: len(r[0]), reverse=True)   # the deepest root names the drive
 
