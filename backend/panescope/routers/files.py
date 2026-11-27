@@ -4,7 +4,8 @@ All routes under ``/api/files`` need the D8 secret; mutations also D24 (Origin +
 ``POST /api/files/upload`` is the single exemption: Origin + octet-stream, D54) and are
 audited with the identity and relative paths (D50). Every client path is relative to
 the projects root and validated in ``panescope.files.paths`` (D48); blocking work runs in the
-default executor. Errors are ``{"detail": str, ...}``: 409 on a save adds ``current``,
+default executor, or, for a path that leads onto a drive marked as slow, in that drive's limited pool
+(``slowio``: 503 ``{"detail", "why": "no-answer", "drive"}`` when it does not answer). Errors are ``{"detail": str, ...}``: 409 on a save adds ``current``,
 a partial delete adds ``entries``.
 
 Several projects roots (P19): every route takes ``?root=<name>`` (omitted = the first
@@ -43,7 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect
 
-from .. import sandbox
+from .. import sandbox, slowio
 from ..files import convert
 from ..files import html
 from ..files import pdf
@@ -109,39 +110,158 @@ def _error(err: ops.FileOpError, headers: dict[str, str] | None = None) -> JSONR
     return JSONResponse({"detail": err.detail, **err.extra}, status_code=err.status, headers=headers)
 
 
-async def _run(fn, *args, **kw) -> Any:
+class _Slow:
+    """The first step found that the call leads onto the marked drive ``drive``."""
+
+    def __init__(self, drive: str) -> None:
+        self.drive = drive
+
+
+def _where(at: tuple[str, ...], last: tuple[str, ...], tree: bool) -> tuple[Any, str | None, str]:
+    """(the path test or None, the marked drive the client paths lead onto or None, the first path's walked
+    form). Touches no marked drive (``slowio.reach``). ``at``: paths followed to the end; ``last``: paths
+    whose last part is not followed (the call works on the link itself: mkdir, rename, delete, the upload's
+    target). ``tree``: a drive mounted below a ``last`` path counts too (a delete walks the tree). A path
+    that fails D48 is left to the call, which refuses it before it touches anything."""
+    mk = slowio.marked()
+    first = ""
+    if mk is None:
+        return None, None, first
+    for i, (rel, follow) in enumerate([*((r, True) for r in at), *((r, False) for r in last)]):
+        try:
+            lexical = os.fspath(paths.resolve(rel if follow else paths.parent_rel(rel)))
+        except PathError:
+            continue
+        d, real = slowio.reach(lexical, mk)
+        if d is None and not follow and rel:
+            real = f"{real.rstrip('/')}/{last_component(rel)}"
+            d = mk.test(real) or (mk.below(real) if tree else None)
+        if i == 0:
+            first = real
+        if d is not None:
+            return mk, d, first
+    return mk, None, first
+
+
+async def _run_on(fn, *args, at: tuple[str, ...] = (), last: tuple[str, ...] = (), tree: bool = False,
+                  drive: str | None = None,
+                  slow_fn=None, discard=None, with_reach: bool = False, **kw) -> tuple[Any, str | None]:
+    """``(fn(*args, **kw), the marked drive it ran on or None)``. With ``at`` or ``last`` (client paths,
+    ``_where``), the first step in the shared pool decides where the paths lead: not onto a marked drive, and
+    ``fn`` runs there at once, as before; onto one, and ``slow_fn`` (default ``fn``) runs in that drive's pool
+    under its limit (``slowio.run``; ``discard`` gets a result that came too late). Without ``at``, ``drive`` says where (the
+    drive an earlier call found, or None). ``with_reach``: an unmarked ``fn`` gets ``mk`` and ``real``."""
+    root = paths._ROOT.get()
     try:
-        return await asyncio.get_running_loop().run_in_executor(
-            None, partial(paths.call_in_root, paths._ROOT.get(), fn, *args, **kw))
+        if drive is None:
+            def first():
+                if not at and not last:
+                    return paths.call_in_root(root, fn, *args, **kw)
+                mk, d, real = paths.call_in_root(root, _where, at, last, tree)
+                if d is not None:
+                    return _Slow(d)
+                extra = {"mk": mk, "real": real} if with_reach and mk is not None else {}
+                return paths.call_in_root(root, fn, *args, **kw, **extra)
+            res = await asyncio.get_running_loop().run_in_executor(None, first)
+            if not isinstance(res, _Slow):
+                return res, None
+            drive = res.drive
+        res = await slowio.run(drive, partial(paths.call_in_root, root, slow_fn or fn, *args, **kw), discard=discard)
+        return res, drive
     except PathError as e:
         raise _Fail(ops.FileOpError(422, str(e))) from None
     except ops.FileOpError as e:
         raise _Fail(e) from None
+    except slowio.NoAnswer as e:
+        raise _Fail(ops.FileOpError(slowio.STATUS, slowio.DETAIL, {"why": "no-answer", "drive": e.drive})) from None
+
+
+async def _run(fn, *args, **kw) -> Any:
+    return (await _run_on(fn, *args, **kw))[0]
 
 
 async def _call(fn, *args, headers: dict[str, str] | None = None, **kw) -> Any:
-    """Run ``fn`` in the executor; return its result or the JSON error response."""
+    """Run ``fn`` in the executor (or a marked drive's pool, ``_run_on``); its result or the JSON error."""
     try:
         return await _run(fn, *args, **kw)
     except _Fail as f:
         return _error(f.err, headers)
 
 
+def _close_fd(fds) -> None:
+    """``discard`` for a call that opened a file: its descriptor is closed (in the drive's pool)."""
+    os.close(fds[0])
+
+
+async def _open(path: str, limit: int, headers: dict[str, str]):
+    """``ops.open_input`` for the converters and viewers: ``(fd, stat, drive)`` or the error response."""
+    try:
+        (fd, st), drive = await _run_on(ops.open_input, path, limit, at=(path,), discard=_close_fd)
+    except _Fail as f:
+        return _error(f.err, headers)
+    return fd, st, drive
+
+
+async def _pread(fd: int, n: int, off: int, drive: str | None) -> bytes:
+    if drive is None:
+        return await asyncio.to_thread(os.pread, fd, n, off)
+    return await slowio.run(drive, os.pread, fd, n, off)
+
+
+def _no_answer(f: _Fail) -> bool:
+    return f.err.extra.get("why") == "no-answer"
+
+
+def _audit_no_answer(request: Request, action: str, f: _Fail, **details) -> None:
+    """A change on a marked drive whose call passed the limit may still be done later by its thread: the
+    attempt is audited, its outcome unknown."""
+    if _no_answer(f):
+        audit(request, action, **details, error=slowio.DETAIL, drive=f.err.extra["drive"], outcome="unknown")
+
+
 # --- read -------------------------------------------------------------------------------
+
+async def _describe(part: ops.SlowChildren) -> dict:
+    """Describe a listing's slow entries in their drives' pools, side by side; a drive that does not answer
+    gives ``None`` for its entries."""
+    root = paths._ROOT.get()
+    groups: dict[str, list[str]] = {}
+    for name, drive, _link, _reached in part.slow:
+        groups.setdefault(drive, []).append(name)
+
+    async def one(drive: str, names: list[str]) -> dict:
+        try:
+            return await slowio.run(drive, partial(paths.call_in_root, root, ops.describe, part.path, names))
+        except slowio.NoAnswer:
+            return dict.fromkeys(names)
+    out: dict = {}
+    for got in await asyncio.gather(*(one(d, n) for d, n in groups.items())):
+        out.update(got)
+    return out
+
 
 @api.get("/list")
 async def list_dir(path: str = PATH_Q):
-    return await _call(ops.list_dir, path)
+    """Entries that lead onto a marked drive whose folder is elsewhere are described in that drive's pool;
+    one whose drive does not answer carries ``no_answer`` (the drive) and nothing read from it."""
+    try:
+        res = await _run(ops.list_dir, path, at=(path,), with_reach=True)
+        if isinstance(res, ops.SlowChildren):
+            described = await _describe(res)
+            res = await _run(ops.list_finish, res, described)
+        return res
+    except _Fail as f:
+        return _error(f.err)
 
 
 @api.get("/stat")
 async def stat(path: str = PATH_Q):
-    return await _call(ops.stat_path, path)
+    return await _call(ops.stat_path, path, at=(path,))
 
 
 @api.get("/text")
 async def read_text(path: str = PATH_Q):
-    return await _call(ops.read_text, path)
+    return await _call(ops.read_text, path, at=(path,))
 
 
 class _ServedFile(FileResponse):
@@ -160,15 +280,61 @@ class _ServedFile(FileResponse):
         await super().__call__(scope, receive, send_with_headers)
 
 
+class _SlowReader:
+    """What ``FileResponse`` reads a file through, for a file on a marked drive: every read in the drive's pool."""
+
+    def __init__(self, fd: int, drive: str) -> None:
+        self.fd, self.drive, self.pos = fd, drive, 0
+
+    async def seek(self, off: int) -> None:
+        self.pos = off
+
+    async def read(self, n: int) -> bytes:
+        b = await _pread(self.fd, n, self.pos, self.drive)
+        self.pos += len(b)
+        return b
+
+
+class _SlowServedFile(_ServedFile):
+    """``_ServedFile`` for a file on a marked drive: served from the descriptor opened in the drive's pool
+    (``stat_result`` given, so the path is never looked at again), each read there under its limit. A read
+    that passes it ends the answer short. The descriptor is closed in the pool at the end."""
+
+    def __init__(self, fd: int, st: os.stat_result, drive: str, **kw) -> None:
+        super().__init__("slow-drive-file", stat_result=st, **kw)
+        self.fd, self.drive = fd, drive
+
+    @contextlib.asynccontextmanager
+    async def _open_file(self):
+        yield _SlowReader(self.fd, self.drive)
+
+    async def __call__(self, scope, receive, send) -> None:
+        ext = {k: v for k, v in scope.get("extensions", {}).items() if k != "http.response.pathsend"}
+        try:
+            await super().__call__({**scope, "extensions": ext}, receive, send)
+        except slowio.NoAnswer:
+            log.info("a file on the slow drive %s stopped answering while it was sent", self.drive)
+        finally:
+            slowio.close(self.fd, self.drive)
+
+
+async def _served(path: str, info, slow_open, headers: dict[str, str], media: str | None = None):
+    """``/download`` and ``/raw``: a ``_ServedFile`` by path as before, or, on a marked drive, from the open file."""
+    try:
+        res, drive = await _run_on(info, path, at=(path,), slow_fn=slow_open, discard=_close_fd)
+    except _Fail as f:
+        return _error(f.err, SERVE_HEADERS)
+    if drive is None:
+        return _ServedFile(res[0], media_type=media or res[1], headers=headers)
+    return _SlowServedFile(res[0], res[1], drive, media_type=media or res[2], headers=headers)
+
+
 @api.get("/download")
 async def download(path: str = PATH_Q):
-    res = await _call(ops.download_info, path, headers=SERVE_HEADERS)
-    if isinstance(res, JSONResponse):
-        return res
-    p, _size = res
     name = last_component(path) or "download"
-    return _ServedFile(p, media_type="application/octet-stream", headers={
-        **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
+    return await _served(path, ops.download_info, ops.download_open, {
+        **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name, safe='')}"},
+        media="application/octet-stream")
 
 
 CONVERT_POLL = 1.0  # seconds between checks that the request is still there
@@ -226,10 +392,10 @@ async def convert_file(request: Request, path: str = PATH_Q):
         ext, fmt = convert.target(last_component(path) if path else "")
     except convert.ConvertError as e:
         return _error(ops.FileOpError(e.status, e.detail, {"why": e.why}), SERVE_HEADERS)
-    res = await _call(ops.open_input, path, convert.INPUT_MAX, headers=SERVE_HEADERS)
+    res = await _open(path, convert.INPUT_MAX, SERVE_HEADERS)
     if isinstance(res, JSONResponse):
         return res
-    fd, st = res
+    fd, st, drive = res
     try:
         key = convert.cache_key(paths.current_root_name(), path, st, ext)
         data = await _while_connected(request, convert.convert(
@@ -241,7 +407,7 @@ async def convert_file(request: Request, path: str = PATH_Q):
     except convert.ConvertError as e:
         return _error(ops.FileOpError(e.status, e.detail, {"why": e.why, **e.extra}), SERVE_HEADERS)
     finally:
-        os.close(fd)
+        slowio.close(fd, drive)
     stem = os.path.splitext(last_component(path))[0] or "converted"
     return Response(data, media_type="application/octet-stream", headers={
         **SERVE_HEADERS, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(stem + '.' + fmt.to, safe='')}"})
@@ -274,18 +440,18 @@ def _unchanged(request: Request, etag: str) -> Response | None:
 
 async def _pdf_open(request: Request, path: str):
     """What both PDF routes check first: the same site, a ``.pdf`` name, then the file opened under the
-    confinement of ``/download``. A response when refused, else ``(fd, stat, key)``."""
+    confinement of ``/download``. A response when refused, else ``(fd, stat, key, drive)``."""
     if (refused := _cross_site(request, PDF_HEADERS)) is not None:
         return refused
     try:
         pdf.target(last_component(path) if path else "")
     except pdf.PdfError as e:
         return _pdf_error(e)
-    res = await _call(ops.open_input, path, pdf.INPUT_MAX, headers=PDF_HEADERS)
+    res = await _open(path, pdf.INPUT_MAX, PDF_HEADERS)
     if isinstance(res, JSONResponse):
         return res
-    fd, st = res
-    return fd, st, pdf.file_key(paths.current_root_name(), path, st)
+    fd, st, drive = res
+    return fd, st, pdf.file_key(paths.current_root_name(), path, st), drive
 
 
 @api.get("/pdf")
@@ -296,7 +462,7 @@ async def pdf_info(request: Request, path: str = PATH_Q):
     res = await _pdf_open(request, path)
     if isinstance(res, Response):
         return res
-    fd, st, key = res
+    fd, st, key, drive = res
     etag = f'"{key}"'
     try:
         if (same := _unchanged(request, etag)) is not None:
@@ -309,7 +475,7 @@ async def pdf_info(request: Request, path: str = PATH_Q):
     except pdf.PdfError as e:
         return _pdf_error(e)
     finally:
-        os.close(fd)
+        slowio.close(fd, drive)
     return JSONResponse(data, headers={**PDF_HEADERS, "ETag": etag})
 
 
@@ -327,7 +493,7 @@ async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Quer
     res = await _pdf_open(request, path)
     if isinstance(res, Response):
         return res
-    fd, st, key = res
+    fd, st, key, drive = res
     etag = f'"{key}-{n}-{px}"'
     try:
         if (same := _unchanged(request, etag)) is not None:
@@ -342,7 +508,7 @@ async def pdf_page(request: Request, path: str = PATH_Q, page: str | None = Quer
     except pdf.PdfError as e:
         return _pdf_error(e)
     finally:
-        os.close(fd)
+        slowio.close(fd, drive)
     return Response(data, media_type="image/png",
                     headers={**PDF_HEADERS, "ETag": etag, "Content-Disposition": "inline"})
 
@@ -372,18 +538,18 @@ class _OpenedPdf(Response):
     Range support; it ends, and the descriptor is closed, when the file is sent or the request goes
     away."""
 
-    def __init__(self, fd: int, size: int, name: str) -> None:
+    def __init__(self, fd: int, size: int, name: str, drive: str | None = None) -> None:
         self.status_code, self.media_type, self.background, self.body = 200, "application/pdf", None, None
         self.init_headers({**PDF_OPEN_HEADERS, "Content-Length": str(size),
                            "Content-Disposition": f"inline; filename*=UTF-8''{quote(name, safe='')}"})
-        self.fd, self.size = fd, size
+        self.fd, self.size, self.drive = fd, size, drive
 
     async def __call__(self, scope, receive, send) -> None:
         async def pump() -> None:
             await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
             off = 0
             while off < self.size:
-                chunk = await asyncio.to_thread(os.pread, self.fd, min(OPEN_CHUNK, self.size - off), off)
+                chunk = await _pread(self.fd, min(OPEN_CHUNK, self.size - off), off, self.drive)
                 if not chunk:  # the file shrank since it was opened: the answer ends short
                     raise OSError("the file shrank while it was sent")
                 off += len(chunk)
@@ -404,13 +570,9 @@ class _OpenedPdf(Response):
             for t in tasks:
                 with contextlib.suppress(BaseException):
                     await t
-            os.close(self.fd)
+            slowio.close(self.fd, self.drive)
         if tasks[0] in done and not tasks[0].cancelled() and tasks[0].exception() is not None:
             raise tasks[0].exception()
-
-
-def _read_head(fd: int) -> bytes:
-    return os.pread(fd, pdf.HEADER_WINDOW, 0)
 
 
 @api.get("/pdf/open")
@@ -428,21 +590,25 @@ async def pdf_open(request: Request, path: str = PATH_Q):
         pdf.target(last_component(path) if path else "")
     except pdf.PdfError as e:
         return _error(ops.FileOpError(e.status, e.detail, {"why": e.why}), PDF_OPEN_HEADERS)
-    res = await _call(ops.open_input, path, OPEN_INPUT_MAX, headers=PDF_OPEN_HEADERS)
+    res = await _open(path, OPEN_INPUT_MAX, PDF_OPEN_HEADERS)
     if isinstance(res, JSONResponse):
         return res
-    fd, st = res
+    fd, st, drive = res
     try:
-        head = await asyncio.to_thread(_read_head, fd)
+        head = await _pread(fd, pdf.HEADER_WINDOW, 0, drive)
+    except slowio.NoAnswer as e:
+        slowio.close(fd, drive)
+        return _error(ops.FileOpError(slowio.STATUS, slowio.DETAIL, {"why": "no-answer", "drive": e.drive}),
+                      PDF_OPEN_HEADERS)
     except BaseException:
-        os.close(fd)
+        slowio.close(fd, drive)
         raise
     if not pdf.looks_like_pdf(head):
-        os.close(fd)
+        slowio.close(fd, drive)
         return _error(ops.FileOpError(415, "not a PDF (no %PDF- header in its first bytes)", {"why": "kind"}),
                       PDF_OPEN_HEADERS)
     audit(request, "files.pdf.open", path=path, bytes=st.st_size)
-    return _OpenedPdf(fd, st.st_size, last_component(path))
+    return _OpenedPdf(fd, st.st_size, last_component(path), drive)
 
 
 VIDEO_HEADERS = {**SERVE_HEADERS, "Cache-Control": "no-store"}
@@ -492,18 +658,18 @@ def _video_error(e: video.VideoError) -> JSONResponse:
 
 
 async def _video_open(request: Request, path: str):
-    """What both video routes check first, as the PDF routes: a response when refused, else ``(fd, stat, key)``."""
+    """What both video routes check first, as the PDF routes: a response when refused, else ``(fd, stat, key, drive)``."""
     if (refused := _cross_site(request, VIDEO_HEADERS)) is not None:
         return refused
     try:
         video.target(last_component(path) if path else "")
     except video.VideoError as e:
         return _video_error(e)
-    res = await _call(ops.open_input, path, VIDEO_INPUT_MAX, headers=VIDEO_HEADERS)
+    res = await _open(path, VIDEO_INPUT_MAX, VIDEO_HEADERS)
     if isinstance(res, JSONResponse):
         return res
-    fd, st = res
-    return fd, st, video.file_key(paths.current_root_name(), path, st)
+    fd, st, drive = res
+    return fd, st, video.file_key(paths.current_root_name(), path, st), drive
 
 
 @api.get("/video")
@@ -521,7 +687,7 @@ async def video_plan(request: Request, path: str = PATH_Q, start: str | None = Q
     res = await _video_open(request, path)
     if isinstance(res, Response):
         return res
-    fd, st, key = res
+    fd, st, key, drive = res
     try:
         data = await _while_connected(request, video.start_plan(
             fd, key, s, cans, _video_slots(request.app),
@@ -532,7 +698,7 @@ async def video_plan(request: Request, path: str = PATH_Q, start: str | None = Q
     except video.VideoError as e:
         return _video_error(e)
     finally:
-        os.close(fd)
+        slowio.close(fd, drive)
     return JSONResponse(data, headers=VIDEO_HEADERS)
 
 
@@ -623,7 +789,7 @@ async def video_stream(request: Request, path: str = PATH_Q, id: str | None = Qu
     res = await _video_open(request, path)
     if isinstance(res, Response):
         return res
-    fd, st, key = res
+    fd, st, key, drive = res
     streams = _video_streams(request.app)
     entry = None
     try:
@@ -656,7 +822,7 @@ async def video_stream(request: Request, path: str = PATH_Q, id: str | None = Qu
             streams.release(slot, entry)
         raise
     finally:
-        os.close(fd)  # ffmpeg holds its own copy (bound into the sandbox) while it runs
+        slowio.close(fd, drive)  # ffmpeg holds its own copy (bound into the sandbox) while it runs
     return _VideoStream(live, _Done(streams, slot, entry))
 
 
@@ -683,7 +849,7 @@ async def _html_read(request: Request, path: str, headers: dict[str, str]):
         html.target(last_component(path) if path else "")
     except html.HtmlError as e:
         return _html_error(e, headers)
-    return await _call(html.read, path, headers=headers)
+    return await _call(html.read, path, headers=headers, at=(path,))
 
 
 HOSTS_HEADERS = {**html.RUN_HEADERS, "Content-Security-Policy": "default-src 'none'; sandbox"}
@@ -737,11 +903,7 @@ async def html_body(request: Request, path: str = PATH_Q, net: str | None = Quer
 @api.get("/raw")
 async def raw(path: str = PATH_Q):
     """Images, video and audio inline, by extension; a player seeks with Range requests."""
-    res = await _call(ops.raw_info, path, headers=SERVE_HEADERS)
-    if isinstance(res, JSONResponse):
-        return res
-    p, media = res
-    return _ServedFile(p, media_type=media, headers={**SERVE_HEADERS, "Content-Disposition": "inline"})
+    return await _served(path, ops.raw_info, ops.raw_open, {**SERVE_HEADERS, "Content-Disposition": "inline"})
 
 
 # --- write ------------------------------------------------------------------------------
@@ -770,9 +932,11 @@ class DeleteBody(BaseModel):
 
 @api.put("/text")
 async def write_text(request: Request, body: WriteBody):
-    res = await _call(ops.write_text, body.path, body.content, body.base, body.force)
-    if isinstance(res, JSONResponse):
-        return res
+    try:
+        res = await _run(ops.write_text, body.path, body.content, body.base, body.force, at=(body.path,))
+    except _Fail as f:
+        _audit_no_answer(request, "files.write", f, path=body.path, base=body.base, forced=body.force)
+        return _error(f.err)
     audit(request, "files.write", path=body.path, bytes=res["size"], base=body.base, version=res["version"],
           forced=body.force, created=res["created"], real=res["real"])
     return {"version": res["version"], "size": res["size"], "mtime": res["mtime"]}
@@ -780,18 +944,22 @@ async def write_text(request: Request, body: WriteBody):
 
 @api.post("/mkdir", status_code=201)
 async def mkdir(request: Request, body: PathBody):
-    res = await _call(ops.mkdir, body.path)
-    if isinstance(res, JSONResponse):
-        return res
+    try:
+        res = await _run(ops.mkdir, body.path, last=(body.path,))
+    except _Fail as f:
+        _audit_no_answer(request, "files.mkdir", f, path=body.path)
+        return _error(f.err)
     audit(request, "files.mkdir", path=body.path)
     return res
 
 
 @api.post("/rename")
 async def rename(request: Request, body: RenameBody):
-    res = await _call(ops.rename, body.src, body.to)
-    if isinstance(res, JSONResponse):
-        return res
+    try:
+        res = await _run(ops.rename, body.src, body.to, last=(body.src, body.to))
+    except _Fail as f:
+        _audit_no_answer(request, "files.rename", f, **{"from": body.src, "to": body.to})
+        return _error(f.err)
     audit(request, "files.rename", **{"from": body.src, "to": body.to})
     return res
 
@@ -799,8 +967,9 @@ async def rename(request: Request, body: RenameBody):
 @api.post("/delete")
 async def delete(request: Request, body: DeleteBody):
     try:
-        res = await _run(ops.delete, body.path, body.confirm)
+        res = await _run(ops.delete, body.path, body.confirm, last=(body.path,), tree=True)
     except _Fail as f:
+        _audit_no_answer(request, "files.delete", f, path=body.path)
         if "entries" in f.err.extra:  # part-way: some entries are gone, audit that too
             audit(request, "files.delete", path=body.path, type="dir", recursive=True,
                   entries=f.err.extra["entries"], error=f.err.detail)
@@ -824,11 +993,19 @@ async def upload(request: Request, dir: str = Query("", max_length=8192), name: 
         if declared > cap:
             return _error(ops.FileOpError(413, f"upload larger than {cap} bytes"))
     sink = ops.UploadSink(dir, name, bool(overwrite))
+    target = f"{dir}/{name}" if dir else name
     try:
-        await _run(sink.open)
+        _, drive = await _run_on(sink.open, at=(dir,), last=(target,), discard=lambda _r: sink.abort())
     except _Fail as f:
+        _audit_no_answer(request, "files.upload", f, path=target, overwrite=bool(overwrite))
         return _error(f.err)
-    loop = asyncio.get_running_loop()
+    root = paths._ROOT.get()
+
+    async def abort() -> None:
+        if drive is None:
+            await asyncio.get_running_loop().run_in_executor(None, partial(paths.call_in_root, root, sink.abort))
+        else:   # never waited for: the drive's thread may be stuck in the write
+            slowio.later(drive, sink.abort)
     total = 0
     buf = bytearray()
     try:
@@ -841,20 +1018,24 @@ async def upload(request: Request, dir: str = Query("", max_length=8192), name: 
             buf += chunk
             if len(buf) >= UPLOAD_BUFFER:
                 data, buf = bytes(buf), bytearray()
-                await _run(sink.write, data)
+                await _run(sink.write, data, drive=drive)
         if buf:
             data, buf = bytes(buf), bytearray()
-            await _run(sink.write, data)
-        res = await _run(sink.commit)
+            await _run(sink.write, data, drive=drive)
+        res = await _run(sink.commit, drive=drive)
     except _Fail as f:
-        await loop.run_in_executor(None, partial(paths.call_in_root, paths._ROOT.get(), sink.abort))
+        await abort()
+        _audit_no_answer(request, "files.upload", f, path=sink.rel, overwrite=bool(overwrite))
         return _error(f.err)
     except ClientDisconnect:
-        await loop.run_in_executor(None, partial(paths.call_in_root, paths._ROOT.get(), sink.abort))
+        await abort()
         log.info("upload of %r aborted: client disconnected after %d bytes", sink.rel, total)
         return _error(ops.FileOpError(400, "client disconnected"))
     except BaseException:
-        sink.abort()  # cancelled / unexpected: clean up synchronously, it's two syscalls
+        if drive is None:
+            sink.abort()  # cancelled / unexpected: clean up synchronously, it's two syscalls
+        else:
+            slowio.later(drive, sink.abort)
         raise
     audit(request, "files.upload", path=res["path"], bytes=res["size"], overwrite=bool(overwrite))
     return JSONResponse(res, status_code=201)

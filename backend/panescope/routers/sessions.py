@@ -31,8 +31,10 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .. import slowio
 from ..files.paths import PathError, root_of_path, validate_rel
 from ..security import audit
 from ..tmux import TmuxService, cli, get_registry, get_service
@@ -277,6 +279,39 @@ def _resolve_cwd(cwd: str | None) -> str:
     return lex
 
 
+def _cwd_drive(cwd: str | None) -> str | None:
+    """The marked drive (``[storage] slow``) that ``_resolve_cwd(cwd)`` would touch, or None; found without
+    touching it (``slowio.drive_of``): the typed path, the home folder, and the lexical form D61 checks."""
+    if not cwd or "\0" in cwd or len(cwd) > 4096 or slowio.marked() is None:
+        return None
+    ex = os.path.expanduser(cwd)
+    if not ex.startswith("/"):
+        ex = os.path.join(os.getcwd(), ex)
+    lex = _home_form(cwd)
+    return slowio.drive_of(ex, str(HOME), *([lex] if lex.startswith("/") else []))
+
+
+class _OnDrive:
+    def __init__(self, drive: str) -> None:
+        self.drive = drive
+
+
+def _no_answer(e: slowio.NoAnswer) -> JSONResponse:
+    return JSONResponse(slowio.error_body(e.drive), status_code=slowio.STATUS)
+
+
+async def resolve_cwd(cwd: str | None) -> str:
+    """``_resolve_cwd`` off the event loop: in the shared pool, or, for a directory that leads onto a drive
+    marked as slow, in that drive's pool under its limit (``slowio.NoAnswer`` when it passes)."""
+    def first():
+        d = _cwd_drive(cwd)
+        return _OnDrive(d) if d is not None else _resolve_cwd(cwd)
+    res = await asyncio.to_thread(first)
+    if isinstance(res, _OnDrive):
+        return await slowio.run(res.drive, _resolve_cwd, cwd)
+    return res
+
+
 def _home_form(p: str) -> str:
     """``~`` and ``~/…`` with the home folder put in front, lexically (as the dialog's ``expandHome``
     does); any other text unchanged."""
@@ -312,6 +347,17 @@ def _accepted(cwd: str) -> str | None:
 
 
 def suggest_dirs(text: str) -> list[str]:
+    """The folders under what is typed that a new session would accept (``_suggest``)."""
+    got = _suggest(text)
+    return [] if got is None else _offers(*got[:3], [])
+
+
+def _offers(base: str, real: str, names: list[str], more: list[str]) -> list[str]:
+    """``names`` (accepted, sorted) and ``more`` (accepted elsewhere) as offers in the typed form."""
+    return [base + n for n in sorted({*names, *more}, key=lambda s: (s.lower(), s))[:MAX_SUGGEST]]
+
+
+def _suggest(text: str, mk=None):
     """The folders under what is typed that a new session would accept as its directory.
 
     ``text`` (absolute or ``~``) is split at its last ``/`` into a folder and the start of a name. The
@@ -319,24 +365,32 @@ def suggest_dirs(text: str) -> list[str]:
     projects roots is ever listed, and each offer ``<folder>/<name>`` is checked by ``_resolve_cwd`` again
     before it is offered: a symlink out of the home folder is left out, one inside a projects root stays
     (D61). Every refusal, error or odd input gives ``[]``, so the answer never tells whether a path
-    exists. Hidden folders only when the typed name starts with a dot. Sorted, at most ``MAX_SUGGEST``."""
+    exists. Hidden folders only when the typed name starts with a dot. Sorted, at most ``MAX_SUGGEST``.
+
+    ``(base, real, the accepted names, the names that lead onto a marked drive [(name, drive)])``, or None for
+    ``[]``. With ``mk`` (``slowio.Marked``), nothing on a marked drive is touched: a typed folder that leads
+    onto one gives ``_OnDrive``, and the names that do are left to the caller, unchecked."""
     if (not isinstance(text, str) or "\0" in text or len(text) > 4096 or "/" not in text
             or not text.startswith(("/", "~"))):
-        return []
+        return None
     cut = text.rindex("/") + 1
     base, start = text[:cut], text[cut:]
     if start == ".." or any(p in (".", "..") for p in base.split("/")):
-        return []
+        return None
     if not os.path.isabs(os.path.expanduser(base)):   # "~nosuchuser/" stays relative: never the process's cwd
-        return []
+        return None
     # "~/" is judged as the dialog sends it at create (expandHome, the instance's home), so a folder
     # lexically inside a projects root under the home folder (D61) is found in the "~" form too; the
     # offers keep the typed form.
     real = _home_form(base)
+    if mk is not None and (d := _cwd_drive(real.rstrip("/") or "/")) is not None:
+        return _OnDrive(d)
     folder = _accepted(real.rstrip("/") or "/")
     if folder is None:
-        return []
+        return None
+    walked = slowio.reach(folder, mk)[1] if mk is not None else folder
     names: list[str] = []
+    slow: list[tuple[str, str]] = []
     checked = 0
     try:
         with os.scandir(folder) as it:
@@ -346,6 +400,10 @@ def suggest_dirs(text: str) -> list[str]:
                 n = e.name
                 if not n.startswith(start) or (n.startswith(".") and not start.startswith(".")):
                     continue
+                if mk is not None and (d := _slow_child(e, mk, walked)) is not None:
+                    checked += 1
+                    slow.append((n, d))
+                    continue
                 try:
                     if not e.is_dir():   # follows a symlink; where it leads is judged by _accepted below
                         continue
@@ -354,14 +412,58 @@ def suggest_dirs(text: str) -> list[str]:
                 checked += 1   # folders only: the files of a large folder never hide its folders
                 names.append(n)
     except (OSError, ValueError):
-        return []
+        return None
     out: list[str] = []
     for n in sorted(names, key=lambda s: (s.lower(), s)):
         if _accepted(real + n) is not None:
-            out.append(base + n)
+            out.append(n)
             if len(out) >= MAX_SUGGEST:
                 break
-    return out
+    return base, real, out, slow
+
+
+def _slow_child(e: os.DirEntry, mk, walked: str) -> str | None:
+    """The marked drive a folder's entry leads onto: a mount point of it by the path's text, a link into it
+    by its walk; None otherwise (nothing on a marked drive is touched)."""
+    child = f"{walked.rstrip('/')}/{e.name}"
+    if (d := mk.test(child)) is not None:
+        return d
+    try:
+        if not e.is_symlink():
+            return None
+    except OSError:
+        return None
+    return slowio.reach(child, mk)[0]
+
+
+def _accepted_names(real: str, names: list[str]) -> list[str]:
+    return [n for n in names if _accepted(real + n) is not None]
+
+
+async def suggest(text: str):
+    """``suggest_dirs`` off the event loop, nothing on a marked drive touched in the shared pool: a typed
+    folder on one is listed in its pool (``slowio.NoAnswer`` when the limit passes); names in an ordinary
+    folder that lead onto one are checked there, and left out when their drive does not answer."""
+    mk = await asyncio.to_thread(slowio.marked)
+    if mk is None:
+        return await asyncio.to_thread(suggest_dirs, text)
+    got = await asyncio.to_thread(_suggest, text, mk)
+    if isinstance(got, _OnDrive):
+        return await slowio.run(got.drive, suggest_dirs, text)
+    if got is None:
+        return []
+    base, real, names, slow = got
+    groups: dict[str, list[str]] = {}
+    for n, d in slow:
+        groups.setdefault(d, []).append(n)
+
+    async def one(d: str, ns: list[str]) -> list[str]:
+        try:
+            return await slowio.run(d, _accepted_names, real, ns)
+        except slowio.NoAnswer:
+            return []
+    more = [n for got_ in await asyncio.gather(*(one(d, ns) for d, ns in groups.items())) for n in got_]
+    return _offers(base, real, names, more)
 
 
 def _changed(on: On) -> None:
@@ -402,7 +504,10 @@ async def list_sessions(request: Request, on: On = Depends(on_server)) -> dict:
 async def session_dirs(path: str = Query("")) -> dict:
     """Folder suggestions for the new-session dialog: only what ``POST /api/sessions`` would accept,
     ``[]`` for anything else (``suggest_dirs``). No constraint on the Query: a 422 would echo the value."""
-    return {"dirs": await asyncio.to_thread(suggest_dirs, path)}
+    try:
+        return {"dirs": await suggest(path)}
+    except slowio.NoAnswer as e:
+        return _no_answer(e)
 
 
 @api.get("/panes/{n}/capture")
@@ -448,7 +553,10 @@ async def new_session(request: Request, body: NewSessionBody, on: On = Depends(o
     scope = _scope(request)
     if not is_user_session(body.name, scope):
         raise HTTPException(403, "name outside the panel's scope")
-    cwd = _resolve_cwd(body.cwd)
+    try:
+        cwd = await resolve_cwd(body.cwd)
+    except slowio.NoAnswer as e:
+        return _no_answer(e)
     if await _name_taken(on, body.name):
         raise HTTPException(409, "session name already exists")
     # P54: a server it has to start lives outside the service's cgroup (cli.new_session)

@@ -176,23 +176,13 @@ def network_mounts(text: str | None = None) -> list[str]:
     return [e.mountpoint for e in entries if wanted(e) and _remote(e)]
 
 
-def slow_test(slow: list[str], text: str | None = None) -> Callable[[str], str | None]:
-    """The test "is this path under a drive marked as slow", built once from the marked mount paths and the
-    mount table (``text``; default: read now). The returned function takes a path and gives the marked mount
-    path it lies under, or ``None``. It looks at the path's text and the mount table only: no ``stat``,
-    ``realpath`` or ``statvfs``, so it is safe to call before anything touches a drive that does not answer.
-
-    A drive is the marked mount path plus every other mount point the mount table shows for the same
-    filesystem (a bind mount of it or of a folder in it: the same device and a filesystem root inside the
-    marked one's; the same remote export mounted twice: the same type and source). A mount point that holds
-    the marked path (``/`` above all) is never added, though it may show the same filesystem: a bind mount
-    on the root filesystem or a btrfs subvolume would otherwise mark every path. The path is walked component
-    by component as the kernel would, ``..`` included, so a path that passes through a marked drive counts
-    even when it leaves it again (``/drive/../x``); so does a path on another mount nested below a marked
-    drive. Symbolic links are not followed: a link from elsewhere into the drive is the caller's to resolve, in a place that may wait."""
+def slow_roots(slow: list[str], text: str | None = None) -> list[tuple[str, str]]:
+    """``[(root, marked mount path)]``, deepest first: every path at which a drive marked as slow is entered,
+    from the marked paths and the mount table (``text``; default: read now) alone (:func:`slow_test` says
+    which mount points count)."""
     marked = [m for m in slow if m]
     if not marked:
-        return lambda path: None
+        return []
     entries = _visible(read_mountinfo() if text is None else text)
     by_point = {e.mountpoint: e for e in entries}
     roots: list[tuple[str, str]] = [(m, m) for m in marked]   # (root, the marked path it belongs to)
@@ -207,6 +197,26 @@ def slow_test(slow: list[str], text: str | None = None) -> Callable[[str], str |
             if same_fs or (_remote(e) and (o.fstype, o.source) == (e.fstype, e.source)):
                 roots.append((o.mountpoint, m))
     roots.sort(key=lambda r: len(r[0]), reverse=True)   # the deepest root names the drive
+    return roots
+
+
+def slow_test(slow: list[str], text: str | None = None) -> Callable[[str], str | None]:
+    """The test "is this path under a drive marked as slow", built once from the marked mount paths and the
+    mount table (``text``; default: read now). The returned function takes a path and gives the marked mount
+    path it lies under, or ``None``. It looks at the path's text and the mount table only: no ``stat``,
+    ``realpath`` or ``statvfs``, so it is safe to call before anything touches a drive that does not answer.
+
+    A drive is the marked mount path plus every other mount point the mount table shows for the same
+    filesystem (a bind mount of it or of a folder in it: the same device and a filesystem root inside the
+    marked one's; the same remote export mounted twice: the same type and source). A mount point that holds
+    the marked path (``/`` above all) is never added, though it may show the same filesystem: a bind mount
+    on the root filesystem or a btrfs subvolume would otherwise mark every path. The path is walked component
+    by component as the kernel would, ``..`` included, so a path that passes through a marked drive counts
+    even when it leaves it again (``/drive/../x``); so does a path on another mount nested below a marked
+    drive. Symbolic links are not followed: a link from elsewhere into the drive is the caller's to resolve, in a place that may wait."""
+    roots = slow_roots(slow, text)
+    if not roots:
+        return lambda path: None
 
     def hit(cur: str) -> str | None:
         for root, m in roots:

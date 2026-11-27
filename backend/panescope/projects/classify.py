@@ -18,13 +18,17 @@ threads (sampler, recorder, executor), hence the lock.
 """
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import slowio
 from ..files.paths import projects_root, roots
+
+log = logging.getLogger("panescope.projects")
 
 MARKER_NAMES = ("CLAUDE.md", "AGENTS.md", "pyproject.toml", "setup.py", "requirements.txt",
                 "package.json", "Makefile", "Cargo.toml", "go.mod", "docker-compose.yml",
@@ -53,6 +57,8 @@ class Entry:
     claude_md: str | None         # relative path
     parent: str | None = None     # set on children of a collection
     children: list["Entry"] = field(default_factory=list)
+    drive: str | None = None      # the drive marked as slow it lies on ([storage] slow)
+    no_answer: bool = False       # that drive did not answer: the entry is a name only
 
     @property
     def hidden(self) -> bool:
@@ -69,6 +75,8 @@ class Classification:
     entries: list[Entry]              # top level, sorted by name (case-insensitive)
     by_path: dict[str, Entry]         # every entry, top level and children
     ts: float
+    drive: str | None = None          # the root lies on this drive marked as slow
+    no_answer: bool = False           # ... which has not answered yet: no entries
 
 
 # --- scanning -------------------------------------------------------------------------
@@ -153,9 +161,48 @@ def _is_link(p: Path) -> bool:
         return False
 
 
-def build(root: Path, overrides: dict[str, str] | None = None) -> Classification:
-    """Classify ``root`` (uncached). ``overrides``: {rel path: kind}."""
+def _top(root: Path, name: str, link: bool, ov: dict[str, str], drive: str | None = None) -> Entry:
+    """One top-level entry with its children (touches the entry's folder)."""
+    p = root / name
+    markers, dirs = _scan_dir(p)
+    child_markers = {} if markers and ov.get(name) != "collection" else {
+        d: _scan_dir(p / d)[0] for d in dirs}
+    if markers:
+        guess = "project"
+    elif any(child_markers.values()):
+        guess = "collection"
+    else:
+        guess = "folder"
+    ent = _entry(root, name, name, markers, guess, symlink=link)
+    ent.drive = drive
+    _apply(ent, ov.get(name), TOP_KINDS)
+    if ent.kind == "collection":
+        for d in sorted(dirs, key=lambda s: (s.lower(), s)):
+            rel = f"{name}/{d}"
+            cm = child_markers.get(d, [])
+            ch = _entry(root, rel, d, cm, "project" if cm else "folder",
+                        symlink=_is_link(p / d), parent=name)
+            ch.drive = drive
+            _apply(ch, ov.get(rel), CHILD_KINDS)
+            ent.children.append(ch)
+    return ent
+
+
+def _apply(ent: Entry, o: str | None, kinds: tuple[str, ...]) -> None:
+    if o in kinds:
+        ent.override = o
+        if o != "hidden":
+            ent.kind = o
+
+
+def build(root: Path, overrides: dict[str, str] | None = None, *, inside: str | None = None) -> Classification:
+    """Classify ``root`` (uncached). ``overrides``: {rel path: kind}. A top-level entry that leads onto a
+    drive marked as slow (a mount point of it, a link into it) other than ``inside`` (the drive whose pool
+    this runs in) is not touched here: it is read in that drive's pool (``_slow_top``) and is a name only
+    until it answers."""
     ov = overrides or {}
+    mk = slowio.marked()
+    walked = slowio.reach(os.fspath(root), mk)[1] if mk is not None and os.path.isabs(root) else os.fspath(root)
     entries: list[Entry] = []
     by_path: dict[str, Entry] = {}
     try:
@@ -164,48 +211,103 @@ def build(root: Path, overrides: dict[str, str] | None = None) -> Classification
             for e in it:
                 if e.name.startswith("."):
                     continue
+                if mk is not None and (hit := _slow_child(e, mk, walked)) is not None and hit[0] != inside:
+                    top.append((e.name, hit[1], hit[0]))
+                    continue
                 try:
                     if not e.is_dir():   # follows symlinks: links to dirs count, broken links don't
                         continue
-                    top.append((e.name, e.is_symlink()))
+                    top.append((e.name, e.is_symlink(), inside))
                 except OSError:
                     continue
     except OSError:
         top = []
-    for name, link in top:
-        p = root / name
-        markers, dirs = _scan_dir(p)
-        child_markers = {} if markers and ov.get(name) != "collection" else {
-            d: _scan_dir(p / d)[0] for d in dirs}
-        if markers:
-            guess = "project"
-        elif any(child_markers.values()):
-            guess = "collection"
-        else:
-            guess = "folder"
-        ent = _entry(root, name, name, markers, guess, symlink=link)
-        o = ov.get(name)
-        if o in TOP_KINDS:
-            ent.override = o
-            if o != "hidden":
-                ent.kind = o
-        if ent.kind == "collection":
-            for d in sorted(dirs, key=lambda s: (s.lower(), s)):
-                rel = f"{name}/{d}"
-                cm = child_markers.get(d, [])
-                ch = _entry(root, rel, d, cm, "project" if cm else "folder",
-                            symlink=_is_link(p / d), parent=name)
-                co = ov.get(rel)
-                if co in CHILD_KINDS:
-                    ch.override = co
-                    if co != "hidden":
-                        ch.kind = co
-                ent.children.append(ch)
-                by_path[rel] = ch
+    for name, link, drive in top:
+        ent = _top(root, name, link, ov, drive) if drive == inside else _slow_top(root, name, link, ov, drive)
+        if ent is None:
+            continue
+        for ch in ent.children:
+            by_path[ch.path] = ch
         entries.append(ent)
         by_path[name] = ent
     entries.sort(key=lambda x: (x.name.lower(), x.name))
-    return Classification(root=root, entries=entries, by_path=by_path, ts=time.time())
+    return Classification(root=root, entries=entries, by_path=by_path, ts=time.time(), drive=inside)
+
+
+def _slow_child(e: os.DirEntry, mk, walked: str) -> tuple[str, bool] | None:
+    """(drive, is a link) for an entry that leads onto a marked drive, found without touching it."""
+    child = f"{walked.rstrip('/')}/{e.name}"
+    if (d := mk.test(child)) is not None:
+        return d, False
+    try:
+        if not e.is_symlink():
+            return None
+    except OSError:
+        return None
+    d = slowio.reach(child, mk)[0]
+    return None if d is None else (d, True)
+
+
+# --- entries and roots on a drive marked as slow ------------------------------------------
+# Read in the drive's pool (``slowio``), never waited for here: what answered is kept SLOW_TTL seconds and
+# used by the next classification; meanwhile the entry is a name only (``no_answer``). A route that wants
+# the answer waits for ``pending()`` itself, under the pool's limit.
+
+SLOW_TTL = 60.0
+_slow_lock = threading.Lock()
+_slow_done: dict[tuple, tuple[float, object]] = {}
+_slow_jobs: dict[tuple, object] = {}   # concurrent futures still running
+
+
+def _in_pool(key: tuple, drive: str, fn, *args) -> object | None:
+    """The fresh answer of ``fn(*args)`` in ``drive``'s pool for ``key``, or None after starting it there
+    (once: a running one is not started again; a full pool starts nothing)."""
+    now = time.monotonic()
+    with _slow_lock:
+        hit = _slow_done.get(key)
+        if hit is not None and now - hit[0] < SLOW_TTL:
+            return hit[1]
+        if key in _slow_jobs:
+            return None
+
+    def job():
+        try:
+            res = fn(*args)
+        except Exception as e:   # an error there: the name only, tried again next time
+            log.info("could not read %s on the slow drive %s: %s", key[1:], drive, e)
+            res = None
+        with _slow_lock:
+            _slow_jobs.pop(key, None)
+            if res is not None:
+                _slow_done[key] = (time.monotonic(), res)
+                if len(_slow_done) > 256:
+                    _slow_done.clear()
+        with _lock:
+            _cache.pop(key[1], None)   # the root's classification takes the answer next time
+        return res
+    with _slow_lock:
+        if key in _slow_jobs:
+            return None
+        cf = slowio.submit(drive, job)
+        if cf is not None:
+            _slow_jobs[key] = cf
+    return None
+
+
+def _slow_top(root: Path, name: str, link: bool, ov: dict[str, str], drive: str) -> Entry:
+    ent = _in_pool(("top", os.fspath(root), name, tuple(sorted(ov.items()))), drive, _top, root, name, link, ov, drive)
+    if isinstance(ent, Entry):
+        return ent
+    ent = Entry(path=name, name=name, guess="folder", kind="folder", override=None, symlink=link, mtime=0.0,
+                markers=[], readme=None, claude_md=None, drive=drive, no_answer=True)
+    _apply(ent, ov.get(name), TOP_KINDS)
+    return ent
+
+
+def pending() -> list:
+    """The reads on marked drives still running (concurrent futures)."""
+    with _slow_lock:
+        return list(_slow_jobs.values())
 
 
 # --- cache ----------------------------------------------------------------------------
@@ -221,6 +323,8 @@ def clear_cache() -> None:
     with _lock:
         _cache.clear()
         _generation += 1
+    with _slow_lock:
+        _slow_done.clear()
 
 
 def generation() -> int:
@@ -249,6 +353,9 @@ def classification(root: Path | None = None) -> Classification:
     apply only to configured projects roots (each has its own, keyed by relative path)."""
     root = projects_root() if root is None else Path(root)
     key = os.fspath(root)
+    mk = slowio.marked()
+    if mk is not None and os.path.isabs(key) and (d := slowio.reach(key, mk)[0]) is not None:
+        return _slow_root(root, d)
     now = time.monotonic()
     with _lock:
         hit = _cache.get(key)
@@ -267,6 +374,23 @@ def classification(root: Path | None = None) -> Classification:
         return cls
 
 
+def _build_configured(root: Path, drive: str) -> Classification:
+    ov = None
+    conf = configured_root(root)
+    if conf is not None:
+        from . import overrides
+        ov = overrides.load(name=conf["name"])
+    return build(root, ov, inside=drive)
+
+
+def _slow_root(root: Path, drive: str) -> Classification:
+    """A root on a marked drive: classified in that drive's pool; no entries until it answers."""
+    cls = _in_pool(("root", os.fspath(root)), drive, _build_configured, root, drive)
+    if isinstance(cls, Classification):
+        return cls
+    return Classification(root=root, entries=[], by_path={}, ts=time.time(), drive=drive, no_answer=True)
+
+
 # --- D22 / D31 ------------------------------------------------------------------------
 
 def is_collection(p: Path) -> bool:
@@ -277,11 +401,20 @@ def is_collection(p: Path) -> bool:
     try:
         cls = classification(p.parent)
     except OSError:
-        return guess_is_collection(p)
+        return _guess_unless_slow(p)
     ent = cls.by_path.get(p.name)
     if ent is None or ent.parent is not None:
-        return guess_is_collection(p)
+        return _guess_unless_slow(p)
     return ent.kind == "collection"
+
+
+def _slow(p: Path | str) -> bool:
+    """``p`` leads onto a drive marked as slow (found without touching it)."""
+    return os.path.isabs(p) and slowio.drive_of(os.fspath(p)) is not None
+
+
+def _guess_unless_slow(p: Path) -> bool:
+    return False if _slow(p) else guess_is_collection(p)
 
 
 def project_of(cwd: str, root: Path | None = None) -> dict | None:
@@ -317,6 +450,8 @@ def _project_in(cwd: str, root: Path) -> dict | None:
     try:
         rel = p.relative_to(root)
     except ValueError:
+        if _slow(cwd):
+            return None
         try:
             rel = Path(os.path.realpath(cwd)).relative_to(os.path.realpath(root))
         except ValueError:
@@ -328,12 +463,12 @@ def _project_in(cwd: str, root: Path) -> dict | None:
     ent = classification(root).by_path.get(parts[0])
     if ent is None:
         try:
-            if not first.is_dir():
+            if not _slow(first) and not first.is_dir():
                 return None
         except OSError:
             return None
         return {"name": parts[0], "path": str(first)}
     if (len(parts) >= 2 and ent.kind == "collection" and not parts[1].startswith(".")
-            and (first / parts[1]).is_dir()):
+            and not _slow(first / parts[1]) and (first / parts[1]).is_dir()):
         return {"name": f"{parts[0]}/{parts[1]}", "path": str(first / parts[1])}
     return {"name": parts[0], "path": str(first)}

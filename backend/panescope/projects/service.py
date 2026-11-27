@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .. import slowio
 from ..files.paths import UnknownRoot, root_named, roots
 from . import classify, docker, git
 
@@ -93,8 +94,11 @@ def _entry_dict(e: classify.Entry, r: dict, ctx: dict, *, hidden: bool, children
         "git": ctx["git"].get(abs_path),
         "panes": ctx["panes"].get(abs_path, []),
         "procs": None if procs is None else _summary(procs.get(_proc_key(r, e.path), []), ctx["gpu_known"]),
-        "containers": docker.Containers.match(ctx["containers"], os.path.realpath(abs_path)),
+        # an entry on a marked drive is matched by its lexical path: realpath would touch the drive
+        "containers": docker.Containers.match(ctx["containers"], abs_path if e.drive else os.path.realpath(abs_path)),
     }
+    if e.no_answer:
+        d["no_answer"] = e.drive
     if e.kind == "collection" and children:
         d["children"] = [_entry_dict(c, r, ctx, hidden=hidden) for c in e.children
                          if hidden or not c.hidden]
@@ -145,20 +149,35 @@ async def _context(repos: list[str], src: Sources) -> dict:
             "containers": cont, "panes": pn}
 
 
-async def _classified() -> list[tuple[dict, classify.Classification]]:
-    rs = roots()
-    clss = await asyncio.gather(*(asyncio.to_thread(classify.classification, Path(r["path"])) for r in rs))
+async def _classified(rs: list[dict] | None = None) -> list[tuple[dict, classify.Classification]]:
+    """Every root's classification (or ``rs``'). Parts on a drive marked as slow are read in its pool
+    (``classify``): when one is still being read, the route waits for it under the pool's limit, then
+    classifies again; what has not answered by then is a name only (``no_answer``)."""
+    rs = roots() if rs is None else rs
+
+    async def once():
+        return await asyncio.gather(*(asyncio.to_thread(classify.classification, Path(r["path"])) for r in rs))
+    clss = await once()
+    if any(c.no_answer or any(e.no_answer for e in c.entries) for c in clss) and (jobs := classify.pending()):
+        await slowio.wait_all(jobs, slowio.LIMIT)
+        clss = await once()
     return list(zip(rs, clss))
+
+
+def _git_paths(r: dict, entries) -> list[str]:
+    """The entries whose git summary is read: never one on a marked drive (git there could wait without end)."""
+    return [os.path.join(r["path"], e.path) for e in entries if e.has_git and not e.drive]
 
 
 async def build_list(src: Sources, *, hidden: bool = False) -> dict:
     """All roots' entries (P19), each with ``root`` (its name); ``root`` at the top
     level stays the first root's path for older clients."""
     pairs = await _classified()
-    repos = [os.path.join(r["path"], e.path) for r, cls in pairs for e in _shown(cls, hidden) if e.has_git]
+    repos = [p for r, cls in pairs for p in _git_paths(r, _shown(cls, hidden))]
     ctx = await _context(repos, src)
     return {"ts": round(time.time(), 3), "root": pairs[0][0]["path"],
-            "roots": [{"name": r["name"], "path": r["path"]} for r, _ in pairs],
+            "roots": [{"name": r["name"], "path": r["path"], **({"no_answer": c.drive} if c.no_answer else {})}
+                      for r, c in pairs],
             "entries": [_entry_dict(e, r, ctx, hidden=hidden)
                         for r, cls in pairs for e in cls.entries if hidden or not e.hidden]}
 
@@ -170,17 +189,17 @@ async def build_detail(src: Sources, path: str, root: str | None = None) -> dict
         r = root_named(root)
     except UnknownRoot:
         raise NotFound(root) from None
-    cls = await asyncio.to_thread(classify.classification, Path(r["path"]))
+    cls = (await _classified([r]))[0][1]
     e = cls.by_path.get(path) if isinstance(path, str) else None
     if e is None:
         raise NotFound(path)
     entries = [e, *e.children] if e.kind == "collection" else [e]
     abs_path = os.path.join(r["path"], e.path)
-    ctx = await _context([os.path.join(r["path"], x.path) for x in entries if x.has_git], src)
+    ctx = await _context(_git_paths(r, entries), src)
     commits: list[dict] = []
     changes: list[dict] = []
     truncated = False
-    if e.has_git:
+    if e.has_git and not e.drive:
         det = await git.detail(abs_path)
         if "error" not in det:
             commits, changes, truncated = det["commits"], det["changes"], det["changes_truncated"]

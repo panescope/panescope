@@ -21,7 +21,7 @@ import secrets
 import threading
 from pathlib import Path
 
-from .. import config
+from .. import config, slowio
 from ..files.paths import PathError, root_named, roots, validate_rel
 
 log = logging.getLogger("panescope.projects.overrides")
@@ -133,7 +133,8 @@ def set_override(rel: str, kind: str, *, path: Path | None = None, root: Path | 
         kept = {}
         for k, v in sorted(ov.items()):
             try:
-                if (root / k).is_dir():
+                # one on a drive marked as slow is kept unchecked: the check would touch the drive
+                if (os.path.isabs(root) and slowio.drive_of(os.fspath(root / k))) or (root / k).is_dir():
                     kept[k] = v
             except OSError:
                 pass

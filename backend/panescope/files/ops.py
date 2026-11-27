@@ -181,7 +181,20 @@ def entry_of(path: str, name: str) -> dict[str, Any]:
     return out
 
 
-def list_dir(rel: str) -> dict[str, Any]:
+@dataclass
+class SlowChildren:
+    """A listing of a folder some of whose entries lead onto a drive marked as slow (a mount point of it, a
+    link into it): those were not touched. The caller describes them in that drive's pool
+    (:func:`describe`) and ends the listing with :func:`list_finish`."""
+    rel: str
+    path: str
+    keys: list[tuple[int, str, str]]
+    slow: list[tuple[str, str, bool, str]]   # (name, marked drive, is a link, the path its walk reached)
+
+
+def list_dir(rel: str, mk: Any = None, real: str | None = None) -> dict[str, Any] | SlowChildren:
+    """The folder's entries. With ``mk`` (``slowio.Marked``) and the folder's ``real`` path, an entry that
+    leads onto a marked drive is left untouched, and a :class:`SlowChildren` is returned when there is one."""
     _valid(rel)
     p = os.fspath(resolve(rel))
     try:
@@ -191,9 +204,13 @@ def list_dir(rel: str) -> dict[str, Any]:
     if not stat_mod.S_ISDIR(st.st_mode):
         raise FileOpError(422, "not a directory")
     keys: list[tuple[int, str, str]] = []
+    slow: list[tuple[str, str, bool, str]] = []
     try:
         with os.scandir(p) as it:
             for de in it:
+                if mk is not None and (hit := _slow_child(de, mk, real or p)) is not None:
+                    slow.append((de.name, *hit))
+                    continue
                 try:
                     is_dir = de.is_dir()  # follows links: a link to a dir sorts with the dirs
                 except OSError:
@@ -201,15 +218,91 @@ def list_dir(rel: str) -> dict[str, Any]:
                 keys.append((0 if is_dir else 1, de.name.casefold(), de.name))
     except OSError as e:
         raise _os_error(e) from None
+    if slow:
+        return SlowChildren(rel, p, keys, slow)
+    return list_finish(SlowChildren(rel, p, keys, []), {})
+
+
+def _slow_child(de: os.DirEntry, mk: Any, real: str) -> tuple[str, bool, str] | None:
+    """(drive, is a link, path reached) when the entry leads onto a marked drive: by its path's text (a mount
+    point of the drive), else, for a link, by its walk (``slowio.reach``). The entry's own type comes from
+    the folder's listing; a link is read with ``lstat`` and ``readlink`` only."""
+    from .. import slowio
+    child = f"{real.rstrip('/')}/{de.name}"
+    if (d := mk.test(child)) is not None:
+        return d, False, child
+    try:
+        if not de.is_symlink():
+            return None
+    except OSError:
+        return None
+    d, reached = slowio.reach(child, mk)
+    return None if d is None else (d, True, reached)
+
+
+def describe(path: str, names: list[str]) -> dict[str, tuple[bool, dict[str, Any]]]:
+    """``{name: (sorts as a folder, entry)}`` for entries of the folder ``path`` (run in their drive's pool)."""
+    out: dict[str, tuple[bool, dict[str, Any]]] = {}
+    for name in names:
+        p = os.path.join(path, name)
+        try:
+            is_dir = stat_mod.S_ISDIR(os.stat(p).st_mode)
+        except OSError:
+            is_dir = False
+        try:
+            out[name] = (is_dir, entry_of(p, name))
+        except OSError:
+            continue  # vanished meanwhile
+    return out
+
+
+def _no_answer_entry(path: str, name: str, drive: str, link: bool, reached: str) -> dict[str, Any]:
+    """The entry of a mount point or link whose drive did not answer: nothing on that drive is touched (a
+    link is read where it lies); ``no_answer`` names the drive."""
+    out: dict[str, Any] = {"name": name, "type": "dir", "size": None, "mtime": None, "mode": "",
+                           "hidden": name.startswith("."), "no_answer": drive}
+    if link:
+        lst = os.lstat(path)
+        try:
+            target = os.readlink(path)
+        except OSError:
+            target = ""
+        out.update(type="symlink", size=lst.st_size, mtime=lst.st_mtime, mode=stat_mod.filemode(lst.st_mode)[1:],
+                   target=target, target_type="other", outside=not _inside(reached))
+    return out
+
+
+def list_finish(part: SlowChildren, described: dict[str, tuple[bool, dict[str, Any]] | None]) -> dict[str, Any]:
+    """The listing from ``part``, with ``described`` (by :func:`describe`, or ``None`` for a drive that did
+    not answer) for its slow entries."""
+    keys = list(part.keys)
+    known: dict[str, dict[str, Any]] = {}
+    for name, drive, link, reached in part.slow:
+        got = described.get(name)
+        if got is None and name not in described:
+            continue  # vanished meanwhile
+        if got is None:
+            try:
+                e = _no_answer_entry(os.path.join(part.path, name), name, drive, link, reached)
+            except OSError:
+                continue
+            is_dir = e["type"] == "dir"
+        else:
+            is_dir, e = got
+        known[name] = e
+        keys.append((0 if is_dir else 1, name.casefold(), name))
     keys.sort()
     truncated = len(keys) > LIST_MAX
     entries = []
     for _, _, name in keys[:LIST_MAX]:
+        if name in known:
+            entries.append(known[name])
+            continue
         try:
-            entries.append(entry_of(os.path.join(p, name), name))
+            entries.append(entry_of(os.path.join(part.path, name), name))
         except OSError:
             continue  # vanished meanwhile
-    return {"path": rel, "real": _real_if_differs(rel, os.path.realpath(p)), "entries": entries,
+    return {"path": part.rel, "real": _real_if_differs(part.rel, os.path.realpath(part.path)), "entries": entries,
             "truncated": truncated}
 
 
@@ -310,6 +403,13 @@ def download_info(rel: str) -> tuple[str, int]:
     return p, st.st_size
 
 
+def download_open(rel: str) -> tuple[int, os.stat_result]:
+    """``/download`` on a drive marked as slow: the open file itself (served from the descriptor, never the
+    path again); the caller closes it."""
+    _valid(rel)
+    return _open_regular(os.fspath(resolve(rel)))
+
+
 def open_input(rel: str, limit: int) -> tuple[int, os.stat_result]:
     """An open regular file for a converter (the same confinement as ``/download``) of at most
     ``limit`` bytes; the caller closes the descriptor."""
@@ -324,18 +424,25 @@ def open_input(rel: str, limit: int) -> tuple[int, os.stat_result]:
 def raw_info(rel: str) -> tuple[str, str]:
     """(path, media type) for ``/raw`` (D56, widened): images ≤ 20 MiB, and video and audio of
     any size, by extension only (never sniffed)."""
+    fd, _st, media = raw_open(rel)
+    os.close(fd)
+    return os.fspath(resolve(rel)), media
+
+
+def raw_open(rel: str) -> tuple[int, os.stat_result, str]:
+    """``/raw``'s checks, and the open file with its media type (the caller closes it)."""
     _valid(rel)
     ext = os.path.splitext(last_component(rel))[1].lower() if rel else ""
     image = RAW_TYPES.get(ext)
     media = image or RAW_MEDIA_TYPES.get(ext)
-    p = os.fspath(resolve(rel))
-    fd, st = _open_regular(p)
-    os.close(fd)
+    fd, st = _open_regular(os.fspath(resolve(rel)))
+    if media is None or (image and st.st_size > RAW_MAX):
+        os.close(fd)
     if media is None:
         raise FileOpError(415, "not an image, video or audio file")
     if image and st.st_size > RAW_MAX:
         raise FileOpError(413, f"image larger than {RAW_MAX} bytes; download it instead")
-    return p, media
+    return fd, st, media
 
 
 # --- atomic writes (D53) ------------------------------------------------------------------

@@ -31,7 +31,7 @@ from typing import Any, Callable, Protocol
 
 import psutil
 
-from .. import config
+from .. import config, slowio
 from ..aio import wait_event
 from ..files.paths import projects_root
 from ..projects import classify as _classify
@@ -406,6 +406,8 @@ def branch_of(cwd: str, stop: Path = HOME.parent) -> str | None:
     if not cwd:
         return None
     p = Path(cwd)
+    if p.is_absolute() and slowio.drive_of(cwd) is not None:
+        return None   # a drive marked as slow: its .git is not looked for (it could wait without end)
     for d in (p, *p.parents):
         if d == stop or d == d.parent:
             break

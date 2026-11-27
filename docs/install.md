@@ -257,6 +257,14 @@ service, these processes run in a scope of their own (`systemd-run --user --scop
 service does not wait for a stuck one. Without a user manager they stay inside the service: a stop then waits
 for a stuck process until systemd's stop timeout (90 seconds by default) and the stop is reported as failed.
 
+The Files and Projects pages and a new session's folder work on a marked drive too, but every read or change
+there runs in a few threads of its own (four per drive), with a limit of 10 seconds. When the drive does not
+answer in time, the request answers `503` with `{"detail": "the drive does not answer", "why": "no-answer",
+"drive": "/mnt/share"}` and the panel goes on; a link from elsewhere into the drive counts as the drive, and an
+entry on it in an ordinary folder's listing is shown by name only (`no_answer`). A change that passed the limit
+may still be finished by the drive later: it is written to the audit log with `"outcome": "unknown"`. Git
+status is not read for projects on a marked drive.
+
 **Netdata and a marked drive.** Netdata's disk-space collector asks every mount in turn, so a drive that hangs
 stops the disk-space numbers of all disks. Tell Netdata to leave a marked drive alone: in `netdata.conf`, section
 `[plugin:proc:diskspace]`, add the drive to `exclude space metrics on paths` (for `/mnt/share`: `/mnt/share

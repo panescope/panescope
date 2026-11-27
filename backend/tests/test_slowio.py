@@ -1,0 +1,169 @@
+"""The limited pool for drives marked as slow (``panescope/slowio.py``): where a path leads, found without
+touching the drive, and the pool's limit and bound."""
+import asyncio
+import os
+import threading
+import time
+
+import pytest
+
+from panescope import slowio
+from panescope.storage import mounts
+from tests.slowfake import HungDrive
+
+
+def marked(*paths: str, text: str = "") -> slowio.Marked:
+    return slowio.Marked(mounts.slow_test(list(paths), text), tuple(mounts.slow_roots(list(paths), text)))
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    t = os.path.realpath(tmp_path)
+    drive = f"{t}/drive"
+    os.makedirs(f"{drive}/in/deep")
+    os.makedirs(f"{t}/home/work")
+    os.symlink(f"{drive}/in", f"{t}/home/abs")               # absolute link into the drive
+    os.symlink("../drive/in", f"{t}/home/rel")               # relative link into the drive
+    os.symlink("abs", f"{t}/home/chain")                     # a link to a link into it
+    os.symlink("work", f"{t}/home/plain")                    # a link that stays out
+    os.symlink("loop", f"{t}/home/loop")                     # a link to itself
+    hang = HungDrive(drive).install(monkeypatch)
+    hang.hung = True   # anything that touches the drive would wait (and fail the test by its time)
+    yield t, drive, hang
+    hang.end()
+
+
+@pytest.mark.parametrize("path,hit", [
+    ("drive", True), ("drive/in/deep", True), ("home/abs", True), ("home/abs/deep/x", True),
+    ("home/rel/deep", True), ("home/chain", True), ("home/work/../abs", True), ("home/plain", False),
+    ("home/plain/x", False), ("home/missing/x", False), ("home/loop", False), ("home/work/../../drive", True),
+])
+def test_reach_finds_the_drive_without_touching_it(tree, path, hit):
+    t, drive, hang = tree
+    got, _ = slowio.reach(f"{t}/{path}", marked(drive))
+    assert (got == drive) is hit
+    assert hang.calls == []
+
+
+def test_reach_gives_the_real_path(tree):
+    t, drive, _ = tree
+    assert slowio.reach(f"{t}/home/plain", marked(drive)) == (None, f"{t}/home/work")
+    assert slowio.reach(f"{t}/home/rel/deep", marked(drive)) == (drive, f"{drive}/in/deep")
+    assert slowio.reach(f"{t}/home/nope/a", marked(drive)) == (None, f"{t}/home/nope/a")
+
+
+def test_below_finds_a_drive_mounted_under_a_folder(tree):
+    t, drive, _ = tree
+    mk = marked(drive)
+    assert mk.below(t) == drive and mk.below("/") == drive and mk.below(drive) == drive
+    assert mk.below(f"{t}/home") is None and mk.below(f"{t}/dri") is None
+
+
+def test_marked_follows_the_config(monkeypatch, tmp_path):
+    monkeypatch.delenv("PANESCOPE_STORAGE_SLOW", raising=False)
+    assert slowio.marked() is None and slowio.drive_of("/anything") is None
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", f"{tmp_path}/d")
+    assert slowio.marked().test(f"{tmp_path}/d/x") == f"{tmp_path}/d"
+
+
+# --- the pool -------------------------------------------------------------------------------------
+
+@pytest.fixture
+def pool(monkeypatch):
+    monkeypatch.setattr(slowio, "LIMIT", 0.3)
+    gate = threading.Event()
+    drive = f"/fake-drive-{os.getpid()}-{time.monotonic_ns()}"
+    yield drive, gate
+    gate.set()
+
+
+def test_limit_answers_no_answer_and_keeps_the_bound(pool):
+    drive, gate = pool
+    running = []
+
+    def stuck():
+        running.append(threading.current_thread().name)
+        gate.wait(10)
+        return "late"
+
+    async def main():
+        t = time.monotonic()
+        got = await asyncio.gather(*(slowio.run(drive, stuck) for _ in range(slowio.WORKERS + 3)),
+                                   return_exceptions=True)
+        return got, time.monotonic() - t
+    got, dt = asyncio.run(main())
+    assert all(isinstance(g, slowio.NoAnswer) and g.drive == drive for g in got)
+    assert dt < 0.3 + 1.0
+    assert len(running) == slowio.WORKERS and all(n.startswith("panescope-slow") for n in running)
+
+    async def again():
+        t = time.monotonic()
+        with pytest.raises(slowio.NoAnswer):
+            await slowio.run(drive, lambda: "x")
+        return time.monotonic() - t
+    assert asyncio.run(again()) < 0.1   # every thread stuck: refused at once
+    gate.set()
+    end = time.monotonic() + 3
+    while slowio.pool_for(drive).busy and time.monotonic() < end:
+        time.sleep(0.01)
+    assert asyncio.run(slowio.run(drive, lambda: "back")) == "back"
+
+
+def test_a_free_thread_is_waited_for_within_the_limit(pool, monkeypatch):
+    drive, gate = pool
+    monkeypatch.setattr(slowio, "LIMIT", 2.0)
+
+    async def main():
+        busy = [asyncio.ensure_future(slowio.run(drive, time.sleep, 0.2)) for _ in range(slowio.WORKERS)]
+        await asyncio.sleep(0.05)
+        r = await slowio.run(drive, lambda: "after")   # waits for one of them, then runs
+        await asyncio.gather(*busy)
+        return r
+    assert asyncio.run(main()) == "after"
+
+
+def test_a_late_result_is_discarded_in_the_pool(pool):
+    drive, gate = pool
+    seen = []
+
+    def slow_open():
+        gate.wait(10)
+        return 42
+
+    async def main():
+        with pytest.raises(slowio.NoAnswer):
+            await slowio.run(drive, slow_open, discard=lambda r: seen.append((r, threading.current_thread().name)))
+    asyncio.run(main())
+    assert seen == []
+    gate.set()
+    end = time.monotonic() + 3
+    while not seen and time.monotonic() < end:
+        time.sleep(0.01)
+    assert seen and seen[0][0] == 42 and seen[0][1].startswith("panescope-slow")
+
+
+def test_errors_come_back_to_the_caller(pool):
+    drive, _ = pool
+
+    def bad():
+        raise FileNotFoundError("gone")
+    with pytest.raises(FileNotFoundError):
+        asyncio.run(slowio.run(drive, bad))
+
+
+def test_later_runs_once_a_thread_is_free(pool):
+    drive, gate = pool
+    done = threading.Event()
+    futs = [slowio.submit(drive, gate.wait, 10) for _ in range(slowio.WORKERS)]
+    assert all(f is not None for f in futs) and slowio.submit(drive, lambda: 1) is None
+    slowio.later(drive, done.set)
+    assert not done.wait(0.2)
+    gate.set()
+    assert done.wait(3)
+
+
+def test_close_on_an_ordinary_drive_is_at_once(tmp_path):
+    fd = os.open(tmp_path, os.O_RDONLY)
+    slowio.close(fd, None)
+    with pytest.raises(OSError):
+        os.fstat(fd)
