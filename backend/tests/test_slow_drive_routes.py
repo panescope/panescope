@@ -532,3 +532,70 @@ def test_a_projects_root_on_the_drive_is_not_touched_for_a_folder_elsewhere(env,
         got, dt = timed(fn)
         assert got is None and dt < AT_ONCE, (got, dt)
     assert not hang.calls, hang.calls
+
+
+# --- the collection guess one level below an ordinary folder: a child that leads onto the drive ------
+
+def _below(tmp_path, hang):
+    """A root of ordinary folders whose children lead onto the drive: ``lone`` has only that child, ``mixed``
+    has it beside an ordinary project, ``marked`` has a README that is a link to a file on the drive."""
+    root = tmp_path / "below"
+    for d in ("lone", "mixed/ok", "marked"):
+        (root / d).mkdir(parents=True)
+    (root / "mixed" / "ok" / "README.md").write_text("# ok\n")
+    for d in ("lone", "mixed"):
+        (root / d / "inner").symlink_to(os.path.join(hang.path, "data"))   # data has a README: a project
+    (root / "marked" / "README.md").symlink_to(os.path.join(hang.path, "data", "README.md"))
+    return root
+
+
+def test_classification_does_not_touch_a_child_that_leads_onto_the_drive(env, tmp_path):
+    """Such a child is a folder by its name, of unknown content: ``lone`` stays a folder, ``mixed`` a collection
+    that lists it as a folder on the drive, ``marked`` a project whose README is not picked."""
+    from panescope.projects import classify
+    _, hang, _ = env
+    root = _below(tmp_path, hang)
+    classify.clear_cache()
+    hang.calls.clear()
+    hang.hung = True
+    cls, dt = timed(lambda: classify.classification(root))
+    assert dt < AT_ONCE and not hang.calls, (dt, hang.calls)
+    by = cls.by_path
+    assert by["lone"].guess == "folder" and by["marked"].guess == "project"
+    assert by["marked"].markers == ["README.md"] and by["marked"].readme is None
+    assert by["mixed"].guess == "collection" and [c.name for c in by["mixed"].children] == ["inner", "ok"]
+    inner = by["mixed/inner"]
+    assert (inner.kind, inner.markers, inner.symlink, inner.drive, inner.mtime) == ("folder", [], True, hang.path, 0)
+    assert by["mixed/ok"].kind == "project" and by["mixed/ok"].drive is None
+    got, dt = timed(lambda: [classify.guess_is_collection(root / d) for d in ("lone", "mixed", "marked")])
+    assert got == [False, True, False] and dt < AT_ONCE and not hang.calls, (got, dt, hang.calls)
+
+
+def test_the_guess_follows_the_child_as_before_when_nothing_is_marked(env, tmp_path, monkeypatch):
+    from panescope.projects import classify
+    _, hang, _ = env
+    root = _below(tmp_path, hang)
+    monkeypatch.delenv("PANESCOPE_STORAGE_SLOW")
+    classify.clear_cache()
+    assert classify.guess_is_collection(root / "lone")
+    by = classify.classification(root).by_path
+    assert by["lone"].guess == "collection" and by["mixed/inner"].kind == "project"
+    assert by["marked"].readme == "marked/README.md"
+
+
+def test_a_process_project_beside_a_child_that_leads_onto_the_drive(env, tmp_path):
+    """The process list's guess (``project_for`` from an argv path) classifies ``<home>/<user>/Projects``: a
+    project folder there with a link onto the drive is guessed without touching it."""
+    from panescope.procs import scan
+    from panescope.projects import classify
+    _, hang, _ = env
+    p = tmp_path / "homes" / "u" / "Projects" / "p"
+    (p / "zz").mkdir(parents=True)
+    (p / "ok").mkdir()
+    (p / "ok" / "README.md").write_text("# ok\n")
+    (p / "inner").symlink_to(os.path.join(hang.path, "data"))
+    classify.clear_cache()
+    hang.calls.clear()
+    hang.hung = True
+    got, dt = timed(lambda: scan.project_for(None, ["python", f"{p}/zz/f.py"], home_base=str(tmp_path / "homes")))
+    assert got == ("p/zz", True) and dt < AT_ONCE and not hang.calls, (got, dt, hang.calls)

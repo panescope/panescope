@@ -81,16 +81,31 @@ class Classification:
 
 # --- scanning -------------------------------------------------------------------------
 
-def _scan_dir(p: Path) -> tuple[list[str], list[str]]:
-    """(names of marker entries, non-dot child dir names) of ``p``; ([], []) on errors."""
+def _scan_dir(p: Path, inside: str | None = None) -> tuple[list[str], list[str], dict[str, tuple[str, bool]]]:
+    """(names of marker entries, non-dot child dir names, the children that lead onto a drive marked as slow
+    other than ``inside``: {name: (drive, is a link)}) of ``p``; ([], [], {}) on errors. Such a child is never
+    touched (found by ``slowio.reach``, as ``build`` finds its entries): a folder by its name, of unknown content
+    (no markers of its own), a marker if its name is one. ``p`` itself on such a drive: not touched, ([], [], {})."""
     markers: list[str] = []
     dirs: list[str] = []
+    slow: dict[str, tuple[str, bool]] = {}
+    mk = slowio.marked()
+    walked = None
+    if mk is not None:
+        hit, walked = slowio.reach(os.path.abspath(p), mk)
+        if hit is not None and hit != inside:
+            return markers, dirs, slow
     try:
         with os.scandir(p) as it:
             for e in it:
                 n = e.name
                 if n in _MARKER_SET or n.startswith("README"):
                     markers.append(n)
+                if walked is not None and (hit := _slow_child(e, mk, walked)) is not None and hit[0] != inside:
+                    slow[n] = hit
+                    if not n.startswith("."):
+                        dirs.append(n)
+                    continue
                 if not n.startswith("."):
                     try:
                         if e.is_dir():
@@ -99,7 +114,7 @@ def _scan_dir(p: Path) -> tuple[list[str], list[str]]:
                         pass
     except OSError:
         pass
-    return markers, dirs
+    return markers, dirs, slow
 
 
 def _sorted_markers(names: list[str]) -> list[str]:
@@ -117,17 +132,20 @@ def has_marker(p: Path) -> bool:
 
 def guess_is_collection(p: Path) -> bool:
     """The pure guess: no marker itself, ≥ 1 non-dot child dir with a marker."""
-    markers, dirs = _scan_dir(p)
+    markers, dirs, slow = _scan_dir(p)
     if markers:
         return False
-    return any(has_marker(p / d) for d in dirs)
+    return any(has_marker(p / d) for d in dirs if d not in slow)
 
 
-def _pick(names: list[str], order: tuple[str, ...], p: Path, prefix: str | None = None) -> str | None:
+def _pick(names: list[str], order: tuple[str, ...], p: Path, prefix: str | None = None,
+          skip=()) -> str | None:
     cands = [n for n in order if n in names]
     if prefix:
         cands += sorted(n for n in names if n.startswith(prefix) and n not in order)
     for n in cands:
+        if n in skip:   # leads onto a drive marked as slow: never looked at
+            continue
         try:
             if (p / n).is_file():
                 return n
@@ -144,10 +162,10 @@ def _mtime(p: Path) -> float:
 
 
 def _entry(root: Path, rel: str, name: str, markers: list[str], guess: str, *,
-           symlink: bool, parent: str | None = None) -> Entry:
+           symlink: bool, parent: str | None = None, skip=()) -> Entry:
     p = root / rel
-    readme = _pick(markers, README_ORDER, p, prefix="README")
-    claude = _pick(markers, ("CLAUDE.md", "AGENTS.md"), p)
+    readme = _pick(markers, README_ORDER, p, prefix="README", skip=skip)
+    claude = _pick(markers, ("CLAUDE.md", "AGENTS.md"), p, skip=skip)
     return Entry(path=rel, name=name, guess=guess, kind=guess, override=None, symlink=symlink,
                  mtime=_mtime(p), markers=_sorted_markers(markers),
                  readme=f"{rel}/{readme}" if readme else None,
@@ -164,24 +182,31 @@ def _is_link(p: Path) -> bool:
 def _top(root: Path, name: str, link: bool, ov: dict[str, str], drive: str | None = None) -> Entry:
     """One top-level entry with its children (touches the entry's folder)."""
     p = root / name
-    markers, dirs = _scan_dir(p)
-    child_markers = {} if markers and ov.get(name) != "collection" else {
-        d: _scan_dir(p / d)[0] for d in dirs}
+    markers, dirs, slow = _scan_dir(p, drive)
+    kids = {} if markers and ov.get(name) != "collection" else {
+        d: ([], [], {}) if d in slow else _scan_dir(p / d, drive) for d in dirs}
+    child_markers = {d: k[0] for d, k in kids.items()}
     if markers:
         guess = "project"
     elif any(child_markers.values()):
         guess = "collection"
     else:
         guess = "folder"
-    ent = _entry(root, name, name, markers, guess, symlink=link)
+    ent = _entry(root, name, name, markers, guess, symlink=link, skip=slow)
     ent.drive = drive
     _apply(ent, ov.get(name), TOP_KINDS)
     if ent.kind == "collection":
         for d in sorted(dirs, key=lambda s: (s.lower(), s)):
             rel = f"{name}/{d}"
+            if d in slow:   # a name only: never touched here
+                ch = Entry(path=rel, name=d, guess="folder", kind="folder", override=None, symlink=slow[d][1],
+                           mtime=0.0, markers=[], readme=None, claude_md=None, parent=name, drive=slow[d][0])
+                _apply(ch, ov.get(rel), CHILD_KINDS)
+                ent.children.append(ch)
+                continue
             cm = child_markers.get(d, [])
             ch = _entry(root, rel, d, cm, "project" if cm else "folder",
-                        symlink=_is_link(p / d), parent=name)
+                        symlink=_is_link(p / d), parent=name, skip=kids.get(d, ([], [], {}))[2])
             ch.drive = drive
             _apply(ch, ov.get(rel), CHILD_KINDS)
             ent.children.append(ch)
