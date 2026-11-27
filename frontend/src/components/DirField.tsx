@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { api } from "../api/client";
+import { api, noAnswerDrive } from "../api/client";
 
 const DEBOUNCE_MS = 150;
 const RELEASE_MS = 1000;
@@ -24,7 +24,8 @@ export function DirField({
   empty: string[];
 }) {
   const id = useId();
-  const [dirs, setDirs] = useState<{ for: string; list: string[] }>({ for: "", list: [] });
+  // drive: the typed folder is on a drive that does not answer (a 503 naming it)
+  const [dirs, setDirs] = useState<{ for: string; list: string[]; drive?: string | null }>({ for: "", list: [] });
   const [active, setActive] = useState(-1);
   const [open, setOpen] = useState(false);
   // A press elsewhere (Cancel, Create) closes the list on its way down; the list's room is kept, hidden,
@@ -78,7 +79,7 @@ export function DirField({
     const t = setTimeout(() => {
       api.sessionDirs(typed).then(
         (r) => n === seq.current && setDirs({ for: typed, list: Array.isArray(r?.dirs) ? r.dirs : [] }),
-        () => n === seq.current && setDirs({ for: typed, list: [] }),
+        (e) => n === seq.current && setDirs({ for: typed, list: [], drive: noAnswerDrive(e) }),
       );
     }, DEBOUNCE_MS);
     return () => clearTimeout(t);
@@ -137,6 +138,11 @@ export function DirField({
         autoCorrect="off"
         spellCheck={false}
       />
+      {typed && dirs.for === typed && dirs.drive && (
+        <p className="mt-1 text-xs text-red-600 dark:text-red-400" role="status">
+          The drive {dirs.drive} does not answer: no folder suggestions.
+        </p>
+      )}
       {kept && <ul aria-hidden="true" data-testid="dir-list-kept" className={LIST_CLASS + " invisible"}>{offers.map((p) => <li key={p} className="truncate px-2 py-1.5">{p}</li>)}</ul>}
       {shown && (
         <ul

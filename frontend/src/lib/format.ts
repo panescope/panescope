@@ -31,6 +31,16 @@ export function formatAge(seconds: number | null | undefined): string {
   return `${Math.floor(s / 86400)}d`;
 }
 
+/** A Unix time as the clock ("14:02") when it is today, else with the date ("Nov 25, 14:02"). */
+export function clockTime(ts: number, now = Date.now() / 1000): string {
+  const d = new Date(ts * 1000);
+  const hm = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date(now * 1000).toDateString() ? hm : `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${hm}`;
+}
+
+/** "14:02 (2h ago)": since when something holds. */
+export const sinceText = (ts: number, now = Date.now() / 1000) => `${clockTime(ts, now)} (${formatAge(now - ts)} ago)`;
+
 // The backend user's home (P25), set from /api/instance; null until known.
 let HOME: string | null = null;
 export function setHome(home: string | null | undefined): void {

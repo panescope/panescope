@@ -3,7 +3,7 @@
 // same-origin fetches (the browser sends Origin) with a JSON body (D24); the
 // upload is an XHR with application/octet-stream for progress (D54). A 409 is a
 // typed result, not an exception string.
-import { ApiError, getJson, looksLikeSignIn, postJson, readJson } from "./client";
+import { ApiError, errorText, getJson, looksLikeSignIn, noAnswerDrive, postJson, readJson } from "./client";
 import { urlRoot } from "../lib/roots";
 import { transport } from "./transport";
 
@@ -15,9 +15,10 @@ export type Entry = {
   target_type?: "file" | "dir" | "other" | "missing"; // symlink: what it points to
   outside?: boolean; // symlink: its real path is outside the root
   size: number | null; // bytes (lstat for links, stat for files); null for dirs
-  mtime: number; // unix seconds (float)
+  mtime: number | null; // unix seconds (float); null when its drive did not answer
   mode: string; // "rw-r--r--"
   hidden: boolean; // name starts with "."
+  no_answer?: string; // the drive (marked as slow) that did not answer: the entry is a name only
 };
 export type FileVersion = { version: string; size: number; mtime: number };
 export type TextFile = FileVersion & {
@@ -170,6 +171,7 @@ export const filesApi = {
 
 /** Human text for a file-route error status (D51–D56). */
 export function fileErrorText(e: unknown): string {
+  if (noAnswerDrive(e)) return errorText(e);
   if (e instanceof ApiError) {
     switch (e.status) {
       case 403:

@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import type { Catalog } from "../../api/system";
 import { formatBytes } from "../../lib/format";
 import { Chart } from "./Chart";
-import { formatValue, lastValue, latest, ROLE, sumSeries, toPlot, type Plot, type PlotOpts } from "./chartModel";
+import { formatValue, lastValue, latest, ROLE, staleText, sumSeries, toPlot, type Plot, type PlotOpts } from "./chartModel";
 import { useCharts, useRange, type ChartsState } from "./data";
 import { Grid, Section } from "./Section";
 import { Sparkline } from "./Sparkline";
@@ -25,6 +25,7 @@ function useChartProps(st: ChartsState) {
     loading: st.loading,
     error: (id && st.errors[id]) || (st.error && !(id && st.charts[id]) ? st.error : null),
     onZoom: zoom,
+    stale: staleText(id ? st.charts[id] : undefined),
   });
 }
 
@@ -77,7 +78,8 @@ function OverviewBody({ cat, active, width }: { cat: Catalog; active: boolean; w
   const usedNow = lastValue(ramUsed);
   const net = c[cat.system.net] ? toPlot(c[cat.system.net]!) : null;
   const root = cat.mounts.find((m) => m.mount === "/");
-  const rootPct = root && root.total ? (root.used / root.total) * 100 : null;
+  const rootStale = staleText(root);
+  const rootPct = root && root.total && !rootStale ? (root.used / root.total) * 100 : null;
   const tileCols = width >= 1180 ? 7 : width >= 900 ? 4 : width >= 560 ? 3 : 2;
   return (
     <>
@@ -123,7 +125,7 @@ function OverviewBody({ cat, active, width }: { cat: Catalog; active: boolean; w
         <Tile
           label="Root disk"
           value={rootPct != null ? formatValue("percent", rootPct) : "—"}
-          sub={root ? `${formatBytes(root.avail)} free of ${formatBytes(root.total)}` : "no root mount"}
+          sub={rootStale ?? (root ? `${formatBytes(root.avail)} free of ${formatBytes(root.total)}` : "no root mount")}
           tone={rootPct != null && rootPct >= 95 ? "crit" : rootPct != null && rootPct >= 90 ? "warn" : undefined}
         />
         <Tile
@@ -247,20 +249,28 @@ export function DisksSection({ cat }: { cat: Catalog }) {
 }
 
 function MountRow({ m }: { m: Catalog["mounts"][number] }) {
+  const stale = staleText(m);
   const pct = m.total ? (m.used / m.total) * 100 : 0;
-  const tone = pct >= 95 ? "bg-red-600" : pct >= 90 ? "bg-amber-500" : "bg-sky-600 dark:bg-sky-500";
+  // numbers that stopped are shown grey, the latest value as "no data since …", never as current
+  const tone = stale ? "bg-slate-400 dark:bg-slate-600" : pct >= 95 ? "bg-red-600" : pct >= 90 ? "bg-amber-500" : "bg-sky-600 dark:bg-sky-500";
+  const lane = m.source === "lane";
   return (
     <div className="min-w-0 py-1.5">
       <div className="flex items-baseline gap-2 text-sm">
-        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={m.mount}>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={lane ? `${m.mount}: a slow drive, sizes from its own probe` : m.mount}>
           {m.mount}
+          {lane && <span className="ml-1.5 rounded bg-slate-100 px-1 font-sans text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">slow</span>}
         </span>
-        <span className="shrink-0 text-xs tabular-nums text-slate-500">
-          {formatBytes(m.avail)} free / {formatBytes(m.total)}
-        </span>
-        <span className={"w-10 shrink-0 text-right text-xs font-semibold tabular-nums " + (pct >= 90 ? "text-amber-700 dark:text-amber-400" : "")}>{Math.round(pct)}%</span>
+        {stale ? (
+          <span className="shrink-0 text-xs font-medium text-amber-700 dark:text-amber-400">{stale}</span>
+        ) : (
+          <span className="shrink-0 text-xs tabular-nums text-slate-500">
+            {formatBytes(m.avail)} free / {formatBytes(m.total)}
+          </span>
+        )}
+        <span className={"w-10 shrink-0 text-right text-xs font-semibold tabular-nums " + (stale ? "text-slate-400" : pct >= 90 ? "text-amber-700 dark:text-amber-400" : "")}>{m.total ? `${Math.round(pct)}%` : "—"}</span>
       </div>
-      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={`${m.mount} used`}>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={`${m.mount} used${stale ? `, ${stale}` : ""}`}>
         <div className={"h-full rounded-full " + tone} style={{ width: `${Math.min(100, pct)}%` }} />
       </div>
     </div>

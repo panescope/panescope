@@ -1,10 +1,12 @@
 // Fake Storage backend for ?mock=1:
-// five mounts (one scan running with moving progress, one queued, a cancelled
-// last scan, the weekly offsite disk /media/offsite absent and skipped), deep trees with every
-// NodeKind (dir, file, other_dirs, small_files, denied, mount, docker virtual),
+// eight mounts (one scan running with moving progress, one queued, a cancelled
+// last scan, the weekly offsite disk /media/offsite absent and skipped, the USB disk that stopped
+// answering and stalled its scan; three drives marked as slow: /mnt/nas in a partial scan,
+// /mnt/archive not answering in the middle of one, /mnt/backup not mounted), deep trees with every
+// NodeKind (dir, file, other_dirs, small_files, denied, mount, docker virtual, gave_up),
 // compare deltas + removed entries, and per-folder trend points.
-import type { Mount, Scan, ScanState, TreeNode, TreeResponse } from "../api/storage";
-import { MOUNTS as SYS_MOUNTS } from "./system";
+import type { Mount, Scan, ScanState, SlowInfo, TreeNode, TreeResponse } from "../api/storage";
+import { LANE, MOUNTS as SYS_MOUNTS } from "./system";
 
 const GiB = 1024 ** 3;
 const T0 = Math.floor(Date.now() / 1000);
@@ -28,7 +30,7 @@ const h01 = (s: string) => {
 
 type Spec = {
   n: string;
-  k?: "d" | "f" | "m" | "x"; // dir (default), file, mount, denied
+  k?: "d" | "f" | "m" | "x" | "g"; // dir (default), file, mount, denied, gave up (a slow drive's folder that hung)
   s?: number; // file size in GiB (before scaling)
   c?: Spec[];
   od?: [count: number, gib: number, files: number];
@@ -38,6 +40,7 @@ const D = (n: string, c: Spec[] = [], extra: Partial<Spec> = {}): Spec => ({ n, 
 const F = (n: string, s: number): Spec => ({ n, k: "f", s });
 const M = (n: string): Spec => ({ n, k: "m" });
 const X = (n: string): Spec => ({ n, k: "x" });
+const G = (n: string): Spec => ({ n, k: "g" });
 
 const runs = (n: number, base: number) =>
   Array.from({ length: n }, (_, i) =>
@@ -114,6 +117,24 @@ const OFFSITE: Spec = D("/media/offsite", [
   D("restic", [D("data", [], { od: [256, 1400, 290_000] }), D("index", [], { sf: [210, 0.7] }), D("snapshots", [], { sf: [48, 0.0001] }), F("config", 0.0000001)]),
 ]);
 
+// /mnt/nas: a network share marked as slow; its last round gave up on two folders.
+const NAS: Spec = D("/mnt/nas", [
+  D("lab", [D("recordings", [], { od: [340, 2100, 96_000] }), G("cam-07"), D("exports", [], { sf: [800, 40] })]),
+  D("shared", [D("papers", [], { sf: [2400, 18] }), D("courses", [], { od: [60, 310, 41_000] })]),
+  G("old-backups"),
+  D("home", [D("alice", [], { sf: [900, 22] }), D("bob", [], { sf: [700, 14] })]),
+]);
+
+// /mnt/archive: a slow archive disk, marked; it stopped answering in the middle of a round.
+const ARCHIVE: Spec = D("/mnt/archive", [
+  D("projects-2019-2023", [], { od: [210, 2400, 1_200_000] }),
+  D("raw", [D("2024", [], { od: [365, 1600, 380_000] })]),
+  D("vm-images", [F("lab-template.qcow2", 120), F("build-runner.qcow2", 64)]),
+]);
+
+// /mnt/backup: a marked drive that is not mounted now; its tree is from the last time it was.
+const BACKUP: Spec = D("/mnt/backup", [D("borg", [D("data", [], { od: [128, 900, 120_000] })])]);
+
 // ---------------------------------------------------------------- build
 
 type Raw = Omit<TreeNode, "children" | "delta" | "has_children"> & { children: Raw[] };
@@ -125,6 +146,7 @@ function build(spec: Spec, parent: string | null, scale: number, now: number): R
   if (k === "f") return { name: spec.n, path, kind: "file", size: Math.round((spec.s ?? 0) * GiB * scale), files: 1, dirs: 0, mtime: mt(path), children: [] };
   if (k === "x") return { name: spec.n, path, kind: "denied", size: null, files: null, dirs: null, mtime: null, children: [] };
   if (k === "m") return { name: spec.n, path, kind: "mount", size: 0, files: 0, dirs: 0, mtime: mt(path), children: [] };
+  if (k === "g") return { name: spec.n, path, kind: "gave_up", size: null, files: null, dirs: null, mtime: null, children: [] };
   const children = (spec.c ?? []).map((c) => build(c, path, scale, now));
   if (spec.od) children.push({ name: "other_dirs", path: null, kind: "other_dirs", size: Math.round(spec.od[1] * GiB * scale), files: spec.od[2], dirs: spec.od[0], mtime: mt(path + "#od"), count: spec.od[0], children: [] });
   if (spec.sf && spec.sf[0] > 0) children.push({ name: "small_files", path: null, kind: "small_files", size: Math.round(spec.sf[1] * GiB * scale), files: spec.sf[0], dirs: 0, mtime: mt(path + "#sf"), count: spec.sf[0], children: [] });
@@ -174,7 +196,7 @@ function dockerChildren(): Raw[] {
 
 type MockMount = {
   mount: string;
-  schedule: "daily" | "weekly";
+  schedule: Mount["schedule"];
   present: boolean;
   spec: Spec;
   scannedFrac: number; // of df used
@@ -184,6 +206,9 @@ type MockMount = {
   last_ok: Scan | null;
   scan: ScanState;
   target?: number; // files at which a running scan finishes
+  silent_since?: number | null;
+  suggest_slow?: boolean;
+  slow?: SlowInfo; // a marked drive: what the lane stored
 };
 
 const slugOf = (m: string) => (m === "/" ? "root" : m.replace(/\//g, "_"));
@@ -191,6 +216,9 @@ let nextScanId = 900;
 
 function dfOf(m: MockMount): Mount["df"] {
   if (!m.present) return null;
+  const l = LANE.find(([x]) => x === m.mount);
+  if (l) return { total: l[1], used: Math.round(l[1] * l[2]), free: Math.round(l[1] * (1 - l[2])) }; // the lane's last probe
+  if (m.silent_since) return null; // statvfs does not answer
   const s = SYS_MOUNTS.find(([x]) => x === m.mount);
   const total = s ? s[1] : 2e12;
   const frac = s ? s[2] : 0.5;
@@ -254,11 +282,31 @@ function createMounts(): MockMount[] {
   offsite.last_ok = offsiteOk;
   offsite.last = scanOf(offsite, { started: at4(0), status: "skipped", reason: "absent: /media/offsite is not a mount point", finished: at4(0), wall_s: 0, cpu_s: 0, scanned: null, files: null, dirs: null, df_used: null, df_total: null, unaccounted: null });
 
+  // /mnt/usb stopped answering 40 minutes ago, and its nightly scan stalled on it.
+  lab.silent_since = T0 - 40 * 60;
+  lab.suggest_slow = true;
+  lab.last = scanOf(lab, { started: at4(0), status: "failed", reason: "stalled: no progress for 10 minutes", finished: at4(0) + 640, wall_s: 640, cpu_s: 1, scanned: null, files: null, dirs: null, unaccounted: null });
+
+  // The drives marked as slow, each in its own state.
+  const lane = (over: Partial<SlowInfo>): SlowInfo => ({ state: "idle", answered: T0 - 30, silent_since: null, sizes_at: T0 - 240, next_round: null, next_at: null, hung_in_row: 0, stuck: false, outcome: null, outcome_at: null, round: null, ...over });
+  const nas = makeMount("/mnt/nas", NAS, { scannedFrac: 0.97, schedule: "slow" });
+  nas.last_ok = nas.last = scanOf(nas, { started: T0 - 26 * 3600, finished: T0 - 23 * 3600, wall_s: 3 * 3600, cpu_s: 210, reason: "gave up on 2 folders" });
+  nas.slow = lane({ state: "reading", round: { started: T0 - 1500, level: 3, read: 1204, left: 310, gave_up: 0, parts: 41 } });
+  nas.scan = { state: "running", started: T0 - 1500, dirs: 1204, files: 0, bytes: 0, path: "/mnt/nas/lab/recordings", by: "schedule" };
+  const archive = makeMount("/mnt/archive", ARCHIVE, { scannedFrac: 0.99, schedule: "slow", silent_since: T0 - 2 * 3600 });
+  archive.last_ok = archive.last = scanOf(archive, { started: at4(2), wall_s: 5400, cpu_s: 300, finished: at4(2) + 5400 });
+  archive.slow = lane({ state: "not answering", answered: T0 - 2 * 3600 - 60, silent_since: T0 - 2 * 3600, sizes_at: T0 - 2 * 3600 - 60, hung_in_row: 1, outcome: "gave up on /mnt/archive/raw/2023", outcome_at: T0 - 2 * 3600, round: { started: T0 - 3 * 3600, level: 2, read: 380, left: 1900, gave_up: 1, parts: 12 } });
+  archive.scan = { state: "running", started: T0 - 3 * 3600, dirs: 380, files: 0, bytes: 0, path: "/mnt/archive/raw", by: "schedule" };
+  const backup = makeMount("/mnt/backup", BACKUP, { scannedFrac: 1, schedule: "slow", present: false });
+  backup.tree = build(BACKUP, null, 1, T0 - 9 * DAY);
+  backup.last_ok = backup.last = scanOf(backup, { started: T0 - 9 * DAY, wall_s: 7200, cpu_s: 90, finished: T0 - 9 * DAY + 7200 });
+  backup.slow = lane({ state: "not mounted", answered: null, sizes_at: null, next_round: T0 + 20 * 3600 });
+
   // A running manual rescan of /scratch with moving progress, "/" queued after it.
   scratch.scan = { state: "running", started: T0 - 95, dirs: 3100, files: 820_000, bytes: Math.round(0.4e12), path: "/scratch/hf-cache/datasets/librispeech/train-clean-360/shard_00412.arrow", by: "mock@example.com" };
   scratch.target = scratch.tree!.files! + 4000;
   root.scan = { state: "queued", position: 1, by: "schedule" };
-  return [root, scratch, data, lab, offsite];
+  return [root, scratch, data, lab, offsite, nas, archive, backup];
 }
 
 // ---------------------------------------------------------------- tree API
@@ -342,7 +390,7 @@ export function createStorageMock() {
     const now = Date.now() / 1000;
     const dt = Math.min(10, now - lastTick);
     lastTick = now;
-    const run = mounts.find((m) => m.scan.state === "running");
+    const run = mounts.find((m) => m.scan.state === "running" && m.schedule !== "slow");
     if (run && run.scan.state === "running") {
       const s = run.scan;
       const rate = 26_000 + 14_000 * Math.sin(now / 7);
@@ -357,8 +405,20 @@ export function createStorageMock() {
         run.scan = { state: "idle" };
       }
     }
-    if (!mounts.some((m) => m.scan.state === "running")) {
-      const q = mounts.filter((m) => m.scan.state === "queued").sort((a, b) => (a.scan as { position: number }).position - (b.scan as { position: number }).position);
+    // the slow drive in its round: parts with a pause between them, the list of folders shrinking
+    for (const m of mounts) {
+      const r = m.slow?.round;
+      if (!r || m.slow!.state === "not answering") continue;
+      const k = Math.floor((now - T0) / 10);
+      m.slow!.state = k % 3 === 2 ? "pausing" : "reading";
+      r.read = 1204 + Math.floor((now - T0) / 2);
+      r.left = Math.max(12, 310 - Math.floor((now - T0) / 3));
+      r.level = r.left > 120 ? 3 : 4;
+      r.gave_up = now - T0 > 40 ? 1 : 0;
+      if (m.scan.state === "running") m.scan.dirs = r.read;
+    }
+    if (!mounts.some((m) => m.scan.state === "running" && m.schedule !== "slow")) {
+      const q = mounts.filter((m) => m.scan.state === "queued" && m.schedule !== "slow").sort((a, b) => (a.scan as { position: number }).position - (b.scan as { position: number }).position);
       const next = q[0];
       if (next && next.scan.state === "queued") {
         next.target = (next.tree?.files ?? 1_000_000) * 0.25 + 1_500_000;
@@ -371,7 +431,11 @@ export function createStorageMock() {
   }
 
   function apiMount(m: MockMount): Mount {
-    return { mount: m.mount, slug: slugOf(m.mount), schedule: m.schedule, present: m.present, df: dfOf(m), last: m.last, last_ok: m.last_ok, scan: m.scan, netdata_chart: SYS_MOUNTS.some(([x]) => x === m.mount) ? `disk_space.${m.mount}` : null };
+    return {
+      mount: m.mount, slug: slugOf(m.mount), schedule: m.schedule, present: m.present, df: dfOf(m), last: m.last, last_ok: m.last_ok, scan: m.scan,
+      netdata_chart: SYS_MOUNTS.some(([x]) => x === m.mount) ? `disk_space.${m.mount}` : null,
+      silent_since: m.silent_since ?? null, suggest_slow: !!m.suggest_slow, slow: m.slow ?? null,
+    };
   }
 
   return {
@@ -435,6 +499,7 @@ export function createStorageMock() {
         if (!m) return json(422, { detail: [{ loc: ["body", "mount"], msg: "unknown mount" }] });
         if (m.scan.state !== "idle") return json(409, { detail: `${m.mount} is already ${m.scan.state}` });
         if (!m.present) return json(409, { detail: `${m.mount} is not attached` });
+        if (m.slow?.round) return json(409, { detail: `${m.mount} is already running` });
         const position = mounts.filter((x) => x.scan.state !== "idle").length;
         m.scan = { state: "queued", position, by: "mock@example.com" };
         tick();

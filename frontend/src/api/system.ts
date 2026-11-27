@@ -12,8 +12,9 @@ export type Catalog = {
     mem_total: number;
     charts: { util: string; mem: string; temp: string; power: string };
   }[];
-  disks: { id: string; label: string }[];
-  mounts: { id: string; mount: string; total: number; used: number; avail: number }[];
+  disks: ({ id: string; label: string } & Freshness)[];
+  /** source "lane": a drive marked as slow, its sizes from the lane's last probe (id "lane:<mount>"). */
+  mounts: ({ id: string; mount: string; total: number; used: number; avail: number; source?: "netdata" | "lane" } & Freshness)[];
   ifaces: { id: string; name: string }[];
   containers: { name: string; state: string; charts: { cpu?: string; mem?: string; net?: string; io?: string } }[];
   users: { name: string; charts: { cpu: string; mem: string; io: string } }[];
@@ -30,7 +31,11 @@ export type ChartData = {
   update_every: number;
   after: number;
   before: number;
-};
+} & Freshness;
+
+/** How old the numbers are (absent from older backends): `updated` the Unix time of the last value (null:
+ *  unknown, or never collected when `stale`), `stale` when none came for several collection intervals. */
+export type Freshness = { updated?: number | null; stale?: boolean };
 
 export type DataResult = { charts: Record<string, ChartData>; errors: Record<string, string> };
 

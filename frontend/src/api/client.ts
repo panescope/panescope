@@ -12,10 +12,21 @@ export class ApiError extends Error {
     readonly kind: "auth" | "unreachable" | "http" | "network",
     /** Machine-readable reason from ``{"detail": {"code": …}}`` (e.g. ``tmux_unsupported``, P22). */
     readonly code: string | null = null,
+    /** The drive (marked as slow) that did not answer: a 503 ``{"why": "no-answer", "drive": …}``. */
+    readonly drive: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/** The drive of a "the drive does not answer" error, else null. */
+export const noAnswerDrive = (e: unknown): string | null => (e instanceof ApiError ? e.drive : null);
+
+/** The drive named by an error body ``{"why": "no-answer", "drive": "/mnt/x"}``. */
+function driveOf(body: unknown): string | null {
+  const b = body as { why?: unknown; drive?: unknown } | null;
+  return b && typeof b === "object" && b.why === "no-answer" && typeof b.drive === "string" ? b.drive : null;
 }
 
 function detailText(detail: unknown): string | null {
@@ -55,7 +66,7 @@ async function backendDetail(r: Response): Promise<ApiError | null> {
     if (!body || typeof body !== "object" || body.detail === undefined) return null;
     const d = body.detail;
     const code = d && typeof d === "object" && "code" in d ? String((d as { code: unknown }).code) : null;
-    return new ApiError(detailText(d) ?? `HTTP ${r.status}`, r.status, "http", code);
+    return new ApiError(detailText(d) ?? `HTTP ${r.status}`, r.status, "http", code, driveOf(body));
   } catch {
     return null;
   }
@@ -151,6 +162,8 @@ export const api = {
 };
 
 export function errorText(e: unknown): string {
+  const drive = noAnswerDrive(e);
+  if (drive) return `The drive ${drive} does not answer. Try again later.`;
   if (e instanceof ApiError) {
     const pre =
       e.status === 409 ? "Conflict: " : e.status === 422 ? "Invalid: " : e.status === 403 ? "Forbidden: " : e.status === 404 ? "Not found: " : "";

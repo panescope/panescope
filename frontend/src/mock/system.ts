@@ -72,6 +72,16 @@ export const MOUNTS: [string, number, number][] = [
   ["/srv/data", 16e12, 0.74],
   ["/mnt/usb", 0.5e12, 0.96],
 ];
+// The USB disk (sda on /mnt/usb) stopped answering 40 minutes ago: Netdata's numbers for it stopped then.
+const STOP = T0 - 40 * 60;
+const STOPPED = new Set(["disk.sda", "disk_space./mnt/usb"]);
+const fresh = (id: string) => (STOPPED.has(id) ? { updated: STOP, stale: true } : { updated: T0, stale: false });
+// Drives marked as slow ([storage] slow): Netdata leaves them alone, their row comes from the lane's last
+// size probe. [mount, total, used fraction, seconds since the probe, does not answer]
+export const LANE: [string, number, number, number, boolean][] = [
+  ["/mnt/archive", 8e12, 0.62, 2 * 3600 + 60, true],
+  ["/mnt/nas", 12e12, 0.41, 240, false],
+];
 const IFACES = ["eth0", "eth1"]; // the interfaces Netdata labels "real"; docker0 and bridges are not charted by default
 
 export function mockCatalog(): Catalog {
@@ -85,8 +95,11 @@ export function mockCatalog(): Catalog {
       mem_total: 48 * GiB,
       charts: { util: gpu(u, "gpu_utilization"), mem: gpu(u, "frame_buffer_memory_usage"), temp: gpu(u, "temperature"), power: gpu(u, "power_draw") },
     })),
-    disks: DISKS.map(([id, label]) => ({ id, label })),
-    mounts: MOUNTS.map(([m, total, f]) => ({ id: `disk_space.${m}`, mount: m, total, used: Math.round(total * f), avail: Math.round(total * (1 - f)) })),
+    disks: DISKS.map(([id, label]) => ({ id, label, ...fresh(id) })),
+    mounts: [
+      ...MOUNTS.map(([m, total, f]) => ({ id: `disk_space.${m}`, mount: m, total, used: Math.round(total * f), avail: Math.round(total * (1 - f)), source: "netdata" as const, ...fresh(`disk_space.${m}`) })),
+      ...LANE.map(([m, total, f, ago, silent]) => ({ id: `lane:${m}`, mount: m, total, used: Math.round(total * f), avail: Math.round(total * (1 - f)), source: "lane" as const, updated: T0 - ago, stale: silent })),
+    ].sort((a, b) => a.mount.localeCompare(b.mount)),
     ifaces: IFACES.map((n) => ({ id: `net.${n}`, name: n })),
     containers: CONTAINERS.map(([name, state]) => ({
       name,
@@ -248,9 +261,11 @@ function chartData(id: string, spec: Spec, a: number, b: number, points: number)
   for (let t = start; t <= b; t += step) {
     // The recorder only "started" 40 days ago in the mock: older ranges come back empty.
     if (t < T0 - 40 * 86400) continue;
+    if (STOPPED.has(id) && t > STOP) break; // its numbers stopped arriving
     data.push([t, ...spec.gen(t).map((v) => Math.round(v * 1000) / 1000)]);
   }
-  return { id, title: `${spec.title} (${id})`, units: spec.units, labels: spec.labels, data, update_every: step, after: data[0]?.[0] ?? a, before: data[data.length - 1]?.[0] ?? b };
+  const age = STOPPED.has(id) ? { updated: STOP, stale: true } : { updated: Math.floor(Date.now() / 1000), stale: false };
+  return { id, title: `${spec.title} (${id})`, units: spec.units, labels: spec.labels, data, update_every: step, after: data[0]?.[0] ?? a, before: data[data.length - 1]?.[0] ?? b, ...age };
 }
 
 // ---------------------------------------------------------------- alarms

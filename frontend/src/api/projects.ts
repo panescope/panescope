@@ -41,11 +41,12 @@ export type ProjectEntry = {
   procs: ProcSummary | null; // null = recorder/LiveTop unavailable
   containers: ContainerLink[];
   children?: ProjectEntry[]; // collections only
+  no_answer?: string; // the drive (marked as slow) that did not answer: the entry is a name only
 };
 export type ProjectsList = {
   ts: number;
   root: string; // absolute path of the first root
-  roots: { name: string; path: string }[]; // P19; the first is the default
+  roots: { name: string; path: string; no_answer?: string }[]; // P19; the first is the default; no_answer: its drive, no entries
   entries: ProjectEntry[]; // every root's entries
 };
 export type ProjectDetail = ProjectEntry & {

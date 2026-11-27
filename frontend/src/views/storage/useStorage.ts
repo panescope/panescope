@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText } from "../../api/client";
 import { storageApi, type Mount, type MountsResponse, type TreeResponse, type TrendPoint } from "../../api/storage";
-import { systemApi } from "../../api/system";
+import { systemApi, type Freshness } from "../../api/system";
 import { toPlot } from "../system/chartModel";
 import { useTabVisible } from "../system/data";
 import { pollMs, type Compare } from "./storageModel";
@@ -95,11 +95,14 @@ const SPARK_DAYS = 30;
 const SPARK_POINTS = 90;
 const SPARK_MS = 30 * 60_000;
 
+/** A mount's 30-day usage line, and how old its last value is (Netdata's `updated`/`stale`). */
+export type Spark = { values: (number | null)[] } & Freshness;
+
 /** Netdata disk_space.<mount> "used" over 30 days, bytes, keyed by chart id. */
-export function useUsageSparks(mounts: Mount[] | null): Record<string, (number | null)[]> {
+export function useUsageSparks(mounts: Mount[] | null): Record<string, Spark> {
   const ids = (mounts ?? []).map((m) => m.netdata_chart).filter((x): x is string => !!x);
   const key = ids.join(",");
-  const [out, setOut] = useState<Record<string, (number | null)[]>>({});
+  const [out, setOut] = useState<Record<string, Spark>>({});
   const visible = useTabVisible();
   useEffect(() => {
     if (!key || !visible) return;
@@ -109,10 +112,10 @@ export function useUsageSparks(mounts: Mount[] | null): Record<string, (number |
       try {
         const r = await systemApi.data(key.split(","), { after: -SPARK_DAYS * 86400, before: 0, points: SPARK_POINTS });
         if (stop) return;
-        const next: Record<string, (number | null)[]> = {};
+        const next: Record<string, Spark> = {};
         for (const [id, cd] of Object.entries(r.charts)) {
           const p = toPlot(cd, { keep: ["used"] });
-          if (p.series[0]) next[id] = p.series[0].values;
+          if (p.series[0]) next[id] = { values: p.series[0].values, updated: cd.updated, stale: cd.stale };
         }
         setOut(next);
       } catch {

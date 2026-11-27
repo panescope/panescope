@@ -57,12 +57,17 @@ export function FileList({ dir, entries, selected, now, onOpen, onAction }: Prop
                     </Badge>
                   )}
                   {e.target_type === "missing" && <Badge tone="bad">broken</Badge>}
+                  {e.no_answer && (
+                    <Badge tone="bad" title={`The drive ${e.no_answer} does not answer: only the name is known`}>
+                      does not answer
+                    </Badge>
+                  )}
                 </span>
                 {e.type === "symlink" && e.target && <span className="block truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">→ {e.target}</span>}
               </span>
               <span className="w-[4.5rem] shrink-0 text-right text-xs tabular-nums text-slate-600 dark:text-slate-400">{e.type === "dir" || e.size == null ? "" : formatBytes(e.size)}</span>
-              <span className="w-9 shrink-0 text-right text-[11px] tabular-nums text-slate-500" title={new Date(e.mtime * 1000).toLocaleString()}>
-                {formatAge(now - e.mtime)}
+              <span className="w-9 shrink-0 text-right text-[11px] tabular-nums text-slate-500" title={e.mtime == null ? undefined : new Date(e.mtime * 1000).toLocaleString()}>
+                {e.mtime == null ? "" : formatAge(now - e.mtime)}
               </span>
             </button>
             <Menu label={`Actions for ${e.name}`} button={<MoreVertical size={16} />}>

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInstance } from "../../state/instance";
 import { LayoutDashboard, List, Trash2, X } from "lucide-react";
 import { errorText } from "../../api/client";
-import { storageApi, type Mount, type TreeResponse } from "../../api/storage";
+import { storageApi, type Mount, type TreeNode, type TreeResponse } from "../../api/storage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatAge, formatBytes } from "../../lib/format";
 import { setQuery, useSearch } from "../../router";
@@ -15,7 +15,7 @@ import { DrillList } from "./DrillList";
 import { FolderTrend } from "./FolderTrend";
 import { MountCard } from "./MountCard";
 import Treemap from "./Treemap";
-import { COMPARES, defaultMount, formatCount, parseStorageQuery, SORTS, storageQuery, type Compare, type SortKey, type StorageState } from "./storageModel";
+import { COMPARES, defaultMount, formatCount, gaveUpBelow, parseStorageQuery, SORTS, storageQuery, type Compare, type SortKey, type StorageState } from "./storageModel";
 import { useMounts, useTree, useTrend, useUsageSparks } from "./useStorage";
 
 
@@ -188,6 +188,17 @@ export default function StorageView() {
   );
 }
 
+/** Folders the scan gave up on have no size, so no tile: they are named under the treemap. */
+function GaveUpNote({ node }: { node: TreeNode }) {
+  const g = gaveUpBelow(node);
+  if (!g.length) return null;
+  return (
+    <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+      Not drawn, size unknown (the drive did not answer): {g.map((n) => <span key={n.path ?? n.name} className="mr-1.5 font-mono" title={n.path ?? undefined}>{n.name}</span>)}
+    </p>
+  );
+}
+
 type BrowseProps = {
   mount: Mount;
   st: StorageState;
@@ -313,6 +324,7 @@ function Browse({ mount, st, tree, trend, wide, now, mounts, onGo, onMount, upda
               <div className={"min-w-0 p-2 " + (wide ? "border-l border-slate-200 dark:border-slate-800" : "")}>
                 <div className={wide ? "sticky top-16" : ""}>
                   <Treemap node={node} onDrill={onGo} height={wide ? 560 : 440} />
+                  <GaveUpNote node={node} />
                 </div>
               </div>
             )}

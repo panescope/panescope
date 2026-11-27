@@ -11,13 +11,37 @@ export type ScanState =
 export type Mount = {
   mount: string;
   slug: string;
-  schedule: "daily" | "weekly";
+  schedule: "daily" | "weekly" | "slow"; // slow: marked in [storage] slow, scanned in parts by its own lane
   present: boolean; // mounted (mountinfo) now
-  df: { total: number; used: number; free: number } | null; // statvfs, null if absent
+  df: { total: number; used: number; free: number } | null; // statvfs (a slow drive: its last probe), null if absent
   last: Scan | null; // last scan of any status
   last_ok: Scan | null; // last successful scan
-  scan: ScanState;
+  scan: ScanState; // a slow drive's round is "running" between its parts too
   netdata_chart: string | null; // "disk_space./mnt/sdb" if in the catalog
+  /** Since when the drive does not answer (null while it answers); absent from older backends. */
+  silent_since?: number | null;
+  /** The card suggests marking the drive as slow (it does not answer, or its last scan stalled). */
+  suggest_slow?: boolean;
+  /** What the slow-drive lane stored, for a marked drive only (null otherwise). */
+  slow?: SlowInfo | null;
+};
+
+/** A partial scan in progress: the depth being read (0 = the mount), folders read, left, given up. */
+export type SlowRound = { started: number; level: number | null; read: number; left: number; gave_up: number; parts: number };
+
+export type SlowInfo = {
+  /** reading | joining | pausing | waiting | not answering | not mounted | idle */
+  state: string;
+  answered: number | null;
+  silent_since: number | null;
+  sizes_at: number | null; // when `df` was measured
+  next_round: number | null; // when no round is in progress
+  next_at: number | null;
+  hung_in_row: number;
+  stuck: boolean; // a process from an earlier part or probe is still stuck on the drive
+  outcome: string | null;
+  outcome_at: number | null;
+  round: SlowRound | null;
 };
 
 export type ScanStatus = "ok" | "failed" | "cancelled" | "skipped" | "running";
@@ -42,7 +66,8 @@ export type Scan = {
   unaccounted: number | null;
 };
 
-export type NodeKind = "dir" | "file" | "other_dirs" | "small_files" | "denied" | "mount" | "virtual";
+/** gave_up: a slow drive's folder whose read hung; size unknown. */
+export type NodeKind = "dir" | "file" | "other_dirs" | "small_files" | "denied" | "mount" | "virtual" | "gave_up";
 
 export type TreeNode = {
   name: string;

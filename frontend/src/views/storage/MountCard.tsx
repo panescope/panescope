@@ -2,13 +2,50 @@
 // unaccounted · reserved · free, 30-day Netdata usage sparkline, last scan or
 // live progress, Rescan / Cancel.
 import { useRef } from "react";
-import { LoaderCircle, RefreshCw, Unplug, X } from "lucide-react";
-import type { Mount } from "../../api/storage";
+import { CircleAlert, LoaderCircle, Pause, RefreshCw, Unplug, X } from "lucide-react";
+import type { Mount, SlowRound } from "../../api/storage";
 import { formatAge, formatBytes } from "../../lib/format";
 import { useShell } from "../../shell";
-import { PALETTE } from "../system/chartModel";
+import { PALETTE, staleText } from "../system/chartModel";
 import { Sparkline } from "../system/Sparkline";
-import { formatCount, formatDuration, isActive, mountSegments, scanRate, SEGMENT_LABEL, type SegmentKey } from "./storageModel";
+import { formatCount, formatDuration, isActive, mountNotice, mountSegments, roundText, scanRate, SEGMENT_LABEL, sizesAgeText, slowPhase, type Notice, type SegmentKey } from "./storageModel";
+import type { Spark } from "./useStorage";
+
+const NOTICE_TONE: Record<Notice["tone"], string> = {
+  bad: "bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-200",
+  info: "bg-sky-50 text-sky-900 dark:bg-sky-950/50 dark:text-sky-200",
+  muted: "bg-slate-100 text-slate-600 dark:bg-slate-800/70 dark:text-slate-300",
+};
+
+function NoticeBox({ n }: { n: Notice }) {
+  const Icon = n.tone === "muted" ? Unplug : CircleAlert;
+  return (
+    <div className={"mt-2 flex items-start gap-2 rounded-md px-2 py-1.5 text-xs " + NOTICE_TONE[n.tone]} role={n.tone === "bad" ? "status" : undefined}>
+      <Icon size={14} className="mt-px shrink-0" />
+      <span className="min-w-0">
+        <b className="font-semibold">{n.title}</b>
+        {n.text && <span className="block opacity-90">{n.text}</span>}
+      </span>
+    </div>
+  );
+}
+
+/** A marked drive's partial scan: what the lane does now, level, folders read and left, gave up. */
+function RoundLine({ r, state, now }: { r: SlowRound; state: string; now: number }) {
+  const reading = state === "reading" || state === "joining";
+  const phase = slowPhase(state);
+  return (
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-x-2 text-slate-700 dark:text-slate-200">
+        {reading ? <LoaderCircle size={13} className="shrink-0 animate-spin text-sky-600 dark:text-sky-400" /> : <Pause size={13} className="shrink-0 text-slate-500" />}
+        <span className="font-medium">Partial scan</span>
+        {phase && <span className={state === "not answering" ? "text-red-700 dark:text-red-300" : "text-slate-500 dark:text-slate-400"}>{phase}</span>}
+        <span className="tabular-nums text-slate-500 dark:text-slate-400">{formatDuration(now - r.started)}</span>
+      </div>
+      <div className={"mt-0.5 tabular-nums " + (r.gave_up ? "text-amber-700 dark:text-amber-400" : "")}>{roundText(r)}</div>
+    </div>
+  );
+}
 
 /** Segment colours: palette blue for what the scan saw, violet for docker, amber for the gap. */
 export function segmentColor(key: SegmentKey, dark: boolean): string {
@@ -78,7 +115,7 @@ type Props = {
   m: Mount;
   selected: boolean;
   compact: boolean;
-  spark: (number | null)[] | undefined;
+  spark: Spark | undefined;
   now: number;
   busy: boolean;
   onSelect: () => void;
@@ -98,8 +135,14 @@ export function trimSpark(values: (number | null)[] | undefined, days = 30): { v
 }
 
 export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, onSelect, onRescan, onCancel }: Props) {
-  const sp = trimSpark(rawSpark);
+  const sp = trimSpark(rawSpark?.values);
   const spark = sp?.values;
+  // the line stays (it is history), its label says when the numbers stopped
+  const sparkStale = staleText(rawSpark, now);
+  const sparkLabel = sparkStale ?? sp?.label;
+  const notice = mountNotice(m, now);
+  const marked = m.schedule === "slow";
+  const age = sizesAgeText(m, now);
   const { dark, narrow } = useShell();
   const seg = mountSegments(m);
   const s = m.scan;
@@ -132,13 +175,18 @@ export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, on
         <button className="min-w-0 flex-1 text-left" onClick={onSelect} aria-pressed={selected} title={`Browse ${m.mount}`}>
           <div className="flex min-w-0 items-baseline gap-1.5">
             <span className="truncate font-mono text-sm font-semibold">{m.mount}</span>
-            {m.schedule === "weekly" && <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">weekly</span>}
+            {m.schedule !== "daily" && (
+              <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400" title={marked ? "Marked as slow: scanned in small parts, the panel never waits for it" : undefined}>
+                {m.schedule}
+              </span>
+            )}
             {seg && <span className={"ml-auto shrink-0 text-sm font-semibold tabular-nums " + pctTone}>{Math.round(seg.pct)}%</span>}
           </div>
           <div className="mt-0.5 truncate text-xs tabular-nums text-slate-500 dark:text-slate-400">
             {seg ? (
               <>
                 {formatBytes(seg.used)} of {formatBytes(seg.total)} · <span className="text-slate-700 dark:text-slate-200">{formatBytes(m.df!.free)} free</span>
+                {age && !narrow && <> · {age}</>}
               </>
             ) : absent ? (
               "not mounted"
@@ -146,11 +194,12 @@ export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, on
               "no size info"
             )}
           </div>
+          {age && narrow && seg && <div className="text-[11px] text-slate-500 dark:text-slate-400">sizes {age}</div>}
         </button>
         {!compact && !narrow && spark && spark.some((v) => v != null) && (
-          <div className="w-20 shrink-0 pt-0.5" title={`Used space, last ${sp?.label ?? "30 d"} (Netdata)`}>
+          <div className="w-20 shrink-0 pt-0.5" title={`Used space, last ${sp?.label ?? "30 d"} (Netdata)${sparkStale ? `: ${sparkStale}` : ""}`}>
             <Sparkline values={spark} width={80} height={28} color={0} fit />
-            <div className="text-right text-[10px] leading-none text-slate-400">{sp?.label}</div>
+            <div className={"text-right text-[10px] leading-none " + (sparkStale ? "leading-tight text-amber-700 dark:text-amber-400" : "text-slate-400")}>{sparkLabel}</div>
           </div>
         )}
         {active ? (
@@ -171,7 +220,7 @@ export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, on
         )}
       </div>
 
-      {absent ? (
+      {absent && marked ? null : absent ? (
         <div className="mt-2 flex items-center gap-2 rounded-md bg-slate-100 px-2 py-1.5 text-xs text-slate-600 dark:bg-slate-800/70 dark:text-slate-300">
           <Unplug size={14} className="shrink-0" />
           <span className="min-w-0">
@@ -184,6 +233,7 @@ export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, on
           <SegmentBar m={m} dark={dark} />
         </div>
       )}
+      {notice && <NoticeBox n={notice} />}
       {!compact && !absent && (
         <div className="mt-1.5">
           <Legend m={m} dark={dark} />
@@ -191,7 +241,7 @@ export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, on
       )}
       {!compact && narrow && spark && spark.some((v) => v != null) && (
         <div className="mt-1.5 flex items-center gap-2" title={`Used space, last ${sp?.label ?? "30 d"} (Netdata)`}>
-          <span className="shrink-0 text-[10px] text-slate-400">used, {sp?.label}</span>
+          <span className={"shrink-0 text-[10px] " + (sparkStale ? "text-amber-700 dark:text-amber-400" : "text-slate-400")}>{sparkStale ?? `used, ${sp?.label}`}</span>
           <div className="min-w-0 flex-1">
             <Sparkline values={spark} width={300} height={22} color={0} fluid fit />
           </div>
@@ -199,7 +249,9 @@ export function MountCard({ m, selected, compact, spark: rawSpark, now, busy, on
       )}
 
       <div className="mt-1.5 min-w-0 text-xs text-slate-500 dark:text-slate-400">
-        {s.state === "running" ? (
+        {marked && m.slow?.round ? (
+          <RoundLine r={m.slow.round} state={m.slow.state} now={now} />
+        ) : s.state === "running" ? (
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 text-slate-700 dark:text-slate-200">
               <LoaderCircle size={13} className="shrink-0 animate-spin text-sky-600 dark:text-sky-400" />
@@ -244,6 +296,8 @@ function LastScanLine({ m, now, compact }: { m: Mount; now: number; compact: boo
         <span>No successful scan</span>
       )}
       {!compact && ok?.denied ? <span className="whitespace-nowrap text-amber-700 dark:text-amber-400">{formatCount(ok.denied)} {ok.denied === 1 ? "dir" : "dirs"} no access</span> : null}
+      {!compact && ok?.reason ? <span className="whitespace-nowrap text-amber-700 dark:text-amber-400">{ok.reason}</span> : null}
+      {!compact && m.slow?.next_round ? <span className="whitespace-nowrap">next scan in {formatAge(m.slow.next_round - now)}</span> : null}
       {failed && (
         <span className={"min-w-0 " + (last.status === "failed" ? "text-red-600 dark:text-red-400" : "text-slate-600 dark:text-slate-300")}>
           last {last.status} {formatAge(now - last.started)} ago{last.reason && !compact ? `: ${last.reason}` : ""}

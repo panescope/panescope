@@ -618,6 +618,10 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
   function json(status: number, body: unknown): Response {
     return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   }
+  // ~/Projects/nas-share is a drive marked as slow that does not answer (as in the projects mock)
+  const SLOW_DRIVE = `${HOME}/Projects/nas-share`;
+  const onSlowDrive = (p: string) => p === SLOW_DRIVE || p.startsWith(SLOW_DRIVE + "/");
+  const noAnswer = () => json(503, { detail: "the drive does not answer", why: "no-answer", drive: SLOW_DRIVE });
 
   const system = createSystemMock();
   const storage = createStorageMock();
@@ -677,11 +681,12 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
     if (method === "GET" && p === "/api/sessions") return json(200, snapshotOf([srv]));
     if (method === "GET" && p === "/api/sessions/dirs") {
       // the new-session dialog's folders: a small invented tree under the home folder
-      const tree: Record<string, string[]> = { "": ["Projects", "data", "notes"], "/Projects": ["api", "notebooks", "webapp"], "/Projects/webapp": ["src", "tests"] };
+      const tree: Record<string, string[]> = { "": ["Projects", "data", "notes"], "/Projects": ["api", "nas-share", "notebooks", "webapp"], "/Projects/webapp": ["src", "tests"] };
       const t = url.searchParams.get("path") ?? "";
       const cut = t.lastIndexOf("/") + 1;
       const [base, start] = [t.slice(0, cut), t.slice(cut)];
       const key = base.replace(/^~/, HOME).replace(/\/+$/, "");
+      if (onSlowDrive(key)) return noAnswer();
       const names = key === HOME || key.startsWith(HOME + "/") ? tree[key.slice(HOME.length)] ?? [] : [];
       return json(200, { dirs: names.filter((n) => n.startsWith(start)).map((n) => base + n) });
     }
@@ -706,6 +711,7 @@ export function createMockTransport({ panes: target = 30, degraded = false }: { 
       const e = nameErr(b.name);
       if (e) return e;
       if (typeof b.cwd !== "string" || !(b.cwd === HOME || b.cwd.startsWith(HOME + "/"))) return json(422, { detail: [{ loc: ["body", "cwd"], msg: "must be under /home/alice" }] });
+      if (onSlowDrive(b.cwd)) return noAnswer();
       const preset = String(b.preset ?? "shell");
       const kind = (preset === "shell" ? "shell" : preset) as PaneKind;
       const s = addSession(String(b.name), [[preset, [[preset === "shell" ? "shell" : "agent", kind, b.cwd]]]], 0, srv);

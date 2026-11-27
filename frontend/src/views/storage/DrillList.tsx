@@ -4,7 +4,7 @@
 // access), nested mounts (link to that mount) and docker's virtual rows.
 import { useState } from "react";
 import { useInstance } from "../../state/instance";
-import { Boxes, ChevronRight, File, Files, Folder, FolderTree, HardDrive, Lock } from "lucide-react";
+import { Boxes, ChevronRight, CircleSlash, File, Files, Folder, FolderTree, HardDrive, Lock } from "lucide-react";
 import type { TreeNode } from "../../api/storage";
 import { formatAge, formatBytes } from "../../lib/format";
 import { useShell } from "../../shell";
@@ -52,6 +52,8 @@ function KindIcon({ n }: { n: TreeNode }) {
       return <HardDrive {...p} className="shrink-0 text-violet-600 dark:text-violet-400" />;
     case "virtual":
       return <Boxes {...p} className="shrink-0 text-violet-600 dark:text-violet-400" />;
+    case "gave_up":
+      return <CircleSlash {...p} className="shrink-0 text-amber-600 dark:text-amber-400" />;
   }
 }
 
@@ -86,7 +88,9 @@ function Row({ n, base, depth, p, expanded, onToggle }: { n: TreeNode; base: num
   const act = drill ? () => p.onDrill(n.path!) : mountLink ? () => p.onMount(mountLink) : expandable ? onToggle : undefined;
 
   const badge =
-    n.kind === "denied" ? (
+    n.kind === "gave_up" ? (
+      <span className="shrink-0 rounded bg-amber-100 px-1 text-[10px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">gave up</span>
+    ) : n.kind === "denied" ? (
       <span className="shrink-0 rounded bg-amber-100 px-1 text-[10px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">no access</span>
     ) : n.kind === "mount" ? (
       <span className="shrink-0 rounded bg-violet-100 px-1 text-[10px] font-medium text-violet-800 dark:bg-violet-900/40 dark:text-violet-300">
@@ -135,6 +139,7 @@ function Row({ n, base, depth, p, expanded, onToggle }: { n: TreeNode; base: num
           {n.mtime && n.kind !== "mount" ? formatAge(p.now - n.mtime) : ""}
         </span>
       </div>
+      {n.kind === "gave_up" && <div className="mt-0.5 pl-[21px] text-[11px] text-slate-500 dark:text-slate-400">The drive did not answer while this folder was read: size unknown. It is tried again at the next scan.</div>}
       {n.kind === "denied" && n.size == null && <div className="mt-0.5 pl-[21px] text-[11px] text-slate-500 dark:text-slate-400">Unreadable as {user}: size unknown (part of “unaccounted”).</div>}
     </>
   );

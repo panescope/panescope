@@ -1,8 +1,8 @@
 // Pure helpers for the Storage view (D45/D46): URL state, sorting, share of
 // parent, delta text, mount bar segments, treemap data. Unit-tested.
-import type { CompareKey, Mount, NodeKind, ScanState, TreeNode } from "../../api/storage";
+import type { CompareKey, Mount, NodeKind, ScanState, SlowRound, TreeNode } from "../../api/storage";
 import type { QueryPatch } from "../../router";
-import { formatBytes } from "../../lib/format";
+import { formatAge, formatBytes, sinceText } from "../../lib/format";
 
 // ---------------------------------------------------------------- URL state
 
@@ -187,6 +187,61 @@ export function scanRate(
 }
 
 export const isActive = (s: ScanState) => s.state === "queued" || s.state === "running";
+
+// ---------------------------------------------------------------- drives that halt
+
+export type Notice = { tone: "bad" | "info" | "muted"; title: string; text?: string };
+
+const MARK_HINT = "Mark it as slow ([storage] slow in the config): it is then scanned in small parts and the panel never waits for it.";
+
+/**
+ * The card's notice for a drive that halts: "Not mounted" (a marked drive), "Does not answer since …",
+ * the hint to mark it, a process stuck on it. Null for a drive that answers.
+ */
+export function mountNotice(m: Mount, now: number): Notice | null {
+  const marked = m.schedule === "slow";
+  const since = m.silent_since ?? m.slow?.silent_since ?? null;
+  const stuck = marked && m.slow?.stuck ? "A process of an earlier part is still stuck on it; no new part starts until it ends." : "";
+  const join = (...t: string[]) => t.filter(Boolean).join(" ") || undefined;
+  if (marked && !m.present) return { tone: "muted", title: "Not mounted", text: join(stuck) };
+  if (since != null)
+    return {
+      tone: "bad",
+      title: `Does not answer since ${sinceText(since, now)}`,
+      text: join(marked ? "The panel does not wait for it. These are its last sizes." : "", m.suggest_slow && !marked ? MARK_HINT : "", stuck),
+    };
+  if (m.suggest_slow && !marked) return { tone: "info", title: "Its last scan stalled", text: MARK_HINT };
+  if (stuck) return { tone: "bad", title: "A process is stuck on this drive", text: stuck };
+  return null;
+}
+
+/** A marked drive's sizes come from the lane's last probe: how old they are. */
+export function sizesAgeText(m: Mount, now: number): string | null {
+  const at = m.schedule === "slow" ? m.slow?.sizes_at : null;
+  return at != null ? `measured ${formatAge(now - at)} ago` : null;
+}
+
+/** "level 3 · 1.2k folders read · 310 left · 2 gave up" */
+export function roundText(r: SlowRound): string {
+  const parts = [r.level != null ? `level ${r.level}` : "", `${formatCount(r.read)} folder${r.read === 1 ? "" : "s"} read`, `${formatCount(r.left)} left`, r.gave_up ? `${formatCount(r.gave_up)} gave up` : ""];
+  return parts.filter(Boolean).join(" · ");
+}
+
+const PHASE: Record<string, string> = {
+  idle: "",
+  pausing: "pause between parts",
+  "not answering": "waiting for the drive",
+  joining: "putting the tree together",
+  waiting: "waiting for its turn",
+};
+/** What the lane is doing with a marked drive, in plain words. */
+export const slowPhase = (state: string) => PHASE[state] ?? state;
+
+/** The folders below `node` (two levels) that the scan gave up on: no size, so no treemap tile. */
+export function gaveUpBelow(node: TreeNode): TreeNode[] {
+  const kids = node.children ?? [];
+  return [...kids, ...kids.flatMap((c) => c.children ?? [])].filter((c) => c.kind === "gave_up");
+}
 
 /** D41: poll fast while any scan is queued or running. */
 export function pollMs(mounts: Mount[] | null): number {

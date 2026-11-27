@@ -4,7 +4,14 @@
 // in both themes; the dark column is the same hues stepped for the dark surface
 // (validated with the dataviz skill's validator against white and slate-900).
 import type { ChartData, Series } from "../../api/system";
-import { formatBytes } from "../../lib/format";
+import { clockTime, formatBytes } from "../../lib/format";
+
+/** A chart, disk or mount row whose numbers stopped arriving: "no data since 14:02"; null while current
+ *  (or when an older backend sends no age). */
+export function staleText(x: { stale?: boolean; updated?: number | null } | undefined, now = Date.now() / 1000): string | null {
+  if (!x?.stale) return null;
+  return x.updated ? `no data since ${clockTime(x.updated, now)}` : "no data";
+}
 
 export const PALETTE = {
   light: ["#2a78d6", "#eb6834", "#1baf7a", "#eda101", "#e87ba4", "#008300", "#6250d6", "#e34948"],

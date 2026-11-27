@@ -1,6 +1,6 @@
 import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type { Instance } from "../api/instance";
 import { setInstance } from "../state/instance";
 import { expandHome, NewSessionDialog } from "./Dialogs";
@@ -306,6 +306,30 @@ describe("NewSessionDialog: the folders under what is typed", () => {
     act(() => type(cwd, "~/Projects/webapp/"));
     await wait();
     expect(offers()).toEqual([]);
+    expect(document.body.textContent).not.toContain("does not answer");
+  });
+
+  it("a folder on a drive that does not answer: no offers, and the field says why", async () => {
+    dirs.mockRejectedValue(new ApiError("the drive does not answer", 503, "http", null, "/mnt/nas"));
+    act(() => type(cwd, "/mnt/nas/lab/"));
+    await wait();
+    expect(offers()).toEqual([]);
+    expect(document.body.textContent).toContain("The drive /mnt/nas does not answer: no folder suggestions.");
+    dirs.mockResolvedValue({ dirs: [] });
+    act(() => type(cwd, "~/Projects/"));
+    expect(document.body.textContent).not.toContain("does not answer"); // the line belongs to the old text
+  });
+
+  it("creating a session there names the drive", async () => {
+    vi.spyOn(api, "newSession").mockRejectedValue(new ApiError("the drive does not answer", 503, "http", null, "/mnt/nas"));
+    act(() => {
+      type(document.querySelectorAll<HTMLInputElement>("input")[0]!, "exp-2");
+      type(cwd, "/mnt/nas/lab");
+    });
+    await act(async () => {
+      document.querySelector<HTMLFormElement>("form")!.requestSubmit();
+    });
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain("The drive /mnt/nas does not answer. Try again later.");
   });
 });
 

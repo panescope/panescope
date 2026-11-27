@@ -22,6 +22,8 @@ type Props = {
   headline?: "sum" | "single" | "none";
   compact?: boolean;
   className?: string;
+  /** "no data since 14:02": the numbers stopped; shown in place of the latest value. */
+  stale?: string | null;
 };
 
 const DRAG_MIN_PX = 8;
@@ -45,6 +47,7 @@ export function Chart({
   headline = "single",
   compact,
   className = "",
+  stale,
 }: Props) {
   const { dark } = useShell();
   const myId = useId();
@@ -203,7 +206,13 @@ export function Chart({
         <h4 className="min-w-0 flex-1 truncate text-xs font-medium text-slate-600 dark:text-slate-300" title={title}>
           {title}
         </h4>
-        {head != null && <span className={"shrink-0 text-sm font-semibold tabular-nums " + (at && inside ? "text-sky-700 dark:text-sky-300" : "")}>{head}</span>}
+        {stale && !(at && inside) ? (
+          <span className="shrink-0 truncate text-xs font-medium text-amber-700 dark:text-amber-400" title="Netdata sends no new numbers for this chart">
+            {stale}
+          </span>
+        ) : (
+          head != null && <span className={"shrink-0 text-sm font-semibold tabular-nums " + (at && inside ? "text-sky-700 dark:text-sky-300" : "")}>{head}</span>
+        )}
       </div>
       {plot && plot.series.length > 1 && (
         <div className="mb-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5 px-0.5 text-[11px] text-slate-500 dark:text-slate-400">

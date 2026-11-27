@@ -31,6 +31,7 @@ export function EntryBadges({ e }: { e: ProjectEntry }) {
       {e.override && e.override !== "hidden" && <Badge tone="info" title={`Classified as ${e.override} by you (guess: ${e.guess})`}>set</Badge>}
       {e.hidden && <Badge tone="warn">hidden</Badge>}
       {e.symlink && <Badge title="The entry is a symlink">link</Badge>}
+      {e.no_answer && <Badge tone="bad" title={`The drive ${e.no_answer} does not answer: only the name is known`}>does not answer</Badge>}
     </>
   );
 }

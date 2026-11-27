@@ -166,6 +166,13 @@ changes the file "on disk" right after every load, so the save gets a 409
 and the conflict dialog opens (Reload / Show diff / Overwrite anyway).
 `;
 
+// A folder on a drive marked as slow that does not answer, and a second projects root on another such
+// drive: the backend gives their names only and answers 503 for anything under them.
+const NO_ANSWER_DIR = "nas-share";
+const NO_ANSWER_DRIVE = `${ROOT}/${NO_ANSWER_DIR}`;
+const SHARED_ROOT = { name: "Shared", path: "/mnt/nas/projects", no_answer: "/mnt/nas" };
+const noAnswer = (drive: string) => json(503, { detail: "the drive does not answer", why: "no-answer", drive });
+
 const tree = new Map<string, FNode>();
 const dir = (rel: string, age = 2 * D) => tree.set(rel, { type: "dir", mtime: T0 - age });
 const file = (rel: string, content: string, age = 3 * H) => tree.set(rel, { type: "file", mtime: T0 - age, content });
@@ -261,6 +268,8 @@ function buildTree() {
   dir("photo-archive", 14 * D);
   file("photo-archive/README.md", "# photo-archive\n\nFamily photos under git-annex; the originals live on /srv/data/photos.\n", 60 * D);
   dir("old-site", 400 * D);
+  // nas-share: a network share mounted here and marked as slow; it does not answer (only its name is known)
+  dir(NO_ANSWER_DIR, 0);
   file("old-site/_config.yml", "title: Alice's notebook\ntheme: minima\n", 400 * D);
   link("datasets", "/srv/data/datasets", "dir", true);
   dir("datasets/coco-2017", 90 * D);
@@ -315,6 +324,7 @@ const isDirAt = (rel: string) => resolved(rel)?.type === "dir";
 function entryOf(rel: string): Entry {
   const n = tree.get(rel)!;
   const name = base(rel);
+  if (rel === NO_ANSWER_DIR) return { name, type: "dir", size: null, mtime: null, mode: "", hidden: false, no_answer: NO_ANSWER_DRIVE };
   const e: Entry = { name, type: n.type, size: sizeOf(n), mtime: n.mtime, mode: n.type === "dir" ? "rwxr-xr-x" : "rw-r--r--", hidden: name.startsWith(".") };
   if (n.type === "symlink") {
     e.target = n.target;
@@ -403,6 +413,7 @@ const SPECS: Spec[] = [
   { path: "photo-archive", git: { error: "timeout" }, markers: [".git", "README.md"] },
   { path: "datasets", git: null, guess: "folder", markers: [] },
   { path: "old-site", git: null, guess: "folder", markers: [] },
+  { path: NO_ANSWER_DIR, git: null, guess: "folder", markers: [] },
 ];
 
 const overrides = new Map<string, OverrideKind>([["old-site", "hidden"]]);
@@ -435,6 +446,7 @@ function entryFor(s: Spec): ProjectEntry {
     procs: procsFor(s),
     containers: s.containers ?? [],
   };
+  if (s.path === NO_ANSWER_DIR) Object.assign(e, { mtime: 0, symlink: false, no_answer: NO_ANSWER_DRIVE });
   if (kind === "collection") {
     e.children = children(s.path)
       .filter((c) => isDirAt(c) && !base(c).startsWith("."))
@@ -452,7 +464,7 @@ function list(hidden: boolean): ProjectsList {
   const entries = SPECS.filter((s) => !s.path.includes("/") && tree.has(s.path))
     .map(entryFor)
     .filter((e) => hidden || !e.hidden);
-  return { ts: Date.now() / 1000, root: ROOT, roots: [{ name: "Projects", path: ROOT }], entries };
+  return { ts: Date.now() / 1000, root: ROOT, roots: [{ name: "Projects", path: ROOT }, SHARED_ROOT], entries };
 }
 
 function detail(rel: string): ProjectDetail | null {
@@ -587,6 +599,9 @@ export function createProjectsMock() {
       }
       if (!p.startsWith("/api/files/")) return null;
       const rel = sp("path");
+      if (sp("root") === SHARED_ROOT.name) return noAnswer(SHARED_ROOT.no_answer);
+      const on = (r: unknown) => typeof r === "string" && (r === NO_ANSWER_DIR || r.startsWith(NO_ANSWER_DIR + "/"));
+      if ([rel, sp("dir"), b.path, b.from, b.to].some(on)) return noAnswer(NO_ANSWER_DRIVE);
       if (method === "GET" && p === "/api/files/list") {
         const e = bad(rel);
         if (e) return json(422, { detail: e });
