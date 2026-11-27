@@ -334,8 +334,8 @@ def generation() -> int:
 def _same_root(a: Path, b: Path) -> bool:
     if a == b:
         return True
-    try:
-        return os.path.realpath(a) == os.path.realpath(b)
+    try:   # a root on a marked drive: its walked form (realpath would touch the drive)
+        return slowio.realpath(os.fspath(a)) == slowio.realpath(os.fspath(b))
     except OSError:
         return False
 
@@ -453,7 +453,8 @@ def _project_in(cwd: str, root: Path) -> dict | None:
         if _slow(cwd):
             return None
         try:
-            rel = Path(os.path.realpath(cwd)).relative_to(os.path.realpath(root))
+            # a root on a marked drive: its walked form; the real cwd (not on one) is never below it
+            rel = Path(os.path.realpath(cwd)).relative_to(slowio.realpath(os.fspath(root)))
         except ValueError:
             return None
     parts = rel.parts

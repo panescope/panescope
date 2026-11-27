@@ -3,8 +3,9 @@ on the event loop.
 
 Whether a path leads onto a marked drive is decided first, by :func:`reach`: the path's text and the mount
 table say whether a part of it lies on a marked drive (``storage.mounts.slow_test``), and the parts that do
-not are walked as the kernel would (``lstat``, ``readlink``), so a symbolic link from elsewhere into the drive
-is found without touching the drive itself. A path that does not lead there is handled as before.
+not are walked as ``os.path.realpath`` would (``lstat``, ``readlink``; the kernel's walk is a part of it), so
+a symbolic link from elsewhere into the drive is found without touching the drive itself. A path that does
+not lead there is handled as before (the rule: :func:`reach`).
 
 Each marked drive has a pool of its own of at most :data:`WORKERS` threads. A call there may take
 :data:`LIMIT` seconds, waiting for a free thread included; then the caller gets :class:`NoAnswer`
@@ -39,7 +40,7 @@ WORKERS = 4        # threads per marked drive at most
 IDLE = 30.0        # an idle thread ends after this many seconds
 SLOT_POLL = 0.05   # seconds between looks for a free thread
 TEST_TTL = 2.0     # the path test is built again from the config and the mount table at most this often
-MAX_LINKS = 40     # as the kernel: more links than this in one walk and the path does not resolve
+MAX_STEPS = 100_000  # lstat calls in one walk at most (realpath has no bound)
 STATUS = 503
 DETAIL = "the drive does not answer"
 
@@ -99,23 +100,20 @@ def marked() -> Marked | None:
     return mk
 
 
-def _rest(path: str, todo: list[str]) -> str:
-    return "/".join([path, *(c for c in reversed(todo) if c)])
+def _rest(path: str, todo: list) -> str:
+    return "/".join([path, *(c for c in reversed(todo) if isinstance(c, str) and c)])
 
 
-def reach(path: str, mk: Marked) -> tuple[str | None, str]:
-    """Where the absolute ``path`` leads, every symbolic link followed, without touching a marked drive:
-    ``(the marked mount path the walk enters, or None; the path walked)``. The walked path is real up to the
-    first part that does not exist (or is a marked drive), the rest as given. A part that does not exist ends
-    the walk with ``None``: the call that follows cannot pass it either."""
-    if not path.startswith("/"):
-        raise ValueError("an absolute path is required")
-    if (hit := mk.test("/")) is not None:
-        return hit, path
-    todo = path.split("/")[::-1]   # a stack: the next part is last
-    cur, links = "", 0             # the real path walked so far ("" is "/")
+def _walk(path: str, mk: Marked) -> tuple[str | None, str]:
+    """``reach``'s walk of one form of ``path``: the steps of ``os.path.realpath`` (not strict), with the
+    marked drives looked for by text before each ``lstat``."""
+    todo: list = path.split("/")[::-1]   # a stack: the next part is last; a tuple marks a link resolved
+    cur, seen, steps = "", {}, 0         # the walked path so far ("" is "/"); link -> its walked target
     while todo:
         c = todo.pop()
+        if isinstance(c, tuple):
+            seen[c[0]] = cur
+            continue
         if c in ("", "."):
             continue
         if c == "..":
@@ -124,24 +122,49 @@ def reach(path: str, mk: Marked) -> tuple[str | None, str]:
         nxt = f"{cur}/{c}"
         if (hit := mk.test(nxt)) is not None:
             return hit, _rest(nxt, todo)
+        steps += 1
+        if steps > MAX_STEPS:   # never reached by a real tree; a drive is named so that nothing goes unguarded
+            return (mk.roots[0][1] if mk.roots else None), _rest(nxt, todo)
         try:
-            st = os.lstat(nxt)
-        except (OSError, ValueError):
-            return None, _rest(nxt, todo)
-        if not stat_mod.S_ISLNK(st.st_mode):
+            if not stat_mod.S_ISLNK(os.lstat(nxt).st_mode):
+                cur = nxt
+                continue
+            if nxt in seen:   # resolved before: its target; still being resolved: a loop, kept as text
+                cur = seen[nxt] if seen[nxt] is not None else nxt
+                continue
+            target = os.readlink(nxt)
+        except (OSError, ValueError):   # a part that does not exist (or cannot be read): kept as text
             cur = nxt
             continue
-        links += 1
-        try:
-            if links > MAX_LINKS:
-                raise OSError("too many links")
-            target = os.readlink(nxt)
-        except OSError:
-            return None, _rest(nxt, todo)
         if target.startswith("/"):
             cur = ""
+        seen[nxt] = None
+        todo.append((nxt,))
         todo.extend(target.split("/")[::-1])
     return None, cur or "/"
+
+
+def reach(path: str, mk: Marked) -> tuple[str | None, str]:
+    """Where the absolute ``path`` leads, every symbolic link followed, without touching a marked drive:
+    ``(the marked mount path the walk enters, or None; the path walked)``. The walked path is
+    ``os.path.realpath(path)`` when no drive is entered; else real up to the drive, the rest as given.
+
+    The rule: when the answer is ``None``, none of these touches a marked drive for ``path``: a kernel call
+    (``open``, ``stat``, ``lstat``, ``scandir``, ``is_dir``, ``exists``, ...), ``os.path.realpath`` and
+    ``Path.resolve`` (strict or not), and the same after text handling (``os.path.normpath``,
+    ``os.path.abspath``). For that the walk takes realpath's steps, which hold the kernel's: a part that does
+    not exist, a file with parts after it and a link loop are kept as text and the walk goes on (realpath
+    goes on there; the kernel stops); and a path with a ``..`` part is walked a second time in its
+    ``normpath`` form (``link/..`` is the link's folder there, the target's parent for the kernel)."""
+    if not path.startswith("/"):
+        raise ValueError("an absolute path is required")
+    if (hit := mk.test("/")) is not None:
+        return hit, path
+    got = _walk(path, mk)
+    if got[0] is None and ".." in path.split("/"):
+        if (hit := _walk(os.path.normpath(path), mk)[0]) is not None:
+            return hit, got[1]
+    return got
 
 
 def drive_of(*paths: str) -> str | None:

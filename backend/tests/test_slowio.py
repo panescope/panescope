@@ -1,6 +1,7 @@
 """The limited pool for drives marked as slow (``panescope/slowio.py``): where a path leads, found without
 touching the drive, and the pool's limit and bound."""
 import asyncio
+import concurrent.futures
 import os
 import threading
 import time
@@ -179,3 +180,71 @@ def test_close_on_an_ordinary_drive_is_at_once(tmp_path):
     slowio.close(fd, None)
     with pytest.raises(OSError):
         os.fstat(fd)
+
+
+# --- what reach guarantees: realpath's walk, the kernel's inside it, and the normpath form -------------
+
+@pytest.fixture
+def odd(tree):
+    """``tree`` with the odd shapes: a file, a link whose ``..`` the text and the kernel read apart, a long chain."""
+    t, drive, hang = tree
+    os.makedirs(f"{t}/home/work/a/b")
+    with open(f"{t}/home/file", "w") as f:
+        f.write("x")
+    os.symlink("work/a/b", f"{t}/home/deep")   # deep/../.. is home/work for the kernel, t for normpath
+    prev = f"{drive}/in"
+    for i in range(60):                        # more links than the kernel follows (40); realpath follows all
+        os.symlink(prev, f"{t}/home/c{i}")
+        prev = f"{t}/home/c{i}"
+    return t, drive, hang
+
+
+@pytest.mark.parametrize("path", [
+    "home/missing/../../drive/in", "home/missing/x/../../../drive", "home/loop/../../drive/in",
+    "home/file/../../drive", "home//missing//..//..//drive", "home/deep/../../drive", "home/abs/.",
+    "drive/.", "home/c59", "home/c59/deep", "home/abs/../in", "home/missing/../abs",
+])
+def test_reach_finds_the_drive_where_realpath_or_the_text_would_go(odd, path):
+    """A part that does not exist, a link loop, a file with parts after it: realpath keeps them as text and
+    walks on, so reach does; ``link/..`` read as text (normpath) as well; a chain longer than the kernel's."""
+    t, drive, hang = odd
+    assert slowio.reach(f"{t}/{path}", marked(drive))[0] == drive
+    assert hang.calls == []
+
+
+@pytest.mark.parametrize("path", [
+    "home/missing/x", "home/missing/../work", "home/loop/../plain", "home/file/../work/a", "home/deep",
+    "home/deep/..", "home/work/a/b/.", "home//work//", "home/plain/../loop/x",
+])
+def test_reach_walks_as_realpath_where_no_drive_is_entered(odd, path):
+    t, drive, hang = odd
+    p = f"{t}/{path}"
+    assert slowio.reach(p, marked(drive)) == (None, os.path.realpath(p))
+    assert hang.calls == []
+
+
+def test_slowio_realpath_does_not_pass_a_missing_part_onto_the_drive(tree, monkeypatch):
+    t, drive, hang = tree
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", drive)
+    assert slowio.realpath(f"{t}/home/nonexist/../../drive/in/deep") == f"{drive}/in/deep"
+    assert slowio.realpath(f"{t}/home/deep-not/../plain") == f"{t}/home/work"
+    assert hang.calls == []
+
+
+def test_young_leaves_out_a_call_on_a_stuck_pool(pool):
+    drive, gate = pool
+    fresh = concurrent.futures.Future()
+    fresh.since, fresh.drive = time.monotonic(), drive
+    assert slowio.young([fresh])[0] == [fresh]                # the pool answers: worth waiting for
+    assert all(slowio.submit(drive, gate.wait, 10) is not None for _ in range(slowio.WORKERS))
+    time.sleep(slowio.LIMIT + 0.05)                          # every thread busy, past the limit: stuck
+    assert slowio.pool_for(drive).stuck()
+    fresh.since = time.monotonic()                           # young by its own time
+    assert slowio.young([fresh]) == ([], 0.0)
+
+
+def test_a_walk_past_its_bound_names_a_drive(odd, monkeypatch):
+    t, drive, hang = odd
+    monkeypatch.setattr(slowio, "MAX_STEPS", 3)
+    assert slowio.reach(f"{t}/home/work/a/b", marked(drive))[0] == drive   # five parts: past the bound
+    assert hang.calls == []

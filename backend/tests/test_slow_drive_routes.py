@@ -449,3 +449,86 @@ def test_a_path_outside_that_leads_onto_the_drive_gets_the_usual_refusal(env, tm
         assert (r3.status_code, r3.json()) == (r4.status_code, r4.json()), (r3.text, r4.text)
         assert r3.status_code == 422 and r3.json()["detail"] == "cwd must be under the home directory"
     assert not hang.calls, hang.calls
+
+
+# --- a part that does not exist, then ``..`` onto the drive: realpath walks on past it ------------------
+
+def test_a_container_folder_past_a_missing_part_onto_the_drive(env, monkeypatch):
+    """``<missing>/../<drive>/…`` as the ``working_dir`` label: matched without touching the drive (on the loop)."""
+    c, hang, _ = env
+    from panescope.projects import docker
+    wd = os.path.join(os.path.dirname(hang.path), "nonexist", "..", os.path.basename(hang.path), "data", "proj")
+    line = ('{"Names":"web1","State":"running","Status":"Up","Image":"img","Labels":'
+            f'"com.docker.compose.project.working_dir={wd},com.docker.compose.service=web"}}')
+
+    async def runner():
+        return line + "\n"
+    monkeypatch.setattr(docker, "_default", docker.Containers(runner=runner, ttl=0))
+    assert c.get("/api/projects", headers=GOOD).status_code == 200   # the entry on the drive is read once
+    hang.calls.clear()
+    (r, dt), (fr, fdt) = while_hung(hang, lambda: c.get("/api/projects", headers=GOOD), lambda: c.get(
+        "/api/health", headers=GOOD))
+    assert fr.status_code == 200 and fdt < AT_ONCE, fdt
+    assert r.status_code == 200 and dt < LIMIT + SLACK, (r.status_code, dt)
+    assert [x["name"] for x in {e["name"]: e for e in r.json()["entries"]}["data"]["containers"]] == ["web1"]
+    only_pool_threads(hang)
+
+
+def test_a_container_folder_with_dotdot_on_the_drive_is_never_matched_wrong(env):
+    """``<drive>/data/../elsewhere`` is not under the entry ``data``: where ``..`` leads on the drive is not looked
+    at, so it matches no entry rather than the wrong one."""
+    _, hang, root = env
+    from panescope.projects import docker
+    hang.hung = True
+    items = docker.parse_ps('{"Names":"w","Labels":"com.docker.compose.project.working_dir='
+                            f'{hang.path}/data/../elsewhere"}}')
+    assert docker.Containers.match(items, slowio.realpath(str(root / "data"))) == []
+    assert docker.Containers.match(items, slowio.realpath(hang.path)) == []
+    assert not hang.calls, hang.calls
+
+
+def test_a_gitdir_past_a_missing_part_onto_the_drive(env, tmp_path):
+    from panescope.tmux import model
+    _, hang, _ = env
+    os.makedirs(f"{hang.path}/data/gits/wt")
+    with open(f"{hang.path}/data/gits/wt/HEAD", "w") as f:
+        f.write("ref: refs/heads/main\n")
+    repo = tmp_path / "r"
+    repo.mkdir()
+    (repo / ".git").write_text(f"gitdir: ../nonexist/../{os.path.basename(hang.path)}/data/gits/wt\n")
+    hang.calls.clear()
+    hang.hung = True
+    got, dt = timed(lambda: model.branch_of(str(repo), stop=tmp_path))
+    assert got is None and dt < AT_ONCE, (got, dt)
+    assert not hang.calls, hang.calls
+
+
+def test_a_session_folder_past_a_missing_part_onto_the_drive(env, tmp_path):
+    """Refused at once with the answer any folder outside gets (the drive is outside the home folder here)."""
+    c, hang, root = env
+    hang.hung = True
+    name = os.path.basename(hang.path)
+    for cwd in (f"{tmp_path}/nonexist/../{name}/data", f"{root}/nonexist/../data", f"{root}/data/../data/proj"):
+        r, dt = timed(lambda: c.post("/api/sessions", json={"name": "pstest-slow-c", "cwd": cwd}, headers=MUT))
+        r2 = c.post("/api/sessions", json={"name": "pstest-slow-c", "cwd": f"{tmp_path}/nothere"}, headers=MUT)
+        assert (r.status_code, r.json()) == (r2.status_code, r2.json()), (cwd, r.text)
+        assert r.status_code == 422 and r.json()["detail"] == "cwd must be under the home directory"
+        assert dt < AT_ONCE, (cwd, dt)
+    assert not hang.calls, hang.calls
+
+
+def test_a_projects_root_on_the_drive_is_not_touched_for_a_folder_elsewhere(env, tmp_path):
+    """``project_of`` and ``configured_root`` compare real paths: a root on the drive by its walked form."""
+    from pathlib import Path
+
+    from panescope.projects import classify
+    _, hang, root = env
+    (tmp_path / "elsewhere").mkdir()
+    hang.calls.clear()
+    hang.hung = True
+    on = Path(hang.path) / "data"
+    for fn in (lambda: classify.project_of(str(tmp_path / "elsewhere"), root=on),
+               lambda: classify.project_of(str(root / "proj"), root=on), lambda: classify.configured_root(on)):
+        got, dt = timed(fn)
+        assert got is None and dt < AT_ONCE, (got, dt)
+    assert not hang.calls, hang.calls

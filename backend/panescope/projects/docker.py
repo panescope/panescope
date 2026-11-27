@@ -92,6 +92,10 @@ def parse_ps(text: str) -> list[dict]:
     return res
 
 
+def _unresolved(p: str) -> bool:
+    return any(c in (".", "..") for c in p.split("/"))
+
+
 class Containers:
     """Cached container list; ``for_path(real)`` maps a project's real path."""
 
@@ -125,9 +129,14 @@ class Containers:
 
     @staticmethod
     def match(items: list[dict], real: str) -> list[dict]:
+        """The containers whose ``wd`` is ``real`` or below it. A path that still holds a ``.`` or ``..`` part
+        (the walked form on a marked drive, ``slowio.realpath``: where a ``..`` there leads is not known)
+        matches nothing, so a container is never put under the wrong entry."""
+        if _unresolved(real):
+            return []
         pre = real.rstrip("/") + "/"
         return [{k: c[k] for k in ("name", "state", "status", "image", "service")}
-                for c in items if c["wd"] == real or c["wd"].startswith(pre)]
+                for c in items if not _unresolved(c["wd"]) and (c["wd"] == real or c["wd"].startswith(pre))]
 
     async def for_path(self, real: str) -> list[dict]:
         return self.match(await self.items(), real)
