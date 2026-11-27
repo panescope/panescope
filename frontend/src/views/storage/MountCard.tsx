@@ -297,7 +297,7 @@ function LastScanLine({ m, now, compact }: { m: Mount; now: number; compact: boo
       )}
       {!compact && ok?.denied ? <span className="whitespace-nowrap text-amber-700 dark:text-amber-400">{formatCount(ok.denied)} {ok.denied === 1 ? "dir" : "dirs"} no access</span> : null}
       {!compact && ok?.reason ? <span className="whitespace-nowrap text-amber-700 dark:text-amber-400">{ok.reason}</span> : null}
-      {!compact && m.slow?.next_round ? <span className="whitespace-nowrap">next scan in {formatAge(m.slow.next_round - now)}</span> : null}
+      {!compact && m.slow?.next_round && m.slow.next_round > now ? <span className="whitespace-nowrap">next scan in {formatAge(m.slow.next_round - now)}</span> : null}
       {failed && (
         <span className={"min-w-0 " + (last.status === "failed" ? "text-red-600 dark:text-red-400" : "text-slate-600 dark:text-slate-300")}>
           last {last.status} {formatAge(now - last.started)} ago{last.reason && !compact ? `: ${last.reason}` : ""}
