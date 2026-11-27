@@ -279,16 +279,32 @@ def _resolve_cwd(cwd: str | None) -> str:
     return lex
 
 
+_REFUSED = "refused"   # _cwd_drive: the route refuses this cwd whatever the drive holds
+
+
 def _cwd_drive(cwd: str | None) -> str | None:
     """The marked drive (``[storage] slow``) that ``_resolve_cwd(cwd)`` would touch, or None; found without
-    touching it (``slowio.drive_of``): the typed path, the home folder, and the lexical form D61 checks."""
-    if not cwd or "\0" in cwd or len(cwd) > 4096 or slowio.marked() is None:
+    touching it (``slowio.drive_of``): the typed path, the home folder, and the lexical form D61 checks.
+
+    ``_REFUSED`` when the typed path leads onto a marked drive that is mounted outside the home folder and the
+    path is not lexically inside a projects root (D61): the route refuses it as it refuses any path outside
+    (``_resolve_cwd``'s 422), so the answer never says that a path outside leads onto a drive. (A link on
+    that drive back into the home folder is refused too: it is not followed.)"""
+    mk = slowio.marked() if cwd and "\0" not in cwd and len(cwd) <= 4096 else None
+    if mk is None:
         return None
     ex = os.path.expanduser(cwd)
     if not ex.startswith("/"):
         ex = os.path.join(os.getcwd(), ex)
     lex = _home_form(cwd)
-    return slowio.drive_of(ex, str(HOME), *([lex] if lex.startswith("/") else []))
+    home_d, home = slowio.reach(str(HOME), mk)
+    if home_d is not None:
+        return home_d
+    ex_d = slowio.reach(ex, mk)[0]
+    lex_in_root = lex.startswith("/") and _projects_cwd(lex) is not None
+    if ex_d is not None and not lex_in_root and not (ex_d == home or ex_d.startswith(home.rstrip("/") + "/")):
+        return _REFUSED
+    return ex_d or (slowio.reach(lex, mk)[0] if lex.startswith("/") else None)
 
 
 class _OnDrive:
@@ -305,6 +321,8 @@ async def resolve_cwd(cwd: str | None) -> str:
     marked as slow, in that drive's pool under its limit (``slowio.NoAnswer`` when it passes)."""
     def first():
         d = _cwd_drive(cwd)
+        if d is _REFUSED:
+            raise HTTPException(422, "cwd must be under the home directory")
         return _OnDrive(d) if d is not None else _resolve_cwd(cwd)
     res = await asyncio.to_thread(first)
     if isinstance(res, _OnDrive):
@@ -384,7 +402,7 @@ def _suggest(text: str, mk=None):
     # offers keep the typed form.
     real = _home_form(base)
     if mk is not None and (d := _cwd_drive(real.rstrip("/") or "/")) is not None:
-        return _OnDrive(d)
+        return None if d is _REFUSED else _OnDrive(d)
     folder = _accepted(real.rstrip("/") or "/")
     if folder is None:
         return None

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from panescope.config import Settings
 from panescope.main import create_app
 from tests.conftest import ORIGIN, SECRET
-from tests.slowfake import HungDrive
+from tests.slowfake import HungDrive, bounded
 
 try:
     slowio = importlib.import_module("panescope.slowio")
@@ -30,6 +30,13 @@ LIMIT = 0.5      # the pool's limit in these tests
 SLACK = 2.5      # a hung request answers within LIMIT + SLACK
 AT_ONCE = 1.5    # an ordinary request meanwhile answers within this
 WORKERS = getattr(slowio, "WORKERS", 4)
+BOUND = 30       # a hard bound for each test: code that waits without end fails instead of hanging the suite
+
+
+@pytest.fixture(autouse=True)
+def _hard_bound():
+    with bounded(BOUND):
+        yield
 
 
 @pytest.fixture
@@ -335,3 +342,110 @@ def test_nothing_marked_touches_no_pool(env, monkeypatch):
     assert c.get("/api/files/text", params={"path": "data/a.txt"}, headers=GOOD).status_code == 200
     assert c.get("/api/files/list", params={"path": ""}, headers=GOOD).status_code == 200
     assert hang.calls and not any(t.startswith("panescope-slow") for t in hang.threads())
+
+
+# --- what Projects and the process list read beside the files: docker, argv paths, git ----------
+
+def test_projects_with_a_container_whose_folder_is_on_the_drive(env, monkeypatch):
+    """docker's ``working_dir`` label is matched without touching the drive (it is read on the event loop)."""
+    c, hang, _ = env
+    from panescope.projects import docker
+    wd = os.path.join(hang.path, "data", "proj")
+    line = ('{"Names":"web1","State":"running","Status":"Up","Image":"img","Labels":'
+            f'"com.docker.compose.project.working_dir={wd},com.docker.compose.service=web"}}')
+
+    async def runner():
+        return line + "\n"
+    monkeypatch.setattr(docker, "_default", docker.Containers(runner=runner, ttl=0))
+    assert c.get("/api/projects", headers=GOOD).status_code == 200   # the entry on the drive is read once
+    hang.calls.clear()
+    (r, dt), (fr, fdt) = while_hung(hang, lambda: c.get("/api/projects", headers=GOOD), lambda: c.get(
+        "/api/health", headers=GOOD))
+    assert fr.status_code == 200 and fdt < AT_ONCE, fdt
+    assert r.status_code == 200 and dt < LIMIT + SLACK, (r.status_code, dt)
+    by = {e["name"]: e for e in r.json()["entries"]}
+    assert [x["name"] for x in by["data"]["containers"]] == ["web1"]
+    only_pool_threads(hang)
+
+
+def test_a_process_project_from_an_argv_path_into_the_drive(env, tmp_path):
+    """A process whose argv names a path under ``<home>/<user>/Projects/<p>`` that leads onto the drive (the
+    process list, the Projects procs, swap by process and the recorder all map it): its project is guessed
+    from the path's text, the drive is not looked at."""
+    from panescope.procs import scan
+    _, hang, _ = env
+    homes = tmp_path / "homes"
+    (homes / "u" / "Projects").mkdir(parents=True)
+    (homes / "u" / "Projects" / "far").symlink_to(os.path.join(hang.path, "data"))
+    os.symlink(hang.path, homes / "u" / "Projects" / "near")   # a project folder that is the drive itself
+    hang.hung = True
+    for arg, want in ((f"{homes}/u/Projects/far/proj/train.py", "far"), (f"--out={homes}/u/Projects/near/data/x",
+                                                                          "near")):
+        got, dt = timed(lambda: scan.project_for(None, ["python", arg], home_base=str(homes)))
+        assert got == (want, True) and dt < AT_ONCE, (got, dt)
+    assert not hang.calls, hang.calls
+
+
+def test_branch_is_not_read_through_a_link_into_the_drive(env, tmp_path):
+    from panescope.tmux import model
+    _, hang, _ = env
+    gd = os.path.join(hang.path, "data", "gits")
+    os.makedirs(f"{gd}/linked")
+    for n in ("linked", "worktree", "head"):
+        with open(f"{gd}/{n}/HEAD" if n == "linked" else f"{gd}/{n}.HEAD", "w") as f:
+            f.write("ref: refs/heads/main\n")
+    a, b, h = tmp_path / "repos" / "a", tmp_path / "repos" / "b", tmp_path / "repos" / "h"
+    a.mkdir(parents=True)
+    (a / ".git").symlink_to(f"{gd}/linked")                       # .git is a link into the drive
+    b.mkdir()
+    os.makedirs(f"{gd}/wt")
+    os.rename(f"{gd}/worktree.HEAD", f"{gd}/wt/HEAD")
+    (b / ".git").write_text(f"gitdir: {gd}/wt\n")                 # a worktree whose gitdir is there
+    (h / ".git").mkdir(parents=True)
+    (h / ".git" / "HEAD").symlink_to(f"{gd}/head.HEAD")           # a HEAD that is a link there
+    hang.calls.clear()
+    hang.hung = True
+    for repo in (a, b, h):
+        got, dt = timed(lambda: model.branch_of(str(repo / "src"), stop=tmp_path))
+        assert got is None and dt < AT_ONCE, (repo, got, dt)
+    assert not hang.calls, hang.calls
+    hang.end()
+    (tmp_path / "repos" / "plain" / ".git").mkdir(parents=True)
+    (tmp_path / "repos" / "plain" / ".git" / "HEAD").write_text("ref: refs/heads/dev\n")
+    assert model.branch_of(str(tmp_path / "repos" / "plain"), stop=tmp_path) == "dev"
+
+
+def test_projects_answer_at_once_while_a_read_is_stuck(env, monkeypatch):
+    """Once a read on the drive has had its limit, later lists do not wait for it again."""
+    from panescope.projects import classify
+    c, hang, _ = env
+    monkeypatch.setattr(slowio, "LIMIT", 2.0)
+    classify.clear_cache()
+    hang.hung = True
+    first, dt0 = timed(lambda: c.get("/api/projects", headers=GOOD))
+    assert first.status_code == 200 and dt0 < 2.0 + SLACK, dt0
+    for _ in range(4):
+        r, dt = timed(lambda: c.get("/api/projects", headers=GOOD))
+        assert r.status_code == 200 and dt < 1.0, dt
+        assert {e["name"]: e for e in r.json()["entries"]}["data"]["no_answer"] == hang.path
+    only_pool_threads(hang)
+
+
+def test_a_path_outside_that_leads_onto_the_drive_gets_the_usual_refusal(env, tmp_path):
+    """A folder the routes refuse anyway (outside the home folder and the roots) is refused as any other there:
+    the answer never says that it leads onto a drive."""
+    c, hang, _ = env
+    out = tmp_path / "outside"
+    out.mkdir()
+    (out / "lnk").symlink_to(os.path.join(hang.path, "data"))
+    hang.hung = True
+    for suffix in ("/", "/pr"):
+        r1 = c.get("/api/sessions/dirs", params={"path": f"{out}/lnk{suffix}"}, headers=GOOD)
+        r2 = c.get("/api/sessions/dirs", params={"path": f"{out}/nothere{suffix}"}, headers=GOOD)
+        assert (r1.status_code, r1.json()) == (r2.status_code, r2.json()) == (200, {"dirs": []})
+    for sub in ("", "/proj"):
+        r3 = c.post("/api/sessions", json={"name": "pstest-slow-b", "cwd": f"{out}/lnk{sub}"}, headers=MUT)
+        r4 = c.post("/api/sessions", json={"name": "pstest-slow-b", "cwd": f"{out}/nothere{sub}"}, headers=MUT)
+        assert (r3.status_code, r3.json()) == (r4.status_code, r4.json()), (r3.text, r4.text)
+        assert r3.status_code == 422 and r3.json()["detail"] == "cwd must be under the home directory"
+    assert not hang.calls, hang.calls

@@ -94,8 +94,8 @@ def _entry_dict(e: classify.Entry, r: dict, ctx: dict, *, hidden: bool, children
         "git": ctx["git"].get(abs_path),
         "panes": ctx["panes"].get(abs_path, []),
         "procs": None if procs is None else _summary(procs.get(_proc_key(r, e.path), []), ctx["gpu_known"]),
-        # an entry on a marked drive is matched by its lexical path: realpath would touch the drive
-        "containers": docker.Containers.match(ctx["containers"], abs_path if e.drive else os.path.realpath(abs_path)),
+        # an entry on a marked drive is matched by its walked path, as docker's wd is: realpath would touch it
+        "containers": docker.Containers.match(ctx["containers"], slowio.realpath(abs_path)),
     }
     if e.no_answer:
         d["no_answer"] = e.drive
@@ -151,16 +151,19 @@ async def _context(repos: list[str], src: Sources) -> dict:
 
 async def _classified(rs: list[dict] | None = None) -> list[tuple[dict, classify.Classification]]:
     """Every root's classification (or ``rs``'). Parts on a drive marked as slow are read in its pool
-    (``classify``): when one is still being read, the route waits for it under the pool's limit, then
-    classifies again; what has not answered by then is a name only (``no_answer``)."""
+    (``classify``): when one is still being read, the route waits for it until it has had the pool's limit,
+    then classifies again; what has not answered by then is a name only (``no_answer``). A read already past
+    the limit, or on a drive whose pool is stuck, is not waited for: the answer comes at once."""
     rs = roots() if rs is None else rs
 
     async def once():
         return await asyncio.gather(*(asyncio.to_thread(classify.classification, Path(r["path"])) for r in rs))
     clss = await once()
-    if any(c.no_answer or any(e.no_answer for e in c.entries) for c in clss) and (jobs := classify.pending()):
-        await slowio.wait_all(jobs, slowio.LIMIT)
-        clss = await once()
+    if any(c.no_answer or any(e.no_answer for e in c.entries) for c in clss):
+        jobs, left = slowio.young(classify.pending())
+        if jobs:
+            await slowio.wait_all(jobs, left)
+            clss = await once()
     return list(zip(rs, clss))
 
 

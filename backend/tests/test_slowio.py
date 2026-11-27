@@ -9,7 +9,19 @@ import pytest
 
 from panescope import slowio
 from panescope.storage import mounts
-from tests.slowfake import HungDrive
+from tests.slowfake import BoundPassed, HungDrive, bounded
+
+
+@pytest.fixture(autouse=True)
+def _hard_bound():
+    with bounded(30):
+        yield
+
+
+def test_the_hard_bound_ends_a_wait_without_end():
+    with pytest.raises(BoundPassed):
+        with bounded(0.2):
+            threading.Event().wait(20)
 
 
 def marked(*paths: str, text: str = "") -> slowio.Marked:

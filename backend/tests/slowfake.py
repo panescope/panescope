@@ -6,12 +6,45 @@ descriptor) lies in ``path`` after every link is followed (the last part not fol
 ``release`` (``reads_only``: only reads of open files wait). A waiting call gives up by itself after ``CAP``
 seconds, so a test of code that does wait on the drive (the code before the limited pool) ends, failing.
 ``DirEntry`` methods of a listing elsewhere are not seen (they run in C).
+
+``bounded(seconds)`` is a hard time bound for one test, so code that waits without end fails instead of
+hanging the suite: after ``seconds`` the test's main thread gets ``BoundPassed``; ``EXIT_AFTER`` seconds
+later (a teardown that hangs as well) the run ends with the tracebacks of every thread.
 """
 from __future__ import annotations
 
+import contextlib
+import faulthandler
 import os
 import posixpath
+import signal
+import sys
 import threading
+import time
+
+EXIT_AFTER = 30.0
+
+
+class BoundPassed(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def bounded(seconds: float):
+    def ring(_sig, _frame):
+        raise BoundPassed(f"the test passed its hard bound of {seconds:g} s (something waits without end)")
+    old = signal.signal(signal.SIGALRM, ring)
+    t0, (outer, _) = time.monotonic(), signal.setitimer(signal.ITIMER_REAL, seconds)
+    faulthandler.dump_traceback_later(seconds + EXIT_AFTER, exit=True, file=sys.__stderr__)
+    try:
+        yield
+    finally:
+        left = outer - (time.monotonic() - t0) if outer else 0.0   # an outer bound keeps its time
+        signal.setitimer(signal.ITIMER_REAL, max(left, 0.001) if outer else 0.0)
+        signal.signal(signal.SIGALRM, old)
+        faulthandler.cancel_dump_traceback_later()
+        if outer:
+            faulthandler.dump_traceback_later(max(left, 0.001) + EXIT_AFTER, exit=True, file=sys.__stderr__)
 
 
 class HungDrive:

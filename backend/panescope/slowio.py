@@ -155,6 +155,17 @@ def drive_of(*paths: str) -> str | None:
     return None
 
 
+def realpath(path: str) -> str:
+    """``os.path.realpath(path)``, except that an absolute ``path`` that leads onto a marked drive gives its
+    walked form (``reach``: real up to the drive, the rest as given): realpath would touch the drive."""
+    mk = marked()
+    if mk is not None and path.startswith("/"):
+        hit, walked = reach(path, mk)
+        if hit is not None:
+            return walked
+    return os.path.realpath(path)
+
+
 # --- the pools ------------------------------------------------------------------------------
 
 class _Worker(threading.Thread):
@@ -220,6 +231,7 @@ class DrivePool:
             return None
         fut: concurrent.futures.Future = concurrent.futures.Future()
         fut.set_running_or_notify_cancel()
+        fut.since, fut.drive = time.monotonic(), self.drive   # for callers deciding whether to wait (``young``)
 
         def job() -> None:
             try:
@@ -275,6 +287,14 @@ def close(fd: int, drive: str | None) -> None:
         os.close(fd)
     else:
         later(drive, os.close, fd)
+
+
+def young(futs: list[concurrent.futures.Future]) -> tuple[list[concurrent.futures.Future], float]:
+    """Of the pool calls ``futs``, those worth waiting for: started less than :data:`LIMIT` ago on a drive whose
+    pool is not stuck; with the seconds until the newest of them has had its limit (0 when none is left)."""
+    now = time.monotonic()
+    out = [f for f in futs if hasattr(f, "since") and now - f.since < LIMIT and not pool_for(f.drive).stuck()]
+    return out, (LIMIT - (now - max(f.since for f in out))) if out else 0.0
 
 
 async def wait_all(futs: list[concurrent.futures.Future], timeout: float) -> None:

@@ -380,6 +380,11 @@ def project_of(cwd: str, root: Path | None = None) -> dict | None:
     return _classify.project_of(cwd, root)
 
 
+def _on_marked(p: Path) -> bool:
+    """``p`` leads onto a drive marked as slow (found without touching it, ``slowio.drive_of``)."""
+    return p.is_absolute() and slowio.drive_of(os.fspath(p)) is not None
+
+
 def read_git_head(gitpath: Path) -> str | None:
     """Branch from a ``.git`` dir or worktree ``.git`` file; detached → short sha."""
     try:
@@ -389,10 +394,15 @@ def read_git_head(gitpath: Path) -> str | None:
                 return None
             gd = Path(txt[len("gitdir:"):].strip())
             if not gd.is_absolute():
-                gd = (gitpath.parent / gd).resolve()
+                gd = gitpath.parent / gd
+            if _on_marked(gd / "HEAD"):
+                return None   # a gitdir on a drive marked as slow is not read (it could wait without end)
+            gd = gd.resolve()
             head = gd / "HEAD"
         else:
             head = gitpath / "HEAD"
+        if _on_marked(head):
+            return None
         h = head.read_text(errors="replace").strip()
     except OSError:
         return None
@@ -406,12 +416,14 @@ def branch_of(cwd: str, stop: Path = HOME.parent) -> str | None:
     if not cwd:
         return None
     p = Path(cwd)
-    if p.is_absolute() and slowio.drive_of(cwd) is not None:
+    if _on_marked(p):
         return None   # a drive marked as slow: its .git is not looked for (it could wait without end)
     for d in (p, *p.parents):
         if d == stop or d == d.parent:
             break
         g = d / ".git"
+        if _on_marked(g):
+            return None   # a .git that is a link into a marked drive: not read either
         if g.exists():
             return read_git_head(g)
     return None

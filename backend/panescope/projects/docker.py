@@ -15,6 +15,8 @@ import os
 import time
 from typing import Awaitable, Callable
 
+from .. import slowio
+
 log = logging.getLogger("panescope.projects.docker")
 
 TIMEOUT = 5.0
@@ -66,7 +68,9 @@ def parse_labels(s: str | dict | None) -> dict[str, str]:
 
 
 def parse_ps(text: str) -> list[dict]:
-    """→ [{name, state, status, image, service, wd (realpath'd)}] for compose containers."""
+    """→ [{name, state, status, image, service, wd (realpath'd)}] for compose containers. A ``wd`` that leads
+    onto a drive marked as slow is not touched (this runs on the event loop): its walked form is kept
+    (``slowio.realpath``)."""
     res = []
     for line in text.splitlines():
         line = line.strip()
@@ -84,7 +88,7 @@ def parse_ps(text: str) -> list[dict]:
             continue
         res.append({"name": str(d.get("Names", "")), "state": str(d.get("State", "")),
                     "status": str(d.get("Status", "")), "image": str(d.get("Image", "")),
-                    "service": labels.get(SERVICE_LABEL) or None, "wd": os.path.realpath(wd)})
+                    "service": labels.get(SERVICE_LABEL) or None, "wd": slowio.realpath(wd)})
     return res
 
 

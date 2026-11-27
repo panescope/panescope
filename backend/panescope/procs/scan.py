@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .. import slowio
 from ..files.paths import roots
 from ..projects import classify as _classify
 from ..tmux.model import is_collection, project_of
@@ -280,6 +281,11 @@ def _abs_paths(argv: list[str]) -> Iterable[str]:
             yield a.split("=", 1)[1]
 
 
+def _on_marked(p: Path) -> bool:
+    """``p`` leads onto a drive marked as slow (found without touching it, ``slowio.drive_of``)."""
+    return p.is_absolute() and slowio.drive_of(os.fspath(p)) is not None
+
+
 def guess_project(path: str, home_base: str = "/home", *, is_dir: bool = False) -> str | None:
     """D31 path rule: ``<home_base>/<user>/Projects/<p>[/<sub>]`` → ``p`` (or
     ``p/sub`` when ``p`` is a local, readable collection); else the first directory
@@ -299,6 +305,8 @@ def guess_project(path: str, home_base: str = "/home", *, is_dir: bool = False) 
             return None
         if len(parts) >= 4:
             root = Path(base) / user / "Projects" / proj
+            if _on_marked(root / parts[3]):   # a drive marked as slow: not looked at (it could wait without end)
+                return proj
             try:
                 if root.is_dir() and is_collection(root) and (root / parts[3]).is_dir():
                     return f"{proj}/{parts[3]}"
