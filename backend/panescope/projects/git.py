@@ -74,6 +74,7 @@ class GitOnSlowDrive(Exception):
 KILL_WAIT = 2.0          # seconds a killed git is waited for; then it is left alive and counted as stuck
 STUCK_MAX = CONCURRENCY  # stuck gits at most: then no git starts, and the answer comes at once
 _stuck: set = set()      # killed processes that did not end (a git waiting in the kernel survives SIGKILL)
+_running = [0]           # gits started and not yet returned (or left as stuck)
 
 
 def stuck() -> int:
@@ -107,21 +108,26 @@ async def run_git(cwd: str, *args: str, timeout: float | None = None) -> tuple[i
     if (drive := await asyncio.to_thread(slowio.git_drive, cwd)) is not None:
         raise GitOnSlowDrive(drive)
     async with _sem():
-        if stuck() >= STUCK_MAX:
+        # the running ones count too: each could become stuck, so stuck ones never pass STUCK_MAX
+        if stuck() + _running[0] >= STUCK_MAX:
             raise GitStuck()
-        proc = await asyncio.create_subprocess_exec(
-            GIT, *args, cwd=cwd, env=_env(), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        _running[0] += 1
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout)
-        except asyncio.TimeoutError:
-            await _end(proc)
-            raise GitTimeout() from None
-        except BaseException:
-            if proc.returncode is None:
+            proc = await asyncio.create_subprocess_exec(
+                GIT, *args, cwd=cwd, env=_env(), stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), timeout)
+            except asyncio.TimeoutError:
                 await _end(proc)
-            raise
-        return proc.returncode, out, err
+                raise GitTimeout() from None
+            except BaseException:
+                if proc.returncode is None:
+                    await _end(proc)
+                raise
+            return proc.returncode, out, err
+        finally:
+            _running[0] -= 1
 
 
 # --- parsing ------------------------------------------------------------------------------
