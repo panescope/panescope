@@ -18,6 +18,7 @@ import faulthandler
 import os
 import posixpath
 import signal
+import stat
 import sys
 import threading
 import time
@@ -69,10 +70,11 @@ class HungDrive:
         if dir_fd is not None and not p.startswith("/"):
             p = self._orig["readlink"](f"/proc/self/fd/{dir_fd}") + "/" + p
         p = posixpath.abspath(p)
+        real = self._realpath   # the one of this Python at install, though a test replaces os.path.realpath
         if follow:
-            return posixpath.realpath(p)
+            return real(p)
         d, b = posixpath.split(p)
-        return posixpath.join(posixpath.realpath(d), b)
+        return posixpath.join(real(d), b)
 
     def _hits(self, path=None, fd=None, follow=True, dir_fd=None) -> bool:
         if fd is not None:
@@ -112,6 +114,7 @@ class HungDrive:
             self._orig[name] = getattr(os, name)
         o = self._orig
         me = self
+        self._realpath = posixpath.realpath
 
         def lstat(path, *, dir_fd=None):
             me._touch("lstat", path=path, follow=False, dir_fd=dir_fd)
@@ -186,3 +189,70 @@ class HungDrive:
     def end(self) -> None:
         self.hung = False
         self.release.set()
+
+
+def realpath_311(filename, *, strict=False):
+    """``os.path.realpath`` as Python 3.11 has it (its ``posixpath``), to run under any Python: at a link
+    loop it stops and joins the rest as text, which ``abspath`` then folds (3.13 keeps the loop as text and
+    walks on). Only for the tests, which put it in place of the running Python's own."""
+    filename = os.fspath(filename)
+    path, _ok = _joinrealpath_311(filename[:0], filename, strict, {})
+    return posixpath.abspath(path)
+
+
+def _joinrealpath_311(path, rest, strict, seen):
+    if posixpath.isabs(rest):
+        rest = rest[1:]
+        path = "/"
+    while rest:
+        name, _, rest = rest.partition("/")
+        if not name or name == ".":
+            continue
+        if name == "..":
+            if path:
+                path, name = posixpath.split(path)
+                if name == "..":
+                    path = posixpath.join(path, "..", "..")
+            else:
+                path = ".."
+            continue
+        newpath = posixpath.join(path, name)
+        try:
+            st = os.lstat(newpath)
+        except OSError:
+            if strict:
+                raise
+            is_link = False
+        else:
+            is_link = stat.S_ISLNK(st.st_mode)
+        if not is_link:
+            path = newpath
+            continue
+        if newpath in seen:
+            path = seen[newpath]
+            if path is not None:
+                continue
+            if strict:
+                os.stat(newpath)
+            else:
+                return posixpath.join(newpath, rest), False
+        seen[newpath] = None
+        path, ok = _joinrealpath_311(path, os.readlink(newpath), strict, seen)
+        if not ok:
+            return posixpath.join(path, rest), False
+        seen[newpath] = path
+    return path, True
+
+
+def resolve_311(self, strict=False):
+    """``Path.resolve`` as Python 3.11 has it: 3.11's realpath, then (not strict) a ``stat`` of the result to
+    find a loop, which touches where the result lies."""
+    import errno
+    p = type(self)(realpath_311(self, strict=strict))
+    if not strict:
+        try:
+            p.stat()
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise RuntimeError(f"Symlink loop from {e.filename!r}") from None
+    return p

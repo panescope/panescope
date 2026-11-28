@@ -397,7 +397,8 @@ def read_git_head(gitpath: Path) -> str | None:
                 gd = gitpath.parent / gd
             if _on_marked(gd / "HEAD"):
                 return None   # a gitdir on a drive marked as slow is not read (it could wait without end)
-            gd = gd.resolve()
+            # resolved by the slow-drive walk (realpath itself when no drive is marked), never Path.resolve
+            gd = Path(slowio.realpath(os.fspath(gd)))
             head = gd / "HEAD"
         else:
             head = gitpath / "HEAD"

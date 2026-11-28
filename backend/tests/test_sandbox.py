@@ -859,3 +859,72 @@ def test_the_service_killed_while_its_program_waits_runs_nothing(tmp_path):
     assert [os.listdir(d / "out") for d in work.iterdir()] == [[]]
     assert _alive(marker) == []
     assert not any(os.path.exists(os.path.join(sandbox.CGROUP_ROOT, s.lstrip("/"))) for s in scopes)
+
+
+# --- a run that cannot end (its file's drive does not answer) ---------------------------------------
+
+def test_a_run_that_cannot_end_is_left_counted_and_stops_new_runs(monkeypatch):
+    """A process that does not end is waited for ``KILL_WAIT`` at most, then counted; while ``STUCK_MAX``
+    are left, a run is refused at once (``Busy``, its stdout pipe closed); one that ends leaves the count."""
+    monkeypatch.setattr(sandbox, "KILL_WAIT", 0.2)
+    monkeypatch.setattr(sandbox, "STUCK_MAX", 1)
+
+    async def main():
+        p = await asyncio.create_subprocess_exec("sleep", "30")
+        try:
+            t = time.monotonic()
+            await sandbox._wait_end(p)
+            assert time.monotonic() - t < 1 and sandbox.stuck_count() == 1
+            t = time.monotonic()
+            await sandbox._wait_end(p)                  # already left: not waited for again
+            assert time.monotonic() - t < 0.1
+            r, w = os.pipe()
+            with pytest.raises(sandbox.Busy):
+                await sandbox._execute(T, job(), 0, "/nonexistent", stdout_fd=w)
+            with pytest.raises(OSError):
+                os.fstat(w)
+            os.close(r)
+        finally:
+            p.kill()
+            await p.wait()
+        assert sandbox.stuck_count() == 0
+    from tests.slowfake import bounded
+    with bounded(30):
+        asyncio.run(main())
+
+
+@needs_sandbox
+def test_a_run_its_kill_cannot_end_gives_its_slot_back(tmp_path, monkeypatch):
+    """As a run whose file's drive does not answer (its processes survive SIGKILL): the kill is made to do
+    nothing, so bwrap and its program go on; the run ends ``slow`` all the same, its slot comes back."""
+    marker = f"{secrets.randbelow(10**6) + 10**6}.125"
+    fd = _input(tmp_path, b"")
+    j = sandbox.Job(argv=("/bin/sleep", marker), input_name="x", limits=sandbox.Limits(wall=1.0))
+    monkeypatch.setattr(sandbox, "_kill", lambda proc: None)
+    monkeypatch.setattr(sandbox, "KILL_WAIT", 0.5)
+    slots = sandbox.Slots(1, 0)
+
+    async def go():
+        async with slots.take():
+            async with sandbox.run(j, fd, tmp_path / "w"):
+                pass
+    from tests.slowfake import bounded
+    try:
+        t = time.monotonic()
+        with pytest.raises(sandbox.Failed) as e, bounded(30):   # the code before: a wait without end
+            asyncio.run(go())
+        assert e.value.why == "slow" and time.monotonic() - t < 1.0 + 2 * 0.5 + 5 + 2
+        assert sandbox.stuck_count() == 1 and _alive(marker)
+        async def take_again():
+            async with slots.take():
+                return True
+        assert asyncio.run(take_again())
+    finally:
+        os.close(fd)
+        for p in list(sandbox._STUCK):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(p.pid, signal.SIGKILL)
+        for pid in _alive(marker):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        sandbox._STUCK.clear()

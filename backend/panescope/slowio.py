@@ -1,11 +1,13 @@
 """Calls that may touch a drive marked as slow (``[storage] slow``) run here, never in the shared thread pool or
 on the event loop.
 
-Whether a path leads onto a marked drive is decided first, by :func:`reach`: the path's text and the mount
-table say whether a part of it lies on a marked drive (``storage.mounts.slow_test``), and the parts that do
-not are walked as ``os.path.realpath`` would (``lstat``, ``readlink``; the kernel's walk is a part of it), so
-a symbolic link from elsewhere into the drive is found without touching the drive itself. A path that does
-not lead there is handled as before (the rule: :func:`reach`).
+Whether a path leads onto a marked drive is decided first, by :func:`walk` and :func:`reach`: the path's text
+and the mount table say whether a part of it lies on a marked drive (``storage.mounts.slow_test``), and the
+parts that do not are resolved by this module's own rule (``lstat``, ``readlink``; written in :func:`walk`),
+so a symbolic link from elsewhere into the drive is found without touching the drive itself. The code that
+handles such paths uses the walked path (:func:`realpath`) and never resolves one again with the standard
+library, so no Python version's resolver decides where a path goes. A path that does not lead there is
+handled as before.
 
 Each marked drive has a pool of its own of at most :data:`WORKERS` threads. A call there may take
 :data:`LIMIT` seconds, waiting for a free thread included; then the caller gets :class:`NoAnswer`
@@ -64,6 +66,7 @@ def error_body(drive: str) -> dict[str, str]:
 class Marked:
     test: Callable[[str], str | None]      # the path test of storage.mounts.slow_test
     roots: tuple[tuple[str, str], ...]     # storage.mounts.slow_roots
+    magic: tuple[str, ...] = ()            # mount points of proc file systems (their links are not text)
 
     def below(self, path: str) -> str | None:
         """A marked drive entered at or below the real path ``path`` (a walk of the tree there reaches it)."""
@@ -72,6 +75,10 @@ class Marked:
             if base == "" or root == base or root.startswith(base + "/"):
                 return m
         return None
+
+    def assumed(self) -> str | None:
+        """The drive a walk names when it cannot tell where a path leads (it fails closed)."""
+        return self.roots[0][1] if self.roots else None
 
 
 _test_lock = threading.Lock()
@@ -94,21 +101,62 @@ def marked() -> Marked | None:
         if _test_cache is not None and _test_cache[0] == key and now < _test_cache[1]:
             return _test_cache[2]
     text = mounts.read_mountinfo()
-    mk = Marked(mounts.slow_test(slow, text), tuple(mounts.slow_roots(slow, text)))
+    magic = tuple(e.mountpoint for e in mounts.parse_mountinfo(text) if e.fstype == "proc")
+    mk = Marked(mounts.slow_test(slow, text), tuple(mounts.slow_roots(slow, text)), magic)
     with _test_lock:
         _test_cache = (key, now + TEST_TTL, mk)
     return mk
+
+
+@dataclass(frozen=True)
+class Walk:
+    """What :func:`walk` found: ``drive`` the marked drive the path leads onto (or the one it names when it
+    cannot tell), ``real`` the walked path, ``loop`` whether a link loop was met."""
+    drive: str | None
+    real: str
+    loop: bool = False
 
 
 def _rest(path: str, todo: list) -> str:
     return "/".join([path, *(c for c in reversed(todo) if isinstance(c, str) and c)])
 
 
-def _walk(path: str, mk: Marked) -> tuple[str | None, str]:
-    """``reach``'s walk of one form of ``path``: the steps of ``os.path.realpath`` (not strict), with the
-    marked drives looked for by text before each ``lstat``."""
+def _on(path: str, points: tuple[str, ...]) -> bool:
+    return any(p == "/" or path == p or path.startswith(p + "/") for p in points)
+
+
+def walk(path: str, mk: Marked) -> Walk:
+    """Resolve the absolute ``path`` by this module's own rule, never touching a marked drive.
+
+    The rule. The path is cut at ``/`` and its parts are taken from the left, starting at ``/``; the walked
+    path holds what was taken so far. ``""`` and ``.`` are skipped. ``..`` drops the walked path's last
+    part (the walked path is real, so this is the kernel's ``..``). Any other part is added to the walked
+    path, then:
+
+    1. the walked path is tested by its text against the marked drives (``mk.test``): a hit ends the walk,
+       with that drive, and the walked path followed by the parts not yet taken, as given;
+    2. else it is looked at with ``lstat``. Not a link: kept. A link: replaced by its target's parts (an
+       absolute target starts again at ``/``); a link this walk has resolved before gives the same result
+       again (its cache); a link met again while its own target is still being taken is a loop: it is kept
+       as text, ``loop`` is set and the walk goes on. ``lstat`` fails (the part does not exist, a file has
+       parts after it, no permission): the part is kept as text and the walk goes on, so a later ``..``
+       comes back from it.
+
+    Failing closed: after :data:`MAX_STEPS` calls of ``lstat``, or at a link on a proc file system (its
+    text is not where the kernel goes: ``/proc/<pid>/root``, ``/proc/self/fd/<n>``), the walk stops and
+    names a marked drive (``Marked.assumed``) as if the path led onto it.
+
+    What it guarantees: no part on a marked drive is looked at; without a loop, the walked path is what
+    ``os.path.realpath`` gives on Python 3.11 and 3.13 (the walk takes its steps); and the kernel, resolving
+    ``path``, takes only steps this walk took (it stops at the first part that fails, and at a loop goes
+    round the same links again until it gives up with ``ELOOP``). With ``drive`` None the walked path holds
+    no link, except parts that did not exist when they were looked at."""
+    if not path.startswith("/"):
+        raise ValueError("an absolute path is required")
+    if (hit := mk.test("/")) is not None:
+        return Walk(hit, path)
     todo: list = path.split("/")[::-1]   # a stack: the next part is last; a tuple marks a link resolved
-    cur, seen, steps = "", {}, 0         # the walked path so far ("" is "/"); link -> its walked target
+    cur, seen, steps, loop = "", {}, 0, False   # the walked path ("" is "/"); link -> its walked target
     while todo:
         c = todo.pop()
         if isinstance(c, tuple):
@@ -121,19 +169,28 @@ def _walk(path: str, mk: Marked) -> tuple[str | None, str]:
             continue
         nxt = f"{cur}/{c}"
         if (hit := mk.test(nxt)) is not None:
-            return hit, _rest(nxt, todo)
+            return Walk(hit, _rest(nxt, todo), loop)
         steps += 1
-        if steps > MAX_STEPS:   # never reached by a real tree; a drive is named so that nothing goes unguarded
-            return (mk.roots[0][1] if mk.roots else None), _rest(nxt, todo)
+        if steps > MAX_STEPS:   # never reached by a real tree
+            return Walk(mk.assumed(), _rest(nxt, todo), loop)
         try:
             if not stat_mod.S_ISLNK(os.lstat(nxt).st_mode):
                 cur = nxt
                 continue
-            if nxt in seen:   # resolved before: its target; still being resolved: a loop, kept as text
-                cur = seen[nxt] if seen[nxt] is not None else nxt
-                continue
+        except (OSError, ValueError):
+            cur = nxt
+            continue
+        if nxt in seen:
+            if seen[nxt] is not None:
+                cur = seen[nxt]
+            else:
+                cur, loop = nxt, True
+            continue
+        if mk.magic and _on(nxt, mk.magic):
+            return Walk(mk.assumed(), _rest(nxt, todo), loop)
+        try:
             target = os.readlink(nxt)
-        except (OSError, ValueError):   # a part that does not exist (or cannot be read): kept as text
+        except (OSError, ValueError):
             cur = nxt
             continue
         if target.startswith("/"):
@@ -141,34 +198,27 @@ def _walk(path: str, mk: Marked) -> tuple[str | None, str]:
         seen[nxt] = None
         todo.append((nxt,))
         todo.extend(target.split("/")[::-1])
-    return None, cur or "/"
+    return Walk(None, cur or "/", loop)
 
 
 def reach(path: str, mk: Marked) -> tuple[str | None, str]:
-    """Where the absolute ``path`` leads, every symbolic link followed, without touching a marked drive:
-    ``(the marked mount path the walk enters, or None; the path walked)``. The walked path is
-    ``os.path.realpath(path)`` when no drive is entered; else real up to the drive, the rest as given.
-
-    The rule: when the answer is ``None``, none of these touches a marked drive for ``path``: a kernel call
-    (``open``, ``stat``, ``lstat``, ``scandir``, ``is_dir``, ``exists``, ...), ``os.path.realpath`` and
-    ``Path.resolve`` (strict or not), and the same after text handling (``os.path.normpath``,
-    ``os.path.abspath``). For that the walk takes realpath's steps, which hold the kernel's: a part that does
-    not exist, a file with parts after it and a link loop are kept as text and the walk goes on (realpath
-    goes on there; the kernel stops); and a path with a ``..`` part is walked a second time in its
-    ``normpath`` form (``link/..`` is the link's folder there, the target's parent for the kernel)."""
-    if not path.startswith("/"):
-        raise ValueError("an absolute path is required")
-    if (hit := mk.test("/")) is not None:
-        return hit, path
-    got = _walk(path, mk)
-    if got[0] is None and ".." in path.split("/"):
-        if (hit := _walk(os.path.normpath(path), mk)[0]) is not None:
-            return hit, got[1]
-    return got
+    """``(the marked drive the absolute path leads onto, or None; the walked path)`` (:func:`walk`), failing
+    closed for the routes: a path whose walk met a loop names a drive too (``Marked.assumed``), and so does
+    a path with a ``..`` part whose ``normpath`` form leads onto one or meets a loop (``link/..`` is the
+    link's folder there). Such a path is then handled in that drive's pool, as before but bounded."""
+    w = walk(path, mk)
+    if w.drive is None and w.loop:
+        return mk.assumed(), w.real
+    if w.drive is None and ".." in path.split("/"):
+        n = walk(os.path.normpath(path), mk)
+        if n.drive is not None or n.loop:
+            return n.drive or mk.assumed(), w.real
+    return w.drive, w.real
 
 
 def drive_of(*paths: str) -> str | None:
-    """The marked drive the first of the absolute ``paths`` that leads onto one reaches, else ``None``."""
+    """The marked drive the first of the absolute ``paths`` that leads onto one reaches (:func:`reach`), else
+    ``None``."""
     mk = marked()
     if mk is None:
         return None
@@ -178,15 +228,118 @@ def drive_of(*paths: str) -> str | None:
     return None
 
 
+def _pool_drive() -> str | None:
+    t = threading.current_thread()
+    return t.pool.drive if isinstance(t, _Worker) else None
+
+
 def realpath(path: str) -> str:
-    """``os.path.realpath(path)``, except that an absolute ``path`` that leads onto a marked drive gives its
-    walked form (``reach``: real up to the drive, the rest as given): realpath would touch the drive."""
+    """Where ``path`` leads, for the code that would call ``os.path.realpath``: with no drive marked,
+    ``os.path.realpath`` itself (as before); else :func:`reach`'s walked path, which is realpath's answer
+    for any path without a loop, and never touches a marked drive. Only in a drive's own pool, for a path
+    that leads onto that drive, ``os.path.realpath`` is called (it may wait there, under the pool's bound)."""
     mk = marked()
-    if mk is not None and path.startswith("/"):
-        hit, walked = reach(path, mk)
-        if hit is not None:
-            return walked
-    return os.path.realpath(path)
+    if mk is None:
+        return os.path.realpath(path)
+    if not path.startswith("/"):
+        path = os.path.join(os.getcwd(), path)
+    d, real = reach(path, mk)
+    if d is not None and d == _pool_drive():
+        return os.path.realpath(path)
+    return real
+
+
+# --- git: where a git started in a working tree may go ------------------------------------------
+
+GIT_READ_MAX = 65536   # bytes read of a git file (.git, commondir, alternates, config) at most
+_GIT_KEYS = ("worktree", "path", "gitdir", "excludesfile", "attributesfile")   # config keys naming a path
+
+
+def _read_small(path: str, mk: Marked) -> tuple[str | None, str | None]:
+    """``(drive, None)`` when ``path`` leads onto a marked drive, else ``(None, its text or None)``: the
+    file is opened by its walked path (no link left to follow), at most :data:`GIT_READ_MAX` bytes."""
+    d, real = reach(path, mk)
+    if d is not None:
+        return d, None
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None, None
+    try:
+        if not stat_mod.S_ISREG(os.fstat(fd).st_mode):
+            return None, None
+        return None, os.read(fd, GIT_READ_MAX).decode("utf-8", "replace")
+    except OSError:
+        return None, None
+    finally:
+        os.close(fd)
+
+
+def _tree(path: str, mk: Marked) -> tuple[str | None, str]:
+    """A folder git reads as a whole: ``(drive, walked path)``; a drive mounted anywhere below counts."""
+    d, real = reach(path, mk)
+    return d or mk.below(real), real
+
+
+def git_drive(worktree: str) -> str | None:
+    """The marked drive a git started in the folder ``worktree`` could touch, found without touching it,
+    or ``None``. Looked at: the working tree (its path, and a marked drive mounted anywhere below it);
+    ``.git`` (a link, or a ``gitdir:`` file, and the folder it names, with a drive mounted below it); that
+    folder's ``commondir`` and ``objects/info/alternates``; the path values (``worktree``, ``path``,
+    ``gitdir``, ``excludesfile``, ``attributesfile``) in its ``config``. What git reads beyond these (the
+    user's own config, an included file's contents, a submodule's own repository) is covered by
+    ``projects.git``'s bounded wait only."""
+    mk = marked()
+    if mk is None:
+        return None
+    if not worktree.startswith("/"):
+        worktree = os.path.join(os.getcwd(), worktree)
+    d, wt = _tree(worktree, mk)
+    if d is not None:
+        return d
+    dot = f"{wt.rstrip('/')}/.git"
+    d, gd = _tree(dot, mk)
+    if d is not None:
+        return d
+    d, text = _read_small(dot, mk)
+    if d is not None:
+        return d
+    if text is not None:   # a file: "gitdir: <folder>", relative to the folder that holds it
+        line = text.split("\n", 1)[0].strip()
+        if not line.startswith("gitdir:"):
+            return None
+        d, gd = _tree(os.path.join(wt, line[len("gitdir:"):].strip()), mk)
+        if d is not None:
+            return d
+    dirs = [gd]
+    d, common = _read_small(f"{gd}/commondir", mk)
+    if d is not None:
+        return d
+    if common and common.strip():
+        d, cd = _tree(os.path.join(gd, common.strip().split("\n", 1)[0]), mk)
+        if d is not None:
+            return d
+        dirs.append(cd)
+    for g in dirs:
+        d, alt = _read_small(f"{g}/objects/info/alternates", mk)
+        if d is not None:
+            return d
+        for line in (alt or "").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                if (d := _tree(os.path.join(f"{g}/objects", line), mk)[0]) is not None:
+                    return d
+        d, conf = _read_small(f"{g}/config", mk)
+        if d is not None:
+            return d
+        for line in (conf or "").splitlines():
+            k, eq, v = line.partition("=")
+            if eq and k.strip().lower() in _GIT_KEYS and (v := v.strip().strip('"')):
+                v = os.path.expanduser(v)
+                for p in ([v] if v.startswith("/") else [os.path.join(wt, v), os.path.join(g, v)]):
+                    if (d := _tree(p, mk)[0]) is not None:
+                        return d
+    return None
 
 
 # --- the pools ------------------------------------------------------------------------------

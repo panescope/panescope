@@ -269,7 +269,7 @@ def _slow_child(e: os.DirEntry, mk, walked: str) -> tuple[str, bool] | None:
             return None
     except OSError:
         return None
-    d = slowio.reach(child, mk)[0]
+    d = slowio.walk(child, mk).drive   # a loop and no drive: ordinary (the kernel gives up on it, ELOOP)
     return None if d is None else (d, True)
 
 
@@ -479,7 +479,7 @@ def _project_in(cwd: str, root: Path) -> dict | None:
             return None
         try:
             # a root on a marked drive: its walked form; the real cwd (not on one) is never below it
-            rel = Path(os.path.realpath(cwd)).relative_to(slowio.realpath(os.fspath(root)))
+            rel = Path(slowio.realpath(cwd)).relative_to(slowio.realpath(os.fspath(root)))
         except ValueError:
             return None
     parts = rel.parts

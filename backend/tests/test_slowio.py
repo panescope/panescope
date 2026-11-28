@@ -3,6 +3,7 @@ touching the drive, and the pool's limit and bound."""
 import asyncio
 import concurrent.futures
 import os
+import random
 import threading
 import time
 
@@ -10,7 +11,7 @@ import pytest
 
 from panescope import slowio
 from panescope.storage import mounts
-from tests.slowfake import BoundPassed, HungDrive, bounded
+from tests.slowfake import BoundPassed, HungDrive, bounded, realpath_311
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +50,7 @@ def tree(tmp_path, monkeypatch):
 @pytest.mark.parametrize("path,hit", [
     ("drive", True), ("drive/in/deep", True), ("home/abs", True), ("home/abs/deep/x", True),
     ("home/rel/deep", True), ("home/chain", True), ("home/work/../abs", True), ("home/plain", False),
-    ("home/plain/x", False), ("home/missing/x", False), ("home/loop", False), ("home/work/../../drive", True),
+    ("home/plain/x", False), ("home/missing/x", False), ("home/loop", True), ("home/work/../../drive", True),
 ])
 def test_reach_finds_the_drive_without_touching_it(tree, path, hit):
     t, drive, hang = tree
@@ -213,8 +214,8 @@ def test_reach_finds_the_drive_where_realpath_or_the_text_would_go(odd, path):
 
 
 @pytest.mark.parametrize("path", [
-    "home/missing/x", "home/missing/../work", "home/loop/../plain", "home/file/../work/a", "home/deep",
-    "home/deep/..", "home/work/a/b/.", "home//work//", "home/plain/../loop/x",
+    "home/missing/x", "home/missing/../work", "home/file/../work/a", "home/deep",
+    "home/deep/..", "home/work/a/b/.", "home//work//",
 ])
 def test_reach_walks_as_realpath_where_no_drive_is_entered(odd, path):
     t, drive, hang = odd
@@ -247,4 +248,146 @@ def test_a_walk_past_its_bound_names_a_drive(odd, monkeypatch):
     t, drive, hang = odd
     monkeypatch.setattr(slowio, "MAX_STEPS", 3)
     assert slowio.reach(f"{t}/home/work/a/b", marked(drive))[0] == drive   # five parts: past the bound
+    assert hang.calls == []
+
+
+# --- the walk's own rule: realpath's answer on any Python, loops failing closed --------------------------
+
+@pytest.fixture
+def loop311(tree):
+    """The shape Python 3.11's realpath and 3.13's read apart: ``L -> L``, ``B -> <elsewhere>/a/b``,
+    ``A -> L/../B/../../drive/in``. 3.11 stops at the loop and folds the rest as text, onto the drive; 3.13
+    keeps ``L`` as text and walks on, elsewhere; the kernel gives up at the loop (``ELOOP``)."""
+    t, drive, hang = tree
+    os.makedirs(f"{t}/elsewhere/a/b")
+    os.symlink("L", f"{t}/home/L")
+    os.symlink(f"{t}/elsewhere/a/b", f"{t}/home/B")
+    os.symlink("L/../B/../../drive/in", f"{t}/home/A")
+    return t, drive, hang
+
+
+def test_a_loop_names_a_drive_where_any_realpath_could_go(loop311):
+    t, drive, hang = loop311
+    p = f"{t}/home/A/deep"
+    assert realpath_311(p).startswith(drive + "/")   # the shape is the one 3.11 resolves onto the drive
+    w = slowio.walk(p, marked(drive))
+    assert (w.drive, w.loop) == (None, True)
+    assert slowio.reach(p, marked(drive))[0] == drive   # fails closed: handled in the drive's pool
+    assert slowio.reach(f"{t}/home/L", marked(drive))[0] == drive
+    assert hang.calls == []
+
+
+def test_slowio_realpath_never_asks_the_standard_library(loop311, monkeypatch):
+    """With a drive marked, the walk decides: the running Python's realpath (here 3.11's) is never called
+    outside the drive's pool; with nothing marked it is, as before."""
+    t, drive, hang = loop311
+    monkeypatch.setattr(os.path, "realpath", realpath_311)
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", drive)
+    p = f"{t}/home/A/deep"
+    assert slowio.realpath(p) == slowio.walk(p, marked(drive)).real
+    assert not slowio.realpath(p).startswith(drive)
+    assert slowio.realpath(f"{t}/home/plain/x") == f"{t}/home/work/x"
+    assert hang.calls == []
+    monkeypatch.delenv("PANESCOPE_STORAGE_SLOW")
+    assert slowio.realpath(f"{t}/home/plain/x") == realpath_311(f"{t}/home/plain/x")
+
+
+def test_in_the_drives_own_pool_its_paths_get_realpath(tree, monkeypatch):
+    t, drive, hang = tree
+    hang.hung = False
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", drive)
+    os.symlink("deep", f"{drive}/in/inner")
+    p = f"{t}/home/abs/inner"
+    assert slowio.realpath(p) == f"{drive}/in/inner"   # the walk stops at the drive: the rest as given
+    assert hang.calls == []
+    fut = slowio.submit(drive, slowio.realpath, p)
+    assert fut.result(5) == f"{drive}/in/deep"
+    assert {n for _, n in hang.calls} and all(n.startswith("panescope-slow") for _, n in hang.calls)
+
+
+def _random_tree(t: str, rnd: random.Random) -> list[str]:
+    names = ["a", "b", "c", "d", "e"]
+    dirs = [t]
+    for _ in range(30):
+        p = f"{rnd.choice(dirs)}/{rnd.choice(names)}"
+        if os.path.lexists(p):
+            continue
+        r = rnd.random()
+        if r < 0.3:
+            os.mkdir(p)
+            dirs.append(p)
+        elif r < 0.4:
+            open(p, "w").close()
+        else:
+            parts = [rnd.choice([*names, "..", ".", "missing", ""]) for _ in range(rnd.randint(1, 4))]
+            target = "/".join(parts) or "."
+            if rnd.random() < 0.3:
+                target = f"{rnd.choice(dirs)}/{target}"
+            try:
+                os.symlink(target, p)
+            except OSError:
+                pass
+    return dirs
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_the_walk_is_realpath_wherever_it_meets_no_loop(tmp_path, seed):
+    """Generated trees of folders, files and links (relative, absolute, with ``..``, ``.``, missing parts,
+    loops): for every path whose walk meets no loop, the walked path is the running Python's realpath (the
+    suite runs under 3.11 and 3.13)."""
+    rnd = random.Random(seed)
+    t = os.path.realpath(tmp_path)
+    dirs = _random_tree(t, rnd)
+    mk = marked(f"{t}/never-in-the-tree")
+    walked = loops = 0
+    for _ in range(120):
+        comps = [rnd.choice(["a", "b", "c", "d", "e", "..", ".", "", "missing"]) for _ in range(rnd.randint(0, 6))]
+        p = "/".join([rnd.choice(dirs), *comps])
+        w = slowio.walk(p, mk)
+        assert w.drive is None, p
+        if w.loop:
+            loops += 1
+            assert slowio.reach(p, mk)[0] == mk.assumed()
+            continue
+        walked += 1
+        assert w.real == os.path.realpath(p), p
+    assert walked >= 20, (walked, loops)
+
+
+def test_the_walk_keeps_each_link_it_resolved(tree):
+    """``k<i> -> k<i-1>/../k<i-1>``: each link is resolved once (its cache), as realpath does; without the
+    cache the walk would take 2**30 steps, pass its bound and name a drive."""
+    t, drive, hang = tree
+    os.symlink("work", f"{t}/home/k0")
+    for i in range(1, 31):
+        os.symlink(f"k{i - 1}/../k{i - 1}", f"{t}/home/k{i}")
+    p = f"{t}/home/k30/x"
+    assert slowio.reach(p, marked(drive)) == (None, f"{t}/home/work/x") == (None, os.path.realpath(p))
+    assert hang.calls == []
+
+
+def test_a_link_on_a_proc_file_system_names_a_drive(tree, monkeypatch):
+    """``/proc/<pid>/root`` and its kind are not where their text says: such a link fails closed."""
+    t, drive, hang = tree
+    m = marked(drive)
+    mk = slowio.Marked(m.test, m.roots, ("/proc",))
+    assert slowio.reach(f"/proc/self/root{t}/home/work", mk)[0] == drive
+    assert slowio.reach(f"{t}/home/plain", mk) == (None, f"{t}/home/work")
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", drive)
+    assert "/proc" in slowio.marked().magic
+    assert hang.calls == []
+
+
+def test_classification_tests_entries_by_the_walked_root(tree, monkeypatch):
+    """A projects root reached through a link: its entries are tested by the root's real path, so the marked
+    drive among them is not touched."""
+    from pathlib import Path
+
+    from panescope.projects import classify
+    t, drive, hang = tree
+    os.symlink(t, f"{t}/home/rootlink")
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", drive)
+    classify.clear_cache()
+    cls = classify.build(Path(f"{t}/home/rootlink"))
+    assert {e.name: e.drive for e in cls.entries}.get("drive") == drive
     assert hang.calls == []

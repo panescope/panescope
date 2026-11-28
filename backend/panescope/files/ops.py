@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, slowio
 from .paths import (PathError, is_git_internal, last_component, name_ok, parent_rel, projects_root,
                     resolve, validate_rel)
 
@@ -105,7 +105,7 @@ def _valid(rel: str) -> str:
 
 
 def _real_root() -> str:
-    return os.path.realpath(projects_root())
+    return slowio.realpath(os.fspath(projects_root()))
 
 
 def _inside(real: str) -> bool:
@@ -172,7 +172,7 @@ def entry_of(path: str, name: str) -> dict[str, Any]:
             out["target_type"] = ttype if ttype in ("file", "dir") else "other"
         except OSError:
             out["target_type"] = "missing"
-        out["outside"] = not _inside(os.path.realpath(path))
+        out["outside"] = not _inside(slowio.realpath(path))
         out["size"] = lst.st_size
     elif kind == "file":
         out["size"] = lst.st_size
@@ -225,9 +225,10 @@ def list_dir(rel: str, mk: Any = None, real: str | None = None) -> dict[str, Any
 
 def _slow_child(de: os.DirEntry, mk: Any, real: str) -> tuple[str, bool, str] | None:
     """(drive, is a link, path reached) when the entry leads onto a marked drive: by its path's text (a mount
-    point of the drive), else, for a link, by its walk (``slowio.reach``). The entry's own type comes from
-    the folder's listing; a link is read with ``lstat`` and ``readlink`` only."""
-    from .. import slowio
+    point of the drive), else, for a link, by its walk (``slowio.walk``). The entry's own type comes from
+    the folder's listing; a link is read with ``lstat`` and ``readlink`` only. A link whose walk meets a loop
+    and no drive stays an ordinary entry: the kernel gives up on it (``ELOOP``) within the steps the walk
+    took, and ``entry_of`` resolves it by ``slowio.realpath`` only."""
     child = f"{real.rstrip('/')}/{de.name}"
     if (d := mk.test(child)) is not None:
         return d, False, child
@@ -236,8 +237,8 @@ def _slow_child(de: os.DirEntry, mk: Any, real: str) -> tuple[str, bool, str] | 
             return None
     except OSError:
         return None
-    d, reached = slowio.reach(child, mk)
-    return None if d is None else (d, True, reached)
+    w = slowio.walk(child, mk)
+    return None if w.drive is None else (w.drive, True, w.real)
 
 
 def describe(path: str, names: list[str]) -> dict[str, tuple[bool, dict[str, Any]]]:
@@ -302,7 +303,7 @@ def list_finish(part: SlowChildren, described: dict[str, tuple[bool, dict[str, A
             entries.append(entry_of(os.path.join(part.path, name), name))
         except OSError:
             continue  # vanished meanwhile
-    return {"path": part.rel, "real": _real_if_differs(part.rel, os.path.realpath(part.path)), "entries": entries,
+    return {"path": part.rel, "real": _real_if_differs(part.rel, slowio.realpath(part.path)), "entries": entries,
             "truncated": truncated}
 
 
@@ -387,7 +388,7 @@ def read_text(rel: str) -> dict[str, Any]:
         raise FileOpError(413, f"too large for the editor (> {cap} bytes); download it instead")
     if is_binary(data):
         raise FileOpError(415, "binary file; download it instead")
-    realp = os.path.realpath(p)
+    realp = slowio.realpath(p)
     return {"path": rel, "content": data.decode("utf-8"), "version": version_of(data), "size": len(data),
             "mtime": st.st_mtime, "real": _real_if_differs(rel, realp),
             "writable": _owned(st) and not is_git_internal(rel) and not _real_is_git_internal(realp),
@@ -505,7 +506,7 @@ def _write_target(rel: str) -> str:
     """The real path a save of ``rel`` writes to (D49: a symlinked final component → its target)."""
     p = os.fspath(resolve(rel))
     if os.path.islink(p):
-        return os.path.realpath(p)
+        return slowio.realpath(p)
     parent = os.fspath(resolve(parent_rel(rel)))
     try:
         pst = os.stat(parent)
@@ -513,7 +514,7 @@ def _write_target(rel: str) -> str:
         raise FileOpError(404, "parent directory missing") from None
     if not stat_mod.S_ISDIR(pst.st_mode):
         raise FileOpError(404, "parent is not a directory")
-    return os.path.join(os.path.realpath(parent), last_component(rel))
+    return os.path.join(slowio.realpath(parent), last_component(rel))
 
 
 def _current(target: str) -> tuple[dict[str, Any] | None, int | None]:
@@ -670,7 +671,7 @@ class UploadSink:
             raise FileOpError(404, "directory missing") from None
         if not stat_mod.S_ISDIR(st.st_mode):
             raise FileOpError(422, "not a directory")
-        self.real_dir = os.path.realpath(d)
+        self.real_dir = slowio.realpath(d)
         self.final = os.path.join(self.real_dir, self.name)
         _refuse_git(self.rel, self.final)
         self._check_existing()
@@ -768,7 +769,7 @@ def mkdir(rel: str) -> dict[str, Any]:
         raise FileOpError(404, "parent directory missing") from None
     if not stat_mod.S_ISDIR(pst.st_mode):
         raise FileOpError(404, "parent is not a directory")
-    real_parent = os.path.realpath(parent)
+    real_parent = slowio.realpath(parent)
     target = os.path.join(real_parent, last_component(rel))
     _refuse_git(rel, target)
     try:
@@ -788,7 +789,7 @@ def _link_path(rel: str) -> tuple[str, str]:
         raise FileOpError(404, "parent directory missing") from None
     if not stat_mod.S_ISDIR(pst.st_mode):
         raise FileOpError(404, "parent is not a directory")
-    return os.path.realpath(parent), last_component(rel)
+    return slowio.realpath(parent), last_component(rel)
 
 
 def rename(src_rel: str, dst_rel: str) -> dict[str, Any]:

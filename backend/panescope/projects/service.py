@@ -168,7 +168,9 @@ async def _classified(rs: list[dict] | None = None) -> list[tuple[dict, classify
 
 
 def _git_paths(r: dict, entries) -> list[str]:
-    """The entries whose git summary is read: never one on a marked drive (git there could wait without end)."""
+    """The entries whose git summary is read: never one on a marked drive (git there could wait without end).
+    One elsewhere from which git could reach such a drive starts no git either (``git.run_git``): its
+    ``git`` is null, as here."""
     return [os.path.join(r["path"], e.path) for e in entries if e.has_git and not e.drive]
 
 
@@ -204,7 +206,7 @@ async def build_detail(src: Sources, path: str, root: str | None = None) -> dict
     truncated = False
     if e.has_git and not e.drive:
         det = await git.detail(abs_path)
-        if "error" not in det:
+        if det is not None and "error" not in det:
             commits, changes, truncated = det["commits"], det["changes"], det["changes_truncated"]
             ctx["git"][abs_path] = det["summary"]
     d = _entry_dict(e, r, ctx, hidden=True)

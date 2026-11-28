@@ -9,6 +9,11 @@
   shell); 5 s timeout, then the process is killed and the result is
   ``{"error": "timeout"}``; at most 4 git processes at once; results cached 15 s per
   repo (summary and detail separately). Nothing polls in the background.
+* A killed git is waited for ``KILL_WAIT`` seconds at most (one waiting in the kernel on a drive that does
+  not answer survives SIGKILL): its slot comes back, it is counted, and while ``STUCK_MAX`` of them live
+  no git starts (``{"error": "git does not answer"}`` at once).
+* No git starts in a folder from which it could reach a drive marked as slow (``slowio.git_drive``):
+  such a repo has no git state (``None``).
 * Never raises: not a repo / git missing / any failure → ``{"error": …}``.
 """
 from __future__ import annotations
@@ -18,6 +23,8 @@ import logging
 import os
 import time
 import weakref
+
+from .. import slowio
 
 log = logging.getLogger("panescope.projects.git")
 
@@ -52,30 +59,67 @@ def _sem() -> asyncio.Semaphore:
     return s
 
 
+class GitStuck(Exception):
+    """``STUCK_MAX`` killed gits are still alive (stuck in the kernel): no new one is started."""
+
+
+class GitOnSlowDrive(Exception):
+    """A git started here could touch the drive marked as slow ``drive`` (``slowio.git_drive``)."""
+
+    def __init__(self, drive: str) -> None:
+        super().__init__(drive)
+        self.drive = drive
+
+
+KILL_WAIT = 2.0          # seconds a killed git is waited for; then it is left alive and counted as stuck
+STUCK_MAX = CONCURRENCY  # stuck gits at most: then no git starts, and the answer comes at once
+_stuck: set = set()      # killed processes that did not end (a git waiting in the kernel survives SIGKILL)
+
+
+def stuck() -> int:
+    """How many killed gits are still alive (the ones that ended meanwhile leave the count)."""
+    for p in list(_stuck):
+        if p.returncode is not None:
+            _stuck.discard(p)
+    return len(_stuck)
+
+
+async def _end(proc: asyncio.subprocess.Process) -> None:
+    """Kill ``proc`` and wait for it ``KILL_WAIT`` seconds at most; one that does not end is recorded."""
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(proc.wait(), KILL_WAIT)
+    except asyncio.TimeoutError:
+        _stuck.add(proc)
+        log.warning("git %s did not end after SIGKILL (waiting in the kernel?); %d stuck", proc.pid, stuck())
+
+
 async def run_git(cwd: str, *args: str, timeout: float | None = None) -> tuple[int, bytes, bytes]:
-    """Run ``git args…`` in ``cwd``; (returncode, stdout, stderr). Raises GitTimeout
-    (after killing the process) or OSError (git missing, cwd gone)."""
+    """Run ``git args…`` in ``cwd``; (returncode, stdout, stderr). Raises GitTimeout (after killing
+    the process), GitOnSlowDrive or GitStuck (nothing started) or OSError (git missing, cwd gone). A
+    killed git is waited for ``KILL_WAIT`` seconds at most, so its slot always comes back."""
     timeout = TIMEOUT if timeout is None else timeout
+    if stuck() >= STUCK_MAX:
+        raise GitStuck()
+    if (drive := await asyncio.to_thread(slowio.git_drive, cwd)) is not None:
+        raise GitOnSlowDrive(drive)
     async with _sem():
+        if stuck() >= STUCK_MAX:
+            raise GitStuck()
         proc = await asyncio.create_subprocess_exec(
             GIT, *args, cwd=cwd, env=_env(), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            await proc.wait()
+            await _end(proc)
             raise GitTimeout() from None
         except BaseException:
             if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                await proc.wait()
+                await _end(proc)
             raise
         return proc.returncode, out, err
 
@@ -168,7 +212,7 @@ def _err(stderr: bytes, rc: int) -> str:
 
 # --- public ---------------------------------------------------------------------------------
 
-async def _compute(path: str, detail: bool) -> dict:
+async def _compute(path: str, detail: bool) -> dict | None:
     try:
         rc, out, err = await run_git(path, *STATUS_ARGS)
         if rc != 0:
@@ -177,6 +221,10 @@ async def _compute(path: str, detail: bool) -> dict:
         lrc, lout, _ = await run_git(path, "log", f"-{LOG_DETAIL if detail else 1}", LOG_FORMAT)
     except GitTimeout:
         return {"error": "timeout"}
+    except GitOnSlowDrive:
+        return None
+    except GitStuck:
+        return {"error": "git does not answer"}
     except FileNotFoundError as e:
         return {"error": "git not found" if e.filename in (GIT, None) else "not found"}
     except OSError as e:
@@ -190,17 +238,19 @@ async def _compute(path: str, detail: bool) -> dict:
     return summary
 
 
-async def summary(path: str) -> dict:
-    """``GitSummary`` (or ``{error}``) for the repo at ``path``; cached 15 s."""
+async def summary(path: str) -> dict | None:
+    """``GitSummary`` (or ``{error}``) for the repo at ``path``; cached 15 s. ``None`` (not cached): no git
+    was started, it could reach a drive marked as slow."""
     return await _cached(path, False)
 
 
-async def detail(path: str) -> dict:
-    """``{summary, commits, changes, changes_truncated}`` or ``{error}``; cached 15 s."""
+async def detail(path: str) -> dict | None:
+    """``{summary, commits, changes, changes_truncated}`` or ``{error}``; cached 15 s; ``None`` as for
+    :func:`summary`."""
     return await _cached(path, True)
 
 
-async def _cached(path: str, detail_: bool) -> dict:
+async def _cached(path: str, detail_: bool) -> dict | None:
     key = (path, detail_)
     now = time.monotonic()
     hit = _cache.get(key)
@@ -211,6 +261,8 @@ async def _cached(path: str, detail_: bool) -> dict:
     except Exception as e:   # never a 500 (D58)
         log.warning("git %s failed: %r", path, e)
         val = {"error": "failed"}
+    if val is None:
+        return None
     _cache[key] = (time.monotonic(), val)
     if len(_cache) > 512:
         for k in [k for k, v in _cache.items() if now - v[0] >= CACHE_TTL]:

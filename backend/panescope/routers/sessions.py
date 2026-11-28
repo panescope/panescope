@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -258,8 +259,10 @@ def _resolve_cwd(cwd: str | None) -> str:
         return str(HOME)
     if "\0" in cwd or len(cwd) > 4096:
         raise HTTPException(422, "invalid cwd")
-    p = Path(os.path.realpath(os.path.expanduser(cwd)))
-    home = Path(os.path.realpath(HOME))
+    # resolved by the slow-drive walk (``os.path.realpath`` itself when no drive is marked): no Python
+    # version's resolver decides whether a path leads onto a marked drive
+    p = Path(slowio.realpath(os.path.expanduser(cwd)))
+    home = Path(slowio.realpath(os.fspath(HOME)))
     if p == home or home in p.parents:
         try:
             is_dir = p.is_dir()
@@ -301,8 +304,9 @@ def _cwd_drive(cwd: str | None) -> str | None:
     if home_d is not None:
         return home_d
     ex_d = slowio.reach(ex, mk)[0]
+    entered = slowio.walk(ex, mk).drive if ex_d is not None else None   # not one reach only assumes (a loop)
     lex_in_root = lex.startswith("/") and _projects_cwd(lex) is not None
-    if ex_d is not None and not lex_in_root and not (ex_d == home or ex_d.startswith(home.rstrip("/") + "/")):
+    if entered is not None and not lex_in_root and not (entered == home or entered.startswith(home.rstrip("/") + "/")):
         return _REFUSED
     return ex_d or (slowio.reach(lex, mk)[0] if lex.startswith("/") else None)
 
@@ -319,6 +323,11 @@ def _no_answer(e: slowio.NoAnswer) -> JSONResponse:
 async def resolve_cwd(cwd: str | None) -> str:
     """``_resolve_cwd`` off the event loop: in the shared pool, or, for a directory that leads onto a drive
     marked as slow, in that drive's pool under its limit (``slowio.NoAnswer`` when it passes)."""
+    return (await resolve_cwd_on(cwd))[0]
+
+
+async def resolve_cwd_on(cwd: str | None) -> tuple[str, str | None]:
+    """:func:`resolve_cwd`, with the marked drive the folder leads onto (or None)."""
     def first():
         d = _cwd_drive(cwd)
         if d is _REFUSED:
@@ -326,8 +335,14 @@ async def resolve_cwd(cwd: str | None) -> str:
         return _OnDrive(d) if d is not None else _resolve_cwd(cwd)
     res = await asyncio.to_thread(first)
     if isinstance(res, _OnDrive):
-        return await slowio.run(res.drive, _resolve_cwd, cwd)
-    return res
+        return await slowio.run(res.drive, _resolve_cwd, cwd), res.drive
+    return res, None
+
+
+def _start_folder() -> str:
+    """Where tmux starts a session whose folder lies on a marked drive: the home folder, or ``/`` when that
+    lies on one too (found without touching it)."""
+    return "/" if slowio.drive_of(os.fspath(HOME)) is not None else os.fspath(HOME)
 
 
 def _home_form(p: str) -> str:
@@ -442,7 +457,8 @@ def _suggest(text: str, mk=None):
 
 def _slow_child(e: os.DirEntry, mk, walked: str) -> str | None:
     """The marked drive a folder's entry leads onto: a mount point of it by the path's text, a link into it
-    by its walk; None otherwise (nothing on a marked drive is touched)."""
+    by its walk; None otherwise (nothing on a marked drive is touched). A link whose walk meets a loop and
+    no drive is an ordinary entry: the kernel gives up on it within the steps the walk took."""
     child = f"{walked.rstrip('/')}/{e.name}"
     if (d := mk.test(child)) is not None:
         return d
@@ -451,7 +467,7 @@ def _slow_child(e: os.DirEntry, mk, walked: str) -> str | None:
             return None
     except OSError:
         return None
-    return slowio.reach(child, mk)[0]
+    return slowio.walk(child, mk).drive
 
 
 def _accepted_names(real: str, names: list[str]) -> list[str]:
@@ -572,16 +588,26 @@ async def new_session(request: Request, body: NewSessionBody, on: On = Depends(o
     if not is_user_session(body.name, scope):
         raise HTTPException(403, "name outside the panel's scope")
     try:
-        cwd = await resolve_cwd(body.cwd)
+        cwd, drive = await resolve_cwd_on(body.cwd)
     except slowio.NoAnswer as e:
         return _no_answer(e)
+    start = cwd
+    if drive is not None:
+        # tmux's server changes into a new session's folder itself: on a drive that stops answering, the
+        # server (and every session on it) would wait there. It starts elsewhere; the pane's shell goes there.
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in cwd):
+            raise HTTPException(422, "invalid cwd")
+        start = await asyncio.to_thread(_start_folder)
     if await _name_taken(on, body.name):
         raise HTTPException(409, "session name already exists")
     # P54: a server it has to start lives outside the service's cgroup (cli.new_session)
     # (another server: never started, cli.new_session)
-    out = await _tmux(on, "-d", "-s", body.name, "-c", cwd, "-P", "-F", "#{session_id} #{pane_id}",
+    out = await _tmux(on, "-d", "-s", body.name, "-c", start, "-P", "-F", "#{session_id} #{pane_id}",
                       runner=cli.new_session)
     sid, _, pane = out.decode().strip().partition(" ")
+    if drive is not None:
+        await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", f"cd -- {shlex.quote(cwd)}", ";",
+                    "send-keys", "-t", f"{sid}:", "Enter")
     cmd = PRESETS[body.preset]
     if cmd:
         await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", cmd, ";", "send-keys", "-t", f"{sid}:", "Enter")

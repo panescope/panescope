@@ -599,3 +599,199 @@ def test_a_process_project_beside_a_child_that_leads_onto_the_drive(env, tmp_pat
     hang.hung = True
     got, dt = timed(lambda: scan.project_for(None, ["python", f"{p}/zz/f.py"], home_base=str(tmp_path / "homes")))
     assert got == ("p/zz", True) and dt < AT_ONCE and not hang.calls, (got, dt, hang.calls)
+
+
+# --- git: never started where it could reach the drive; a killed one never waited for without end ---------
+
+def _fake_git(tmp_path, monkeypatch, body: str = "exit 0"):
+    """``git`` replaced by a script that notes the folder it was started in (one line each), then ``body``."""
+    from panescope.projects import git
+    starts = tmp_path / "git-starts"
+    exe = tmp_path / "fake-git"
+    exe.write_text(f'#!/bin/sh\necho "$PWD" >> "{starts}"\n{body}\n')
+    exe.chmod(0o755)
+    monkeypatch.setattr(git, "GIT", str(exe))
+    git.clear_cache()
+    return starts
+
+
+def test_no_git_starts_where_it_could_reach_the_drive(env, tmp_path, monkeypatch):
+    """``.git`` a link onto the drive, a ``gitdir:`` file there, a worktree whose ``commondir`` and a repo whose
+    alternates lead there, a marked drive mounted inside the working tree: no git starts, the entry has no git
+    state, and the list answers at once while the drive hangs. An ordinary repo beside them gets its git."""
+    c, hang, root = env
+    gits = os.path.join(hang.path, "data", "gits")
+    os.makedirs(f"{gits}/linked")
+    (root / "linked").mkdir()
+    (root / "linked" / ".git").symlink_to(f"{gits}/linked")
+    (root / "wt").mkdir()
+    (root / "wt" / ".git").write_text(f"gitdir: {gits}/wt\n")
+    gd = tmp_path / "gd"
+    gd.mkdir()
+    (gd / "commondir").write_text(f"{gits}/common\n")
+    (root / "common").mkdir()
+    (root / "common" / ".git").write_text(f"gitdir: {gd}\n")
+    (root / "alt" / ".git" / "objects" / "info").mkdir(parents=True)
+    (root / "alt" / ".git" / "objects" / "info" / "alternates").write_text(f"{gits}/objects\n")
+    cd = tmp_path / "cd"                                   # an ordinary common folder whose alternates lead there
+    (cd / "objects" / "info").mkdir(parents=True)
+    (cd / "objects" / "info" / "alternates").write_text(f"{gits}/objects\n")
+    (tmp_path / "gd2").mkdir()
+    (tmp_path / "gd2" / "commondir").write_text("../cd\n")
+    (root / "common2").mkdir()
+    (root / "common2" / ".git").write_text(f"gitdir: {tmp_path}/gd2\n")
+    (root / "mounted" / ".git").mkdir(parents=True)
+    (root / "mounted" / "vol").mkdir()
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", f"{hang.path},{root}/mounted/vol")
+    (root / "plain" / ".git").mkdir(parents=True)
+    starts = _fake_git(tmp_path, monkeypatch)
+    hang.calls.clear()
+    hang.hung = True
+    r, dt = timed(lambda: c.get("/api/projects", headers=GOOD))
+    assert r.status_code == 200 and dt < AT_ONCE, (r.status_code, dt)
+    by = {e["name"]: e for e in r.json()["entries"]}
+    for n in ("linked", "wt", "common", "common2", "alt", "mounted"):
+        assert by[n]["git"] is None, (n, by[n]["git"])
+        d, ddt = timed(lambda: c.get("/api/projects/detail", params={"path": n}, headers=GOOD))
+        assert d.status_code == 200 and ddt < AT_ONCE and d.json()["git"] is None and d.json()["commits"] == []
+    assert by["plain"]["git"] is not None
+    ran = starts.read_text().split()
+    assert ran and set(ran) == {os.path.realpath(root / "plain")}, ran
+    only_pool_threads(hang)   # the entry on the drive itself is read in its pool
+
+
+def test_a_git_that_survives_its_kill_gives_its_slot_back(env, tmp_path, monkeypatch):
+    """A git waiting in the kernel survives SIGKILL (faked: the kill does nothing, the git sleeps): it is
+    waited for ``KILL_WAIT`` at most, its slot comes back, it is counted, and once ``STUCK_MAX`` live no git
+    starts. Six lists in a row with five such repos all answer, the later ones at once."""
+    import asyncio
+    import signal
+
+    from panescope.projects import git
+    c, _hang, root = env
+    for i in range(5):
+        (root / f"r{i}" / ".git").mkdir(parents=True)
+    pids = tmp_path / "pids"
+    _fake_git(tmp_path, monkeypatch, f'echo $$ >> "{pids}"\nexec sleep 60')
+    monkeypatch.setattr(git, "TIMEOUT", 0.3)
+    monkeypatch.setattr(git, "KILL_WAIT", 0.3)
+    monkeypatch.setattr(asyncio.subprocess.Process, "kill", lambda self: None)
+    try:
+        times = []
+        for _ in range(6):
+            r, dt = timed(lambda: c.get("/api/projects", headers=GOOD))
+            assert r.status_code == 200, r.text
+            times.append(dt)
+            by = {e["name"]: e for e in r.json()["entries"]}
+            assert all(by[f"r{i}"]["git"]["error"] in ("timeout", "git does not answer") for i in range(5))
+            git.clear_cache()
+        assert times[0] < 4 * (0.3 + 0.3) + AT_ONCE and max(times[1:]) < AT_ONCE, times
+        assert git.stuck() == git.STUCK_MAX
+        assert len(pids.read_text().split()) == git.STUCK_MAX   # no git started once the bound was reached
+    finally:
+        monkeypatch.undo()
+        for p in pids.read_text().split() if pids.exists() else []:
+            try:
+                os.kill(int(p), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    end = time.monotonic() + 10
+    while git.stuck() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert git.stuck() == 0   # the ones that ended leave the count
+    git._stuck.clear()
+
+
+# --- Python 3.11's realpath: the code never asks it outside the drive's pool -------------------------------
+
+@pytest.fixture
+def realpath311(env, tmp_path, monkeypatch):
+    """``A3 -> L3/../B3/../../slowdrive/data``: 3.11's realpath folds the text after the loop ``L3`` onto the
+    drive, 3.13's walks on elsewhere, the kernel gives up (``ELOOP``). Under 3.13 the tests put 3.11's in place."""
+    import pathlib
+
+    from tests.slowfake import realpath_311, resolve_311
+    c, hang, root = env
+    (tmp_path / "elsewhere" / "a" / "b").mkdir(parents=True)
+    (root / "L3").symlink_to("L3")
+    (root / "B3").symlink_to(tmp_path / "elsewhere" / "a" / "b")
+    (root / "A3").symlink_to(f"L3/../B3/../../{os.path.basename(hang.path)}/data/a.txt")
+    assert realpath_311(root / "A3") == os.path.join(hang.path, "data", "a.txt")
+    monkeypatch.setattr(os.path, "realpath", realpath_311)
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve_311)
+    return c, hang, root
+
+
+def test_a_save_through_a_loop_runs_in_the_drives_pool(realpath311):
+    c, hang, _ = realpath311
+    r = check_hung(c, hang, lambda: c.put("/api/files/text", json={"path": "A3", "content": "x", "base": None},
+                                          headers=MUT))
+    assert r.json() == no_answer(hang)
+
+
+def test_a_gitdir_through_a_loop_is_not_read(realpath311, tmp_path):
+    from panescope.tmux import model
+    _, hang, root = realpath311
+    (root / "A3").unlink()
+    (root / "A3").symlink_to(f"L3/../B3/../../{os.path.basename(hang.path)}/data/gits")
+    os.makedirs(f"{hang.path}/data/gits")
+    with open(f"{hang.path}/data/gits/HEAD", "w") as f:
+        f.write("ref: refs/heads/main\n")
+    repo = tmp_path / "r3"
+    repo.mkdir()
+    (repo / ".git").write_text(f"gitdir: {root}/A3\n")
+    hang.calls.clear()
+    hang.hung = True
+    got, dt = timed(lambda: model.branch_of(str(repo), stop=tmp_path))
+    assert got is None and dt < AT_ONCE, (got, dt)
+    assert not hang.calls, hang.calls
+
+
+def test_a_session_folder_through_a_loop_gets_the_answer_it_got_before(env, tmp_path, monkeypatch):
+    """A loop names a drive only to be handled in its pool: the answer stays the one any Python gave before,
+    in a projects root and in the home folder (the drive it names lies outside it)."""
+    from panescope.routers import sessions
+    c, hang, root = env
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(sessions, "HOME", home)
+    (root / "lp").symlink_to("lp")
+    (home / "lp").symlink_to("lp")
+    for cwd in (f"{root}/lp", f"{root}/lp/x", f"{home}/lp", f"{home}/lp/x"):
+        r = c.post("/api/sessions", json={"name": "pstest-slow-d", "cwd": cwd}, headers=MUT)
+        assert (r.status_code, r.json()["detail"]) == (422, "cwd does not exist"), (cwd, r.text)
+
+
+def test_a_new_session_on_the_drive_never_gives_tmux_its_folder(env, tmp_path, monkeypatch):
+    """tmux's server changes into a new session's folder itself (a drive that stops answering would hold the
+    server): a folder on the drive is reached by the pane's shell instead, ``cd`` first; tmux starts at home."""
+    from panescope.routers import sessions
+    from panescope.tmux import cli
+    c, hang, root = env
+    monkeypatch.setattr(sessions, "HOME", tmp_path)   # the drive lies in the home folder here
+    seen: list[tuple] = []
+    real_new, real_run = cli.new_session, cli.run
+
+    async def new_session(*a, **kw):
+        seen.append(("new-session", *a))
+        return await real_new(*a, **kw)
+
+    async def run(*a, **kw):
+        seen.append(a)
+        return await real_run(*a, **kw)
+    monkeypatch.setattr(cli, "new_session", new_session)
+    monkeypatch.setattr(cli, "run", run)
+    r = c.post("/api/sessions", json={"name": "pstest-slow-e", "cwd": f"{root}/data"}, headers=MUT)
+    assert r.status_code == 201, r.text
+    new = next(s for s in seen if s[0] == "new-session")
+    assert new[new.index("-c") + 1] == os.fspath(sessions.HOME)
+    keys = [s for s in seen if s[0] == "send-keys"]
+    assert keys and keys[0][3:5] == ("-l", f"cd -- {hang.path}/data"), keys   # under home: its real path
+    seen.clear()
+    r = c.post("/api/sessions", json={"name": "pstest-slow-f", "cwd": f"{root}/proj"}, headers=MUT)
+    assert r.status_code == 201, r.text
+    new = next(s for s in seen if s[0] == "new-session")
+    assert new[new.index("-c") + 1] == f"{root}/proj" and not any(s[0] == "send-keys" for s in seen)
+    os.makedirs(f"{hang.path}/data/x\ny")   # a line break would end the typed cd early
+    bad = c.post("/api/sessions", json={"name": "pstest-slow-g", "cwd": f"{hang.path}/data/x\ny"}, headers=MUT)
+    assert (bad.status_code, bad.json()["detail"]) == (422, "invalid cwd")

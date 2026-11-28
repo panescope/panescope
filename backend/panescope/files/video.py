@@ -475,6 +475,8 @@ class Live:
 
 
 def _stream_failed(e: Exception) -> VideoError:
+    if isinstance(e, sandbox.Busy):   # earlier runs are stuck on a drive that does not answer
+        return VideoError(503, "busy", "the server is reading other videos; try again shortly")
     if isinstance(e, sandbox.Missing):
         return VideoError(503, "missing", str(e), missing="bwrap")
     if isinstance(e, sandbox.Failed) and e.why == "memory":
@@ -508,7 +510,7 @@ async def open_stream(fd: int, inf: Info, p: Plan, start: float, stop: asyncio.E
         if not first:
             try:
                 await run.result()
-            except (sandbox.Missing, sandbox.Failed) as e:
+            except (sandbox.Missing, sandbox.Failed, sandbox.Busy) as e:
                 raise _stream_failed(e) from None
             raise VideoError(422, "broken", "ffmpeg made nothing from this file at this time")
         return Live(run, first)
@@ -557,6 +559,6 @@ async def probe() -> dict:
         return {"ok": False, "detail": "ffmpeg and ffprobe not found in /usr/local/bin, /usr/bin or /bin"}
     try:
         return dict(await _encoders(ff))
-    except (sandbox.Missing, sandbox.Failed, OSError) as e:
+    except (sandbox.Missing, sandbox.Failed, sandbox.Busy, OSError) as e:
         # Without the sandbox nothing converts anyway (the bwrap line says why); ffmpeg itself is there.
         return {"ok": True, "bin": ff.ffmpeg, "note": f"its encoders were not checked ({e})"}

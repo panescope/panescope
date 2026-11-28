@@ -470,6 +470,35 @@ def live_count() -> int:
     return sum(1 for p in _LIVE if p.returncode is None)
 
 
+# A run whose input lies on a drive that stops answering cannot end: its processes hold the file, and the
+# kernel's close of it at their exit waits on the drive, SIGKILL or not (a FUSE drive: shown on a real one).
+# Such a run is waited for KILL_WAIT seconds after its end or kill, then left and counted, so its slot and its
+# request come back; while STUCK_MAX are left no run starts (Busy).
+KILL_WAIT = 5.0
+STUCK_MAX = 4
+_STUCK: set[asyncio.subprocess.Process] = set()
+
+
+def stuck_count() -> int:
+    """Runs left after their kill that have not ended yet (the ones that ended leave the count)."""
+    for p in list(_STUCK):
+        if p.returncode is not None:
+            _STUCK.discard(p)
+    return len(_STUCK)
+
+
+async def _wait_end(proc: asyncio.subprocess.Process) -> None:
+    """Wait for ``proc`` (ended or killed) ``KILL_WAIT`` seconds at most; one that does not end is counted."""
+    if proc in _STUCK:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(proc.wait()), KILL_WAIT)
+    except asyncio.TimeoutError:
+        _STUCK.add(proc)
+        log.warning("a sandbox (bwrap %s) did not end %g s after its kill (its file's drive does not answer?);"
+                    " %d left", proc.pid, KILL_WAIT, stuck_count())
+
+
 @dataclass
 class Run:
     """A finished, successful run; its folder exists until the ``run()`` block ends."""
@@ -620,6 +649,8 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str, stdout_fd: i
     loop = asyncio.get_running_loop()
     deadline = loop.time() + lim.wall
     try:
+        if stuck_count() >= STUCK_MAX:
+            raise Busy()
         filt = seccomp_filter()
         seccomp_fd = os.memfd_create("panescope-seccomp", os.MFD_CLOEXEC)
     except BaseException:
@@ -713,7 +744,7 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str, stdout_fd: i
                 else:
                     no_go()
                     _kill(proc)
-        await proc.wait()
+        await _wait_end(proc)   # ended or killed by now; one that cannot end is left (KILL_WAIT)
     finally:
         no_go()
         if proc.returncode is None:  # cancelled, or an error above: never leave it running
@@ -721,7 +752,7 @@ async def _execute(t: Tools, job: Job, input_fd: int, run_dir: str, stdout_fd: i
                 with contextlib.suppress(Missing):
                     _SCOPES[proc] = _scope_of(proc.pid)
             _kill(proc)
-            await asyncio.shield(proc.wait())
+            await _wait_end(proc)
         _kill(proc)  # whatever is left: the held child, the rest of its scope
         _SCOPES.pop(proc, None)
         if (fd := _CHILDREN.pop(proc, None)) is not None:
@@ -829,6 +860,9 @@ async def probe() -> dict:
             return {"ok": False, "bin": t.bwrap, "detail": str(e)}
         except Failed as e:
             return {"ok": False, "bin": t.bwrap, "detail": f"the sandbox test failed ({e})"}
+        except Busy:
+            return {"ok": False, "bin": t.bwrap,
+                    "detail": f"{stuck_count()} runs could not end (a drive that does not answer): none starts now"}
         finally:
             os.close(fd)
     return {"ok": True, "bin": t.bwrap}
