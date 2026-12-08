@@ -4,6 +4,7 @@ Most cases are decided before tmux is touched; the panescope-* case uses a
 throwaway ``panescope-pstest-ev-*`` session (named so the terminal bridge's GC
 pattern does not match it).
 """
+import os
 import subprocess
 import uuid
 
@@ -166,3 +167,24 @@ def test_unknown_ids_404(app_client):
     assert app_client.delete(f"/api/sessions/{big}", headers=MUT).status_code == 404
     assert app_client.delete(f"/api/windows/{big}", headers=MUT).status_code == 404
     assert app_client.delete(f"/api/panes/{big}", headers=MUT).status_code == 404
+
+
+@pytest.mark.tmux
+@pytest.mark.parametrize("folder", ["n#{session_name}x", "n#(true)x", "n##x", "n#x", "#{pane_id}", "n#[bold]x",
+                                    "n##[x", "n###[y]", "#[", "####[#(true)]", "#(true)##[#{pane_id}","n#", "#", "##", "#(true)#{pane_id}#[fg=red]#"])
+def test_a_folder_name_is_never_a_tmux_format(tmp_path, monkeypatch, folder):
+    """tmux expands formats in ``new-session -c``: a folder named ``#(...)`` must start no command, and the
+    pane must open in that very folder (an expanded name is another path)."""
+    root = tmp_path / "root"
+    (root / folder).mkdir(parents=True)
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", str(root))
+    monkeypatch.setenv("PANESCOPE_TMUX_SCOPE", "^pstest-ev-")
+    c = TestClient(create_app(Settings(secret=SECRET, allowed_origin=ORIGIN)))
+    name = f"pstest-ev-{uuid.uuid4().hex[:6]}"
+    try:
+        r = c.post("/api/sessions", json={"name": name, "cwd": f"{root}/{folder}"}, headers=MUT)
+        assert r.status_code == 201, r.text
+        got = tm("display-message", "-p", "-t", f"{name}:", "#{pane_current_path}").stdout.strip()
+        assert got == os.path.realpath(root / folder)
+    finally:
+        tm("kill-session", "-t", name)

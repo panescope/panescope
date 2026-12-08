@@ -49,6 +49,13 @@ ALLOWED_KEYS = frozenset(
 PRESETS = {"shell": None, "claude": "claude", "codex": "codex", "agy": "agy"}
 CWD_VAR = "PANESCOPE_CWD"            # a new session's folder on a marked drive, in the session's environment
 CD_LINE = f'cd -- "${CWD_VAR}"'      # typed into its pane: the same text in sh, bash, zsh and fish
+
+
+def _literal(path: str) -> str:
+    """``path`` as tmux must be given it where it expands formats (``new-session -c``): ``#(...)`` in a
+    folder's name would run as a command. A doubled ``#`` is read as one literal ``#``; a run of ``#``
+    right before ``[`` is kept by tmux as it is, whatever its length, so such a run is left alone."""
+    return re.sub(r"#(?!#*\[)", "##", path)
 MAX_TEXT = 64 * 1024
 HOME = Path(os.path.expanduser("~"))
 
@@ -606,8 +613,8 @@ async def new_session(request: Request, body: NewSessionBody, on: On = Depends(o
     # A folder on a marked drive reaches the pane's shell through the session's environment (tmux does not
     # expand ``-e`` values): the typed line is a constant, so no byte of the folder's name is ever shell text.
     env = ("-e", f"{CWD_VAR}={cwd}") if drive is not None else ()
-    out = await _tmux(on, "-d", "-s", body.name, *env, "-c", start, "-P", "-F", "#{session_id} #{pane_id}",
-                      runner=cli.new_session)
+    out = await _tmux(on, "-d", "-s", body.name, *env, "-c", _literal(start), "-P", "-F",
+                      "#{session_id} #{pane_id}", runner=cli.new_session)
     sid, _, pane = out.decode().strip().partition(" ")
     try:
         if drive is not None:
