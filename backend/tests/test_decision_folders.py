@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -229,9 +230,11 @@ def test_api_folder_parameter(api_dir, home):
     fl = "20261111-120000-00000c"
     (d / f"{a}.json").write_text(json.dumps(_decision(a, f"{home}/p")))
     (d / f"{b}.json").write_text(json.dumps(_decision(b, "/srv/x")))
+    # a flag expires 15 days after it was posted: dated from now, so the test does not expire with it
+    created = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
     (d / f"{fl}.json").write_text(json.dumps({"kind": "flag", "asked_by": {"phase": "p", "step": "1"},
                                                "chosen": "c", "why": "w", "folder": f"{home}/p/s",
-                                               "id": fl, "created": "2026-11-13T12:00:00+00:00"}))
+                                               "id": fl, "created": created}))
     j = api.get("/api/decisions", headers=H).json()
     assert {x["id"]: x["folder"] for x in j["decisions"]} == {a: f"{home}/p", b: "/srv/x"} and j["open"] == 2
     assert j["flags"][0]["folder"] == f"{home}/p/s"
