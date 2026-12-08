@@ -14,7 +14,8 @@ The server certificate (P41, ``cert server``): ``CN=<short hostname>, O=panescop
 ``localhost``, ``127.0.0.1``, ``::1`` and each ``--name``; 397 days by default, at most 825.
 Its index row has ``"kind": "server"``: listed, revocable by serial, never by name.
 
-Everything lives in ``~/.config/panescope/ca/`` (``0700``)::
+Everything lives in the CA folder, ``ca_dir()`` (``0700``): ``ca/`` beside ``$PANESCOPE_CONFIG``
+when that is set, else ``~/.config/panescope/ca/``::
 
     ca.key  ca.crt  crl.pem  index.json  certs/<SERIAL>.pem  devices/<name>/{key.pem,cert.pem,<name>.p12}
     server/{key.pem,cert.pem}
@@ -47,6 +48,10 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+# The CA folder is decided in one place, config.ca_dir (re-exported: every caller uses cert.ca_dir()).
+# config reads no file at import.
+from ..config import ca_dir  # noqa: F401
+
 CA_DAYS = 3650           # D67: CA certificate 10 years
 CRL_DAYS = 1825          # D67: an expired CRL refuses every certificate, so 5 years
 DEVICE_DAYS = 730        # D66 default
@@ -69,10 +74,6 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 class CertError(RuntimeError):
     pass
-
-
-def ca_dir() -> Path:
-    return Path(os.path.expanduser("~")) / ".config" / "panescope" / "ca"
 
 
 def valid_name(name: str) -> str:
@@ -522,9 +523,12 @@ def _ca_allows_server(c: x509.Certificate) -> bool:
     return ExtendedKeyUsageOID.SERVER_AUTH in eku or ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE in eku
 
 
-def server(names: list[str] | tuple[str, ...] = (), days: int = SERVER_DAYS, out=None) -> dict:
+def server(names: list[str] | tuple[str, ...] = (), days: int = SERVER_DAYS, out=None,
+           keep_bak: bool = False) -> dict:
     """Issue (or re-issue) the server certificate into ``<ca>/server/``; the previous pair is
-    replaced (its certificate stays in ``certs/`` and in the index until it expires)."""
+    replaced (its certificate stays in ``certs/`` and in the index until it expires). With
+    ``keep_bak`` (``init --address``) the previous pair is first copied to ``key.pem.bak`` (``0600``)
+    and ``cert.pem.bak``."""
     out = out or sys.stdout
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= SERVER_MAX_DAYS:
         raise CertError(f"--days must be 1..{SERVER_MAX_DAYS} (got {days})")
@@ -555,6 +559,13 @@ def server(names: list[str] | tuple[str, ...] = (), days: int = SERVER_DAYS, out
                 _write(cfd, f"{_hex(serial)}.pem", pem, 0o644, replace=False)
             finally:
                 os.close(cfd)
+            if keep_bak:
+                for fname, fmode in (("key.pem", 0o600), ("cert.pem", 0o644)):
+                    try:
+                        prev = _read(sfd, fname)  # O_NOFOLLOW, a regular file only
+                    except FileNotFoundError:
+                        continue
+                    _write(sfd, f"{fname}.bak", prev, fmode)  # a temp file renamed over any old .bak
             _write(sfd, "key.pem", key.private_bytes(serialization.Encoding.PEM,
                                                      serialization.PrivateFormat.PKCS8,
                                                      serialization.NoEncryption()), 0o600)

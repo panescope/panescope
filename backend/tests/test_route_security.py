@@ -316,6 +316,7 @@ def world(tmp_path_factory):
     q = io.StringIO()
     try:
         mp.setenv("HOME", str(root / "foreign"))
+        mp.delenv("PANESCOPE_CONFIG")  # the foreign CA in its own ~/.config/panescope/ca
         (root / "foreign").mkdir()
         cert.init(out=q)
         foreign = cert.new("alice", out=q)["dir"]  # same name, another CA

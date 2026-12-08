@@ -59,7 +59,13 @@ panescope doctor
 - `~/.config/panescope/secret` (mode `0600`), used in proxy mode only;
 - the instance CA and a server certificate in `~/.config/panescope/ca/`.
 
-Set `PANESCOPE_CONFIG` to keep the config file elsewhere; every command reads the same variable.
+To open the panel from another machine, give `init` the address the browser will open
+(`panescope init --address 192.0.2.10`; [Another address](#another-address)).
+
+Set `PANESCOPE_CONFIG` to keep the config file elsewhere; every command reads the same variable. The secret and
+the CA folder then live beside that file: `ca/` in the same folder (with
+`PANESCOPE_CONFIG=/srv/panescope/panescope.toml`, the CA is in `/srv/panescope/ca/`). Set the variable the same
+way for `init`, `cert`, `serve`, `doctor` and `service install` (the unit it writes carries it).
 
 `service install` checks the config like `serve` does, then writes and starts the user unit `panescope.service`.
 If it prints `sudo loginctl enable-linger $USER`, run that once: without it the service stops when you log out.
@@ -77,7 +83,8 @@ panescope cert new laptop                # name: lowercase letters, digits and d
 panescope cert ca-cert > panescope-ca.crt
 ```
 
-`cert new` writes `~/.config/panescope/ca/devices/laptop/laptop.p12` and prints its password once (it is not
+`cert new` writes `~/.config/panescope/ca/devices/laptop/laptop.p12` (under the CA folder beside your config when
+`PANESCOPE_CONFIG` is set) and prints its password once (it is not
 stored). The `.p12` holds the device's key and certificate only, so the device also trusts the CA once. Copy both
 files to the device over a channel you trust, then:
 
@@ -136,8 +143,27 @@ By default Panescope listens on `127.0.0.1:8765`. To open it from another machin
 
 - **Over SSH, nothing to change:** `ssh -L 8765:127.0.0.1:8765 <host>`, then open `https://localhost:8765` on your
   machine.
-- **On your LAN or a VPN (for example a Tailscale address):** in `panescope.toml` set `[server] bind` to the
-  address and `origin` to the URL the browser opens, issue a server certificate that names it, and restart:
+- **On your LAN or a VPN (for example a Tailscale address), on a new install:** give `init` the address the
+  browser will open, an IP address, a host name or a URL, with a port if not 8765:
+
+  ```bash
+  panescope init --address 192.0.2.10            # or box.lan, box.lan:8443, https://box.lan:8443
+  panescope doctor                               # "Address" says whether bind, origin and certificate agree
+  ```
+
+  `init` then writes `[server] bind`, `port` and `origin = "https://<address>:<port>"`, and issues the server
+  certificate with that name besides `localhost` and `127.0.0.1`. The bind follows the address: `localhost`
+  binds `127.0.0.1`, an IP address binds itself, and a host name binds the one address it resolves to. `init`
+  stops without writing anything, and says to set the address by hand (below), when an IP address is not one of
+  this machine's (an address behind NAT or a router's port forward), or when a name does not resolve, resolves to
+  more than one address, to a loopback address (Debian maps the machine's own name to `127.0.1.1`) or to an
+  address of another machine.
+
+- **By hand, or on an existing install:** `init --address` refuses when a config exists, and `init --force
+  --address …` writes a new config and secret (it keeps the CA and the device certificates, issues a new server
+  certificate and keeps the previous pair as `server/cert.pem.bak` and `server/key.pem.bak`). To keep your config,
+  set `[server] bind` to the address and `origin` to the URL the browser opens in `panescope.toml`, issue a
+  server certificate that names it, and restart:
 
   ```bash
   panescope cert server --name 192.0.2.10        # an IP address or a host name; repeat --name for more
@@ -147,6 +173,14 @@ By default Panescope listens on `127.0.0.1:8765`. To open it from another machin
 
   Standalone binds a non-loopback address only once TLS loads. A certificate from elsewhere (Let's Encrypt,
   Tailscale) goes into `[tls] cert` and `key`; device certificates are still checked against the instance CA.
+
+### The CA folder
+
+The instance CA, the server certificate and the device certificates live in one folder (mode `0700`; `ca.key`
+mode `0600`): `~/.config/panescope/ca/`, or `ca/` beside the config file when `PANESCOPE_CONFIG` is set. `[tls]
+cert`, `key` and `client_ca` override the server pair and the CA certificate; the revocation list always comes
+from the CA folder. A CA made before this rule sits in `~/.config/panescope/ca/` even when `PANESCOPE_CONFIG` is
+set: `panescope doctor` names it and prints the `mv` that moves it beside the config, then restart.
 
 ## Google login (optional)
 
@@ -290,4 +324,4 @@ systemctl --user restart panescope
 ```
 
 To remove: `panescope service uninstall && pipx uninstall panescope`. Your config, CA and state stay in
-`~/.config/panescope/` and `~/.local/state/panescope/` until you delete them.
+`~/.config/panescope/` (or the folder of `PANESCOPE_CONFIG`) and `~/.local/state/panescope/` until you delete them.

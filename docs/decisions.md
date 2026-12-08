@@ -106,7 +106,7 @@ original records are not part of this repository. This page says in one line wha
 | P38 | No unauthenticated non-loopback server: `serve` refuses it, and the gate refuses any request that did not arrive over TLS in standalone. |
 | P39 | The client certificate reaches the app through uvicorn protocol subclasses. |
 | P40 | Revoke is instant in three layers: new handshakes, every request, and open websockets. |
-| P41 | The server certificate comes from the instance CA by default; a certificate from elsewhere can be configured. |
+| P41 | The server certificate comes from the instance CA by default; a certificate from elsewhere can be configured. The instance CA's folder is `~/.config/panescope/ca`, or `ca/` beside the config file when `PANESCOPE_CONFIG` is set (amended 2026-12-08). |
 | P42 | Identity and sessions in standalone: a device certificate or a Google session. |
 | P43 | Built-in Google login in standalone, with an email allow-list. |
 | P44 | Security tests per route, in each mode; a route missing from the suite fails the run. |

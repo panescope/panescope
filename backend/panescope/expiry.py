@@ -160,7 +160,7 @@ def devices(now: dt.datetime) -> list[dict]:
         if current[r["name"]] != i or not within(r["end"], now):
             continue  # renewed (a later certificate of that name), or not yet near its end
         name, serial = r["name"], r["serial"]
-        d = f"~/.config/panescope/ca/devices/{name}"
+        d = config.shell_path(cert.ca_dir() / "devices" / name)  # the real CA folder, as a shell word
         tail = "it is refused." if r["end"] <= now else "after that it is refused."
         out.append(_w(f"device:{serial}",
                       f"Device certificate {name} {when(r['end'], now)}: {tail} Issue a new one and install its "

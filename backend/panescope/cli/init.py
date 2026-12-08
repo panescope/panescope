@@ -10,9 +10,18 @@ renames the old file to ``<name>.bak`` (a ``.bak`` of the secret is forced to ``
 
 The toml says ``[auth] mode = "standalone"`` (P37), and ``init`` makes sure the
 instance CA (``panescope cert init``) and the server certificate (``panescope cert server``)
-exist in ``~/.config/panescope/ca``; an existing CA and server pair are kept as they are. The
+exist in the CA folder (``cert.ca_dir()``: ``ca/`` beside ``$PANESCOPE_CONFIG`` when set, else
+``~/.config/panescope/ca``); an existing CA and server pair are kept as they are. The
 origin is ``https://`` and names the bind and port it writes (``origin_for``): Google login
 and the Origin rule (D8b, D24, P42) compare it with what the browser sends.
+
+``--address`` (the address the browser will open: an IP, a host name or an ``https://`` URL,
+optionally with a port) writes ``bind``, ``port`` and ``origin`` from it and makes the server
+certificate name its host, in one go (``address_plan``). Nothing is written when the address
+cannot be served from here: an IP that is not this machine's, or a name that does not resolve to
+exactly one address of this machine other than loopback. With an existing server certificate
+that does not name the host, or with ``--force``, a new one is issued on the existing CA and the
+previous pair is kept as ``.bak``.
 """
 from __future__ import annotations
 
@@ -39,6 +48,144 @@ PORT = 8765
 
 class InitError(RuntimeError):
     pass
+
+
+ANOTHER_ADDRESS = "docs/install.md § Another address"
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _norm_host(host: str, given: str) -> str:
+    """A host a browser can open and a certificate can name: an IP literal (not scoped,
+    IPv4-mapped, multicast or unspecified) or a DNS name, lower case, no trailing dot."""
+    import ipaddress
+    h = host.strip().rstrip(".").lower() if host else ""
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and (ip.scope_id or ip.ipv4_mapped is not None):
+            raise InitError(f"--address {given!r}: scoped or IPv4-mapped IPv6 is not accepted")
+        if ip.is_multicast or ip.is_unspecified:
+            raise InitError(f"--address {given!r}: not an address a browser opens")
+        return str(ip)
+    if not h or not cert.DNS_RE.fullmatch(h) or h.replace(".", "").isdigit():
+        raise InitError(f"--address {given!r}: not an IP address, a host name or an https:// URL")
+    return h
+
+
+def parse_address(text: str) -> tuple[str, int]:
+    """(host, port) from ``--address``: ``host``, ``host:port``, ``[v6]:port``, a bare IPv6
+    address, or ``https://host[:port][/]``. The port defaults to ``PORT``."""
+    from urllib.parse import urlsplit
+    s = (text or "").strip()
+    port: str | int | None
+    if "://" in s:
+        u = urlsplit(s)
+        if u.scheme.lower() != "https":
+            raise InitError(f"--address {text!r}: the panel serves https://, not {u.scheme}://")
+        if u.username is not None or u.password is not None or u.query or u.fragment or u.path not in ("", "/"):
+            raise InitError(f"--address {text!r}: only a host and a port (no path, user or query)")
+        try:
+            port, host = u.port, u.hostname or ""
+        except ValueError:
+            raise InitError(f"--address {text!r}: not a valid URL") from None
+    elif any(c in s for c in "/@?#") or not s:
+        raise InitError(f"--address {text!r}: not an IP address, a host name or an https:// URL")
+    elif s.startswith("["):
+        m = re.fullmatch(r"\[([^\]]+)\](?::(\d{1,5}))?", s)
+        if not m:
+            raise InitError(f"--address {text!r}: write an IPv6 address with a port as [address]:port")
+        host, port = m.group(1), m.group(2)
+        if ":" not in host:
+            raise InitError(f"--address {text!r}: brackets are for IPv6 addresses only")
+    elif s.count(":") == 1:
+        host, port = s.split(":")
+        if not re.fullmatch(r"\d{1,5}", port):
+            raise InitError(f"--address {text!r}: the port is not a number")
+    else:
+        host, port = s, None  # a host, an IPv4 address or a bare IPv6 address
+    port = PORT if port is None else int(port)
+    if not 1 <= port <= 65535:
+        raise InitError(f"--address {text!r}: the port is not in 1..65535")
+    return _norm_host(host, text), port
+
+
+def _is_local(ip) -> bool:
+    """Whether ``ip`` is an address of this machine: a trial bind on it (port 0) succeeds."""
+    fam = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(fam, socket.SOCK_STREAM) as s:
+            s.bind((str(ip), 0))
+    except OSError:
+        return False
+    return True
+
+
+def _resolve(host: str) -> list:
+    """The distinct addresses ``host`` resolves to (``[]`` when it does not resolve)."""
+    import ipaddress
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError):
+        return []
+    out: list = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if ip not in out:
+            out.append(ip)
+    return out
+
+
+def bind_for(host: str) -> str:
+    """The ``[server] bind`` for the host the browser opens, or InitError (set it by hand).
+
+    ``localhost`` binds ``127.0.0.1``; a loopback IP binds itself; another IP must be an address
+    of this machine (behind NAT it is not) and binds itself; a name must resolve to exactly one
+    address, not loopback (Debian maps the machine's own name to 127.0.1.1), of this machine."""
+    import ipaddress
+    by_hand = (f"run `panescope init` without --address and set [server] bind, origin and the server "
+               f"certificate by hand ({ANOTHER_ADDRESS})")
+    if host == "localhost":
+        return BIND
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.is_loopback:
+            return str(ip)
+        if not _is_local(ip):
+            raise InitError(f"--address {host}: {ip} is not an address of this machine (behind NAT, or "
+                            f"forwarded to it?); {by_hand}")
+        return str(ip)
+    addrs = _resolve(host)
+    if not addrs:
+        raise InitError(f"--address {host}: the name does not resolve on this machine; {by_hand}")
+    if len(addrs) > 1:
+        raise InitError(f"--address {host}: the name resolves to more than one address "
+                        f"({', '.join(map(str, addrs))}); {by_hand}")
+    ip = addrs[0]
+    if ip.is_loopback:
+        raise InitError(f"--address {host}: the name resolves to {ip}, a loopback address, so another machine "
+                        f"could not reach it; {by_hand}")
+    if not _is_local(ip):
+        raise InitError(f"--address {host}: the name resolves to {ip}, which is not an address of this "
+                        f"machine; {by_hand}")
+    return str(ip)
+
+
+def address_plan(text: str) -> dict:
+    """``--address`` → ``{host, bind, port, origin}``; InitError before anything is written."""
+    host, port = parse_address(text)
+    return {"host": host, "bind": bind_for(host), "port": port,
+            "origin": f"https://{_url_host(host)}:{port}"}
 
 
 def _tmux_version(path: str) -> tuple[int, int] | None:
@@ -89,7 +236,9 @@ def origin_for(bind: str, port: int) -> str:
 
 
 def render_toml(*, name: str, secret_file: str, tmux_bin: str | None, roots: list[str],
-                bind: str = BIND, port: int = PORT) -> str:
+                bind: str = BIND, port: int = PORT, origin: str | None = None,
+                ca: Path | None = None) -> str:
+    ca_shown = str(ca or cert.ca_dir())
     if tmux_bin:
         tmux = f"bin = {_q(tmux_bin)}  # tmux >= 3.8 is required\n"
     else:
@@ -117,9 +266,9 @@ mode = "standalone"
 # Redirect URI to register with Google: <origin>/auth/callback
 
 # [tls]   # defaults: the pair `panescope cert server` issued, and the instance CA
-# cert = "~/.config/panescope/ca/server/cert.pem"
-# key = "~/.config/panescope/ca/server/key.pem"
-# client_ca = "~/.config/panescope/ca/ca.crt"
+# cert = {_q(ca_shown + "/server/cert.pem")}
+# key = {_q(ca_shown + "/server/key.pem")}
+# client_ca = {_q(ca_shown + "/ca.crt")}
 
 [server]
 # Used in mode = "proxy" only: the X-Panescope-Secret header (mode 0600, never in git).
@@ -128,7 +277,7 @@ secret_file = {_q(secret_file)}
 bind = {_q(bind)}
 port = {port}
 # What the browser sends as Origin: the https URL you open.
-origin = {_q(origin_for(bind, port))}
+origin = {_q(origin or origin_for(bind, port))}
 
 [tmux]
 {tmux}
@@ -206,40 +355,62 @@ def _config_dir(d: Path) -> None:
     os.chmod(d, 0o700)
 
 
-def _ensure_ca(out) -> str:
+def _names_host(path: Path, host: str) -> bool:
+    from .. import expiry
+    try:
+        return expiry.host_named(host, expiry.cert_names(path))
+    except (OSError, ValueError):
+        return False
+
+
+def _ensure_ca(out, host: str | None = None, renew: bool = False) -> str:
     """The instance CA and the server certificate (P37, P41): created when missing, kept
-    when present. A CA of an older version (clientAuth only) makes ``cert server`` refuse, and so ``init``."""
+    when present. With ``host`` (``--address``) the certificate names it: an existing one that
+    does not, or any with ``renew`` (``--force``), is issued again and the old pair kept as
+    ``.bak``. A CA of an older version (clientAuth only) makes ``cert server`` refuse, and so ``init``."""
     import io
     d = cert.ca_dir()
+    names = [host] if host else []
     made = []
     if not os.path.lexists(d):
         cert.init(out=io.StringIO())
         made.append(f"Created the CA in {d}")
-    if not os.path.lexists(d / cert.SERVER_DIR / "cert.pem"):
-        cert.server(out=io.StringIO())
-        made.append(f"Issued the server certificate in {d / cert.SERVER_DIR}")
+    srv = d / cert.SERVER_DIR / "cert.pem"
+    if not os.path.lexists(srv):
+        cert.server(names, out=io.StringIO())
+        made.append(f"Issued the server certificate in {d / cert.SERVER_DIR}"
+                    + (f", naming {host}" if host else ""))
+    elif host and (renew or not _names_host(srv, host)):
+        cert.server(names, out=io.StringIO(), keep_bak=True)
+        made.append(f"Issued a new server certificate naming {host} in {d / cert.SERVER_DIR} "
+                    "(the previous pair is kept as cert.pem.bak and key.pem.bak)")
     return "\n".join(made) or f"Kept the CA and the server certificate in {d}"
 
 
-def run(force: bool = False, out=None) -> int:
+def run(force: bool = False, out=None, address: str | None = None) -> int:
     out = out or sys.stdout
     toml_path, _ = config.config_path()
     toml_path = Path(os.path.abspath(toml_path))
     secret_path = toml_path.parent / SECRET_NAME
     try:
+        plan = address_plan(address) if address is not None else None  # before anything is written
         _config_dir(toml_path.parent)
         present = [p for p in (toml_path, secret_path) if _existing(p)]
         if present and not force:
+            hint = (f"; to serve another address in an existing setup, see {ANOTHER_ADDRESS}"
+                    if plan else "")
             raise InitError(", ".join(map(str, present)) + " already exist(s); `panescope init --force` "
-                            "replaces them and keeps a .bak")
+                            "replaces them and keeps a .bak" + hint)
         projects = os.path.expanduser("~/Projects")
+        where = plan or {"bind": BIND, "port": PORT, "origin": origin_for(BIND, PORT)}
         text = render_toml(
             name=socket.gethostname().split(".")[0] or "panescope",
             secret_file=str(secret_path),
             tmux_bin=find_tmux(),
             roots=["~/Projects" if os.path.isdir(projects) else "~"],
+            bind=where["bind"], port=where["port"], origin=where["origin"],
         )
-        ca_note = _ensure_ca(out)
+        ca_note = _ensure_ca(out, plan["host"] if plan else None, renew=force)
         backups = [_backup(p, p == secret_path) for p in present]
         write_secret(secret_path)
         _create(toml_path, text.encode("utf-8"), 0o600)
@@ -255,7 +426,7 @@ def run(force: bool = False, out=None) -> int:
     for b in backups:
         print(f"Kept the previous file as {b}", file=out)
     print(ca_note, file=out)
-    origin = origin_for(BIND, PORT)
+    origin = where["origin"]
     print(f"""
 Next:
   {env}panescope doctor              # check the config, the TLS files and the optional dependencies

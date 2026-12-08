@@ -34,16 +34,25 @@ from panescope.cli import cert, main
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
-    h.mkdir()
+    h.mkdir(exist_ok=True)  # the toml fixture may have made it
     monkeypatch.setenv("HOME", str(h))
+    if os.environ.get("PANESCOPE_CONFIG") != str(_toml_path(tmp_path)):
+        monkeypatch.delenv("PANESCOPE_CONFIG", raising=False)  # the CA folder is ~/.config/panescope/ca
     monkeypatch.setattr(socket, "gethostname", lambda: "box")
     monkeypatch.setattr(socket, "getfqdn", lambda *a: "box.lan.example")
     return h
 
 
+def _toml_path(tmp_path: Path) -> Path:
+    """The toml at the home fixture's default place, so the CA folder beside it (config.ca_dir) is
+    ~/.config/panescope/ca whichever of the two fixtures runs first."""
+    return tmp_path / "home" / ".config" / "panescope" / "panescope.toml"
+
+
 @pytest.fixture
 def toml(tmp_path, monkeypatch):
-    path = tmp_path / "panescope.toml"
+    path = _toml_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     def write(text: str):
         path.write_text(text)
@@ -435,7 +444,7 @@ def test_a_certless_client_reaches_the_app(pki, toml):
 def test_init_writes_standalone_and_creates_ca_and_server_cert(home, monkeypatch):
     for k in ("PANESCOPE_SECRET", "PANESCOPE_ALLOWED_ORIGIN"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.delenv("PANESCOPE_CONFIG")
+    monkeypatch.delenv("PANESCOPE_CONFIG", raising=False)
     out = io.StringIO()
     from panescope.cli import init as init_cmd
     assert init_cmd.run(out=out) == 0
@@ -458,7 +467,7 @@ def test_init_writes_standalone_and_creates_ca_and_server_cert(home, monkeypatch
 
 
 def test_init_with_a_ca_but_no_server_cert_issues_one(home, monkeypatch):
-    monkeypatch.delenv("PANESCOPE_CONFIG")
+    monkeypatch.delenv("PANESCOPE_CONFIG", raising=False)
     cert.init(out=io.StringIO())
     from panescope.cli import init as init_cmd
     assert init_cmd.run(out=io.StringIO()) == 0
@@ -466,7 +475,7 @@ def test_init_with_a_ca_but_no_server_cert_issues_one(home, monkeypatch):
 
 
 def test_init_refuses_before_touching_the_ca_when_the_toml_exists(home, monkeypatch):
-    monkeypatch.delenv("PANESCOPE_CONFIG")
+    monkeypatch.delenv("PANESCOPE_CONFIG", raising=False)
     d = home / ".config" / "panescope"
     d.mkdir(parents=True)
     (d / "panescope.toml").write_text("")

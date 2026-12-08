@@ -4,7 +4,8 @@ Checks, in order: the config file (every key valid), the auth mode (P37), then b
 
 * ``proxy``: the secret (present, long enough; a ``secret_file`` must be ``0600``/``0400`` and
   ours) and the bind address (loopback, as ``serve`` checks it);
-* ``standalone``: the TLS files load as ``serve`` loads them (``tlsctx``), the ``[tls] key`` is
+* ``standalone``: a CA left only in ``~/.config/panescope/ca`` while ``$PANESCOPE_CONFIG`` puts the
+  CA folder beside the config (the ``mv`` that fixes it), the TLS files load as ``serve`` loads them (``tlsctx``), the ``[tls] key`` is
   ours and ``0600``/``0400``, the server certificate's expiry (warn 30 days before, P41), the
   CRL's age, the device certificates in the instance CA's index (each one ending within 30 days,
   P58), the origin (``https://``), Google login when configured (P43: client id, secret
@@ -339,9 +340,25 @@ def _address(bind_host: str) -> dict | None:
     return _check("address", "Address", "fail" if fails else "warn", "; ".join(fails + warns), steps=steps)
 
 
+def _ca_place() -> dict | None:
+    """A CA found only in the old place: with ``$PANESCOPE_CONFIG`` set the CA folder is ``ca/``
+    beside the config (``config.ca_dir``), so a CA left in ``~/.config/panescope/ca`` is not used.
+    ``None`` otherwise."""
+    new, old = config.ca_dir(), config.default_ca_dir()
+    if new == old or os.path.lexists(new) or not os.path.lexists(old):
+        return None
+    return _check("ca_place", "CA folder", "warn",
+                  f"no CA in {new}, the folder beside the config that PANESCOPE_CONFIG names; a CA is in {old}, "
+                  "where Panescope looks only without PANESCOPE_CONFIG",
+                  steps=[{"text": "Move it beside the config, then restart",
+                          "cmd": f"mv {config.shell_path(old)} {config.shell_path(new)} && {expiry.RESTART}"}])
+
+
 def _standalone_checks(google: bool) -> list[dict]:
     """P38 (a): what ``serve.prepare`` needs in standalone, plus expiry, file modes and the address."""
-    out = [_tls_load(), _tls_key(), _server_cert(), _crl_age(), _devices(), _origin(), _google()]
+    place = _ca_place()
+    out = [*([place] if place else []), _tls_load(), _tls_key(), _server_cert(), _crl_age(), _devices(), _origin(),
+           _google()]
     try:
         host = standalone_host(config.value("server.bind"))
     except BindRefused as e:

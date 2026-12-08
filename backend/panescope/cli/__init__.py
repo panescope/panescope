@@ -31,13 +31,17 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("version", help="print the version")
     p = sub.add_parser("init", help="write panescope.toml (mode standalone), the CA and the server certificate")
     p.add_argument("--force", action="store_true", help="replace existing files (keeps a .bak)")
+    p.add_argument("--address", metavar="ADDR",
+                   help="the address the browser will open (an IP, a host name or an https:// URL, optionally "
+                        "with :port): writes bind, port and origin for it and a server certificate naming it")
     p = sub.add_parser("serve", help="run the panel (standalone: TLS + client certificates; proxy: loopback only)")
     p.add_argument("--port", type=_port, help="override [server] port (never the host)")
     p = sub.add_parser("doctor", help="check the config, the auth mode's files and the optional dependencies")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p = sub.add_parser("service", help="install, remove or show the systemd user unit (panescope.service)")
     p.add_argument("action", choices=("install", "uninstall", "status"))
-    p = sub.add_parser("cert", help="device client certificates from a local CA in ~/.config/panescope/ca")
+    from ..config import ca_dir  # the environment only; the toml is not read
+    p = sub.add_parser("cert", help=f"device client certificates from a local CA in {str(ca_dir()).replace('%', '%%')}")
     cs = p.add_subparsers(dest="action", metavar="ACTION", required=True)
     cs.add_parser("init", help="create the CA (refuses if one exists)")
     c = cs.add_parser("new", help="a new device key + certificate + .p12 (password printed once)")
@@ -70,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "init":
         from . import init
-        return init.run(force=args.force)
+        return init.run(force=args.force, address=args.address)
     if args.cmd == "serve":
         from . import serve
         return serve.run(port=args.port)

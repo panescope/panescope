@@ -203,6 +203,18 @@ grep -E '^\[FAIL\] Address' <<<"$dout"; grep -A7 '^\[FAIL\] Address' <<<"$dout" 
   && as_demo "grep -qx 'bind = \"127.0.0.1\"' $TOML" \
   && ok "planted address mismatch (P58): doctor exits 1, names it and prints the edits; toml put back" \
   || bad "planted address mismatch (P58): doctor exit $rc, Address line [$(grep -m1 'Address' <<<"$dout")]"
+# init --address with the guest's own LAN address, into a second config folder (PANESCOPE_CONFIG): bind, origin
+# and the server certificate agree for doctor, and the CA is made beside that config (the running unit's CA in
+# ~/.config/panescope/ca is left as it is).
+gip=$(as_demo "hostname -I | awk '{print \$1}'")
+echo "\$ PANESCOPE_CONFIG=~/alt/panescope.toml panescope init --address $gip"
+aout=$(as_demo "PANESCOPE_CONFIG=~/alt/panescope.toml panescope init --address $gip >/dev/null && PANESCOPE_CONFIG=~/alt/panescope.toml panescope doctor; stat -c '%a %n' ~/alt/ca ~/alt/ca/ca.key ~/alt/ca/server/key.pem")
+grep -E '^\[.{4}\] Address' <<<"$aout"; grep -E '^[0-7]{3} ' <<<"$aout"
+[ -n "$gip" ] && grep -qx "\[ok  \] Address: bind $gip, origin host $gip, named by the server certificate" <<<"$aout" \
+  && grep -qx '700 /home/demo/alt/ca' <<<"$aout" && grep -qx '600 /home/demo/alt/ca/ca.key' <<<"$aout" \
+  && grep -qx '600 /home/demo/alt/ca/server/key.pem' <<<"$aout" \
+  && ok "init --address $gip: doctor's Address agrees; the CA beside PANESCOPE_CONFIG (0700, ca.key 0600)" \
+  || bad "init --address ${gip:-<no address>}: Address line [$(grep -m1 'Address' <<<"$aout")]"
 echo "\$ panescope cert new laptop"
 newout=$(as_demo 'panescope cert new laptop'); rc=$?
 grep -v 'password:' <<<"$newout"
@@ -295,7 +307,7 @@ if [ "$c" = 200 ]; then
   ok "relay preflight (standalone): 200 from the guest's panel"
   PANESCOPE_TEST_VM_WORK="$work" python3 "$here/check_standalone.py" "$out" 9>&- | tee "$work/standalone.log"
   rc=${PIPESTATUS[0]}
-  for l in "views with" "whoami" "expiry banner" "without a certificate" "new-session dialog" "before revoke" "after revoke: next" "after revoke: websockets" "revoked .p12"; do
+  for l in "views with" "whoami" "expiry banner" "without a certificate" "new-session dialog" "before revoke" "after revoke: next" "after revoke: websockets" "GiB download in flight" "the download failed" "revoked .p12"; do
     m=$(grep -m1 -F "$l" "$work/standalone.log" | cut -c6-)
     case "$(grep -m1 -F "$l" "$work/standalone.log" | cut -c1-2)" in
       ok) ok "standalone: $m" ;; *) bad "standalone: ${m:-$l (no line)}" ;;

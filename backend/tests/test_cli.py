@@ -167,8 +167,9 @@ def test_init_honours_panescope_config(home, tmp_path, monkeypatch):
     monkeypatch.setenv("PANESCOPE_CONFIG", str(toml))
     assert main(["init"]) == 0
     assert toml.is_file() and _mode(toml.parent / "secret") == 0o600
-    # the default config dir holds only the CA (P33 keeps it in ~/.config/panescope/ca, P41)
-    assert sorted(os.listdir(home / ".config" / "panescope")) == ["ca"]
+    # the CA folder is ca/ beside the config (P41, amended 2026-12-08); nothing in ~/.config/panescope
+    assert sorted(os.listdir(toml.parent)) == ["ca", "p.toml", "secret"]
+    assert not (home / ".config" / "panescope").exists()
 
 
 def test_init_refuses_to_overwrite(home, capsys):

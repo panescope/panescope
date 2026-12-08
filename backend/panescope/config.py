@@ -247,6 +247,30 @@ def config_path() -> tuple[Path, bool]:
     return (Path(p).expanduser(), True) if p else (Path(DEFAULT_CONFIG).expanduser(), False)
 
 
+def default_ca_dir() -> Path:
+    """``~/.config/panescope/ca``: the CA folder when ``$PANESCOPE_CONFIG`` is not set."""
+    return Path(DEFAULT_CONFIG).expanduser().parent / "ca"
+
+
+def ca_dir() -> Path:
+    """The instance CA's folder (P41), decided here alone: ``ca/`` in the folder of
+    ``$PANESCOPE_CONFIG`` when it is set, else ``default_ca_dir()``. Reads the environment only,
+    never the toml; ``[tls]`` keys override the server pair and ``client_ca``, never this folder."""
+    path, explicit = config_path()
+    return Path(os.path.abspath(path)).parent / "ca" if explicit else default_ca_dir()
+
+
+def shell_path(p: Path | str) -> str:
+    """``p`` as a shell word for a printed command: ``~/…`` under ``$HOME``, quoted when needed."""
+    import shlex
+    s = os.path.abspath(str(p))
+    home = os.path.expanduser("~").rstrip("/")
+    if home and s.startswith(home + "/"):
+        rel = s[len(home) + 1:]
+        return "~/" + (rel if shlex.quote(rel) == rel else shlex.quote(rel))
+    return shlex.quote(s)
+
+
 @lru_cache(maxsize=1)
 def toml_values() -> dict[str, Any]:
     """The toml flattened to ``{"section.key": raw}``; ``{}`` without a file."""
@@ -355,11 +379,11 @@ class TLSFiles:
 
 def tls_files() -> TLSFiles:
     """P41: ``[tls]`` with its defaults: the server pair from ``panescope cert server`` and the
-    instance CA, both under ``~/.config/panescope/ca``. The CRL is always the instance CA's
+    instance CA, both under ``ca_dir()``. The CRL is always the instance CA's
     ``crl.pem`` (P40): a ``client_ca`` from elsewhere has no CRL there, so the leaf check refuses
     every certificate (fail closed). Nothing is read or checked here."""
     from .cli import cert  # imports only cryptography; no config at import
-    ca = cert.ca_dir()
+    ca = ca_dir()
     def p(key: str, default: Path) -> Path:
         v = value(key)
         return Path(v) if v else default

@@ -252,7 +252,7 @@ def test_refused_certificates(box, panel, tmp_path):
 def test_wrong_server_certificate(panel, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
-    env = {"HOME": str(other)}
+    env = {"HOME": str(other), "PANESCOPE_CONFIG": ""}  # unset: the CA in ~/.config/panescope/ca
     subprocess.run([sys.executable, "-c", "import io; from panescope.cli import cert; cert.init(out=io.StringIO()); "
                     "cert.new('build-box', out=io.StringIO(), scope='decisions')"],
                    env={**os.environ, **env}, check=True, timeout=60)

@@ -111,6 +111,7 @@ def test_install_sets_panescope_config_when_not_default(sd, monkeypatch, tmp_pat
     d.mkdir()
     toml = d / "panescope.toml"
     toml.write_text((h / ".config/panescope/panescope.toml").read_text())
+    os.rename(h / ".config/panescope/ca", d / "ca")  # the CA folder is ca/ beside PANESCOPE_CONFIG (P41)
     monkeypatch.setenv("PANESCOPE_CONFIG", str(toml))
     monkeypatch.setenv("PANESCOPE_SECRET", "x" * 40)
     config.reload()

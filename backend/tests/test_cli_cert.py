@@ -28,6 +28,7 @@ def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
     h.mkdir()
     monkeypatch.setenv("HOME", str(h))
+    monkeypatch.delenv("PANESCOPE_CONFIG", raising=False)  # the CA folder is ~/.config/panescope/ca
     return h
 
 
