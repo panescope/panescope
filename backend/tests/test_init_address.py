@@ -121,6 +121,44 @@ def test_bind_for_ip_not_on_this_machine():
         init_cmd.bind_for("192.0.2.123")  # the real trial bind
 
 
+@pytest.mark.parametrize("resolves,why", [
+    (["0.0.0.0"], "unspecified"), (["::"], "unspecified"),
+    (["::ffff:192.0.2.10"], "IPv4-mapped"), (["224.0.0.1"], "multicast"),
+])
+def test_bind_for_name_resolving_to_an_unusable_address(local, resolves, why):
+    """A name /etc/hosts maps to 0.0.0.0 or ``::``: the trial bind succeeds there on any machine."""
+    names, mine = local
+    mine.update(resolves)
+    names["box.lan"] = resolves
+    with pytest.raises(init_cmd.InitError, match=why) as e:
+        init_cmd.bind_for("box.lan")
+    assert "set [server] bind" in str(e.value)
+
+
+@pytest.mark.parametrize("host", ["0x0", "0x00000000", "0x0.0x0"])
+def test_bind_for_a_hex_name_through_the_real_resolver(host):
+    with pytest.raises(init_cmd.InitError, match="resolves to 0.0.0.0: the unspecified"):
+        init_cmd.bind_for(host)
+
+
+@pytest.mark.parametrize("address", ["0x0", "0x00000000", "0x0.0x0", "https://0x0", "0x0:8443", "0xc0a80001",
+                                     "017.1"])
+def test_init_address_numeric_name_writes_nothing(home, capsys, address):
+    assert main(["init", "--address", address]) == 1  # the real resolver and trial bind
+    assert "panescope init: --address" in capsys.readouterr().err
+    assert not _default(home).exists()
+
+
+@pytest.mark.parametrize("resolves", [["0.0.0.0"], ["::"]])
+def test_init_address_name_resolving_to_every_interface_writes_nothing(home, local, capsys, resolves):
+    names, mine = local
+    mine.update(resolves)
+    names["box.lan"] = resolves
+    assert main(["init", "--address", "box.lan"]) == 1
+    assert "unspecified" in capsys.readouterr().err
+    assert not _default(home).exists()
+
+
 # --- init --address, then doctor -----------------------------------------------------------
 
 @pytest.mark.parametrize("address,bind,origin,host", [

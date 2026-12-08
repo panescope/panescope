@@ -182,6 +182,9 @@ cert`, `key` and `client_ca` override the server pair and the CA certificate; th
 from the CA folder. A CA made before this rule sits in `~/.config/panescope/ca/` even when `PANESCOPE_CONFIG` is
 set: `panescope doctor` names it and prints the `mv` that moves it beside the config, then restart.
 
+The folder sits beside the path exactly as `PANESCOPE_CONFIG` gives it: a symlink puts it beside the link, and a
+relative path beside wherever the command runs. Set the variable to an absolute path that is not a symlink.
+
 ## Google login (optional)
 
 Devices without a certificate can then sign in with a Google account on your allow-list.

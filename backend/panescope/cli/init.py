@@ -57,9 +57,32 @@ def _url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+def _unusable(ip) -> str | None:
+    """Why ``ip`` is not an address a browser opens and the panel binds, or None. One rule for a
+    typed IP and for the address a name resolves to."""
+    import ipaddress
+    if isinstance(ip, ipaddress.IPv6Address) and (ip.scope_id or ip.ipv4_mapped is not None):
+        return "scoped or IPv4-mapped IPv6 is not accepted"
+    if ip.is_unspecified:
+        return "the unspecified address (every interface) is not an address a browser opens"
+    if ip.is_multicast:
+        return "a multicast address is not an address a browser opens"
+    return None
+
+
+def _numeric_v4(h: str) -> bool:
+    """Whether the C library reads ``h`` as an IPv4 address (hex, octal or short forms)."""
+    try:
+        socket.inet_aton(h)
+    except OSError:
+        return False
+    return True
+
+
 def _norm_host(host: str, given: str) -> str:
-    """A host a browser can open and a certificate can name: an IP literal (not scoped,
-    IPv4-mapped, multicast or unspecified) or a DNS name, lower case, no trailing dot."""
+    """A host a browser can open and a certificate can name: an IP literal (see ``_unusable``)
+    or a DNS name, lower case, no trailing dot. A name the C library reads as an IPv4 address
+    (``0x0``, ``017.1``) is refused: a browser opens that address, not the name."""
     import ipaddress
     h = host.strip().rstrip(".").lower() if host else ""
     try:
@@ -67,12 +90,11 @@ def _norm_host(host: str, given: str) -> str:
     except ValueError:
         ip = None
     if ip is not None:
-        if isinstance(ip, ipaddress.IPv6Address) and (ip.scope_id or ip.ipv4_mapped is not None):
-            raise InitError(f"--address {given!r}: scoped or IPv4-mapped IPv6 is not accepted")
-        if ip.is_multicast or ip.is_unspecified:
-            raise InitError(f"--address {given!r}: not an address a browser opens")
+        why = _unusable(ip)
+        if why:
+            raise InitError(f"--address {given!r}: {why}")
         return str(ip)
-    if not h or not cert.DNS_RE.fullmatch(h) or h.replace(".", "").isdigit():
+    if not h or not cert.DNS_RE.fullmatch(h) or h.replace(".", "").isdigit() or _numeric_v4(h):
         raise InitError(f"--address {given!r}: not an IP address, a host name or an https:// URL")
     return h
 
@@ -172,6 +194,9 @@ def bind_for(host: str) -> str:
         raise InitError(f"--address {host}: the name resolves to more than one address "
                         f"({', '.join(map(str, addrs))}); {by_hand}")
     ip = addrs[0]
+    why = _unusable(ip)
+    if why:
+        raise InitError(f"--address {host}: the name resolves to {ip}: {why}; {by_hand}")
     if ip.is_loopback:
         raise InitError(f"--address {host}: the name resolves to {ip}, a loopback address, so another machine "
                         f"could not reach it; {by_hand}")
