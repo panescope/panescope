@@ -7,11 +7,12 @@ websocket is closed before accept, which uvicorn answers with 403). With TLS, th
 ``client_cert_chain`` must be present without ``client_cert_error`` and pass
 ``revocation.Revocation.check`` (CRL, issuer, dates) on every request and websocket open;
 the identity is ``cert:<device>`` from its CN (D71). An admitted websocket stays registered
-with ``revocation.SocketWatcher``, which closes it when its certificate stops passing (P40 (3)).
+with ``revocation.SocketWatcher``, which closes it when its certificate stops passing (P40 (3));
+so does an admitted HTTP request until its response is complete, cut the same way.
 Without a certificate, only a Google session (P42, P43, ``panescope/oidc.py``, when
 ``[auth] google_client_id`` is set) admits the request, as the email (D71) with ``auth`` =
-``google``; its websockets are registered with the same watcher and closed when the session
-ends. With Google on, the exact paths ``/auth/login``, ``/auth/callback`` and ``/auth/logout``
+``google``; its websockets and responses in flight are registered with the same watcher and
+closed when the session ends. With Google on, the exact paths ``/auth/login``, ``/auth/callback`` and ``/auth/logout``
 are answered by ``oidc.GoogleAuth`` before authentication (still TLS only), and a browser
 navigation without credentials gets its login page (401). With Google off, such a navigation
 gets the readable refusal instead (P49, ``refusal.py``, 403): the TLS context asks for the
@@ -457,9 +458,10 @@ class GateMiddleware:
         state["scope"] = reach  # "full" or "decisions": the routers may read it, the gate enforces it
         if kind == "http" and _mutating(scope) and not path.startswith(CODE_PREFIX):
             audit_log.info("%s %s %s", identity, scope.get("method"), path)
-        if kind == "websocket" and self._watcher is not None and method in ("cert", "google"):
-            # P40 (3): every websocket route (terminals, /ws/events, the /code proxy, …) is
-            # registered here by the leaf or session just checked, with no await in between.
+        if self._watcher is not None and method in ("cert", "google"):
+            # P40 (3): every websocket route (terminals, /ws/events, the /code proxy, …) and every
+            # HTTP request until its response is complete (downloads, /code) is registered here by
+            # the leaf or session just checked, with no await in between.
             if method == "cert":
                 leaf = scope["extensions"]["tls"]["client_cert_chain"][0]
                 await self._watcher.serve(self.app, scope, receive, send, leaf, identity)

@@ -71,8 +71,9 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
    loads every view at desktop and phone width and `/api/whoami` says `cert:laptop`; the expiry banner
    names `soon` and its renewal command (P58); without a
    certificate it gets the refusal page (403, no script); with `/sessions` open, `panescope cert revoke laptop`
-   (over `ssh.sh`) gets the next fetch refused and every open websocket closed within 2 s, and a
-   new context with the same `.p12` is refused.
+   (over `ssh.sh`) gets the next fetch refused and every open websocket closed within 2 s, a
+   download in flight (a 4 GiB sparse file the page reads slowly) fails within 2.5 s without
+   completing, and a new context with the same `.p12` is refused.
 6. Switch to proxy: `mode = "proxy"` and `origin = "http://127.0.0.1:8765"` in the toml, restart.
 7. `curl /api/health` inside the guest: 200 with `X-Panescope-Secret` and an identity header
    (`X-Auth-Email`; the gate refuses the secret alone), 401 without the secret (P35).

@@ -26,6 +26,13 @@ reach the app; an app still running ``GRACE`` seconds later is cancelled. Websoc
 Google session (``oidc.GoogleAuth``) are registered by session id and closed the
 same way when the session ends: logout, expiry, or the email leaving the allow-list.
 
+HTTP requests are registered the same way until their response is complete (a download, a
+proxied ``/code`` response, one stalled before its first byte). One that fails the check is
+cut at once: from that moment its ``send`` raises and its ``receive`` says disconnect, and the
+task serving it is cancelled. When the response had started, the server then closes the
+connection without finishing the body (the browser sees a failed download); when it had not,
+the client gets a 403.
+
 Neither class is thread-safe: both run on the event loop only (the middleware and the
 watcher task), never in a thread.
 """
@@ -183,23 +190,29 @@ class Revocation:
 
 WS_POLICY_VIOLATION = 1008
 _DISCONNECT = {"type": "websocket.disconnect", "code": WS_POLICY_VIOLATION}
+_HTTP_DISCONNECT = {"type": "http.disconnect"}
+_FORBIDDEN = b'{"detail": "forbidden"}'
 
 
 class _OpenSocket:
-    __slots__ = ("check", "identity", "path", "send", "task", "loop", "revoked", "cancelled", "done")
+    """One registered websocket, or one HTTP request until its response is complete (``http``)."""
+    __slots__ = ("check", "identity", "path", "send", "http", "task", "loop", "revoked", "cancelled",
+                 "started", "done")
 
-    def __init__(self, check, identity: str, path: str, send) -> None:
-        self.check, self.identity, self.path, self.send = check, identity, path, send
+    def __init__(self, check, identity: str, path: str, send, http: bool = False) -> None:
+        self.check, self.identity, self.path, self.send, self.http = check, identity, path, send, http
         self.task = asyncio.current_task()
         self.loop = asyncio.get_running_loop()
         self.revoked = False
         self.cancelled = False
+        self.started = False  # HTTP: the response's start went out
         self.done = asyncio.Event()
 
 
 class SocketWatcher:
     """Closes open websockets whose certificate stops passing ``Revocation.check`` (P40 (3)),
-    and those of a Google session that ended (``sessions``: ``oidc.GoogleAuth``).
+    and those of a Google session that ended (``sessions``: ``oidc.GoogleAuth``); cuts HTTP
+    responses in flight for the same reasons.
 
     The watcher task starts with the first registered socket and ends when none is left, so
     it needs no lifespan; there is one per event loop (uvicorn runs one)."""
@@ -223,26 +236,45 @@ class SocketWatcher:
 
     async def serve(self, app, scope, receive, send, leaf: str | None, identity: str,
                     sid: str | None = None) -> None:
-        """Run ``app`` for one admitted websocket, registered until it ends by its certificate
-        leaf, or by its Google session id ``sid`` (then ``leaf`` is None)."""
+        """Run ``app`` for one admitted websocket or HTTP request, registered until it ends (HTTP:
+        until its response is complete) by its certificate leaf, or by its Google session id
+        ``sid`` (then ``leaf`` is None)."""
         if sid is not None:
             sessions = self._sessions
             check = lambda: sessions.check(sid)  # noqa: E731
         elif leaf is not None:
             check = lambda: self._rev.check(leaf)  # noqa: E731
         else:
-            raise ValueError("a websocket is registered by a leaf or a session id")
-        s = _OpenSocket(check, identity, scope.get("path", ""), send)
+            raise ValueError("a connection is registered by a leaf or a session id")
+        http = scope.get("type") == "http"
+        s = _OpenSocket(check, identity, scope.get("path", ""), send, http)
+        from uvicorn.protocols.utils import ClientDisconnected
 
-        async def guarded_receive():
-            msg = await receive()
-            return dict(_DISCONNECT) if s.revoked else msg
+        if http:
+            async def guarded_receive():
+                if s.revoked:
+                    return dict(_HTTP_DISCONNECT)
+                msg = await receive()
+                return dict(_HTTP_DISCONNECT) if s.revoked else msg
 
-        async def guarded_send(msg):
-            if s.revoked:
-                from uvicorn.protocols.utils import ClientDisconnected
-                raise ClientDisconnected()  # an OSError: Starlette turns it into WebSocketDisconnect
-            await send(msg)
+            async def guarded_send(msg):
+                if s.revoked:
+                    raise ClientDisconnected()  # not one more byte of a cut response
+                kind = msg.get("type")
+                if kind == "http.response.start":
+                    s.started = True
+                await send(msg)
+                if kind == "http.response.body" and not msg.get("more_body", False):
+                    self._open.discard(s)  # complete: what runs after it (background tasks) is not cut
+        else:
+            async def guarded_receive():
+                msg = await receive()
+                return dict(_DISCONNECT) if s.revoked else msg
+
+            async def guarded_send(msg):
+                if s.revoked:
+                    raise ClientDisconnected()  # an OSError: Starlette turns it into WebSocketDisconnect
+                await send(msg)
 
         self._open.add(s)
         self._ensure_running()
@@ -257,6 +289,15 @@ class SocketWatcher:
             s.done.set()
         if s.cancelled and s.task is not None and s.task.cancelling():
             s.task.uncancel()  # the app swallowed our cancel
+        if http and s.revoked and not s.started:
+            # Cut before its first byte (a stalled upstream): a plain 403 rather than the server's 500.
+            # Started: returning leaves the response unfinished, and the server drops the connection.
+            try:
+                await send({"type": "http.response.start", "status": 403, "headers": [
+                    (b"content-type", b"application/json"), (b"content-length", str(len(_FORBIDDEN)).encode())]})
+                await send({"type": "http.response.body", "body": _FORBIDDEN})
+            except OSError:
+                pass  # the client is gone
 
     def _ensure_running(self) -> None:
         loop = asyncio.get_running_loop()
@@ -299,9 +340,16 @@ class SocketWatcher:
 
     def _revoke(self, s: _OpenSocket, why: str) -> None:
         s.revoked = True  # before anything awaits: no further frame reaches the app
-        log.warning("revocation: closing websocket %s of %s: %s", s.path, s.identity, why)
+        log.warning("revocation: %s %s of %s: %s", "cutting the response of" if s.http else "closing websocket",
+                    s.path, s.identity, why)
         logging.getLogger("panescope.audit").info(
-            "%s ws.revoked %s", s.identity, json.dumps({"path": s.path, "reason": why}, sort_keys=True))
+            "%s %s.revoked %s", s.identity, "http" if s.http else "ws",
+            json.dumps({"path": s.path, "reason": why}, sort_keys=True))
+        if s.http:  # no close handshake to wait for: end the task serving it now
+            if s.task is not None and not s.done.is_set():
+                s.cancelled = True
+                s.task.cancel()
+            return
         t = asyncio.get_running_loop().create_task(self._close(s))
         self._closers.add(t)
         t.add_done_callback(self._closers.discard)

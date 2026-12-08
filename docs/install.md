@@ -119,8 +119,9 @@ certificate for any site signed with a leaked key. Keep it on this machine only,
 panescope cert revoke laptop             # every certificate of that device; or a serial from `cert list`
 ```
 
-No restart is needed: the device's next request is refused, and its open terminals and event streams close within
-about two seconds. Remove the certificate from the device too ([troubleshooting](troubleshooting.md)).
+No restart is needed: the device's next request is refused, and within about two seconds its open terminals and
+event streams close and a download still in progress fails. Remove the certificate from the device too
+([troubleshooting](troubleshooting.md)).
 
 ## Renewals
 

@@ -31,7 +31,9 @@ What it defends against:
   and `/ws` request that the browser marks cross-site, or that comes from an opaque origin (`Origin: null`), is
   refused. This stops cross-site request forgery.
 - **Lost devices.** `panescope cert revoke <device>` takes effect without a restart: the device's next request is
-  refused, and its open terminals and event streams close within about two seconds.
+  refused, and within about two seconds its open terminals and event streams close and a response still being
+  sent to it (a download, a VS Code page) is cut off. The same happens when a Google login ends: sign-out,
+  expiry, or the email leaving the allow-list.
 - **Mistakes in the file browser.** File routes resolve every path on the server and refuse anything outside the
   configured projects roots. This guards against mistakes, not against people: anyone who can log in also has a
   terminal with the user's full rights. File contents are served so that a browser never runs them as part of the
@@ -60,7 +62,9 @@ What it does not defend against:
 - All processes of all users are shown in the System view, as `ps` would show them. Command lines of other users'
   processes are therefore visible to everyone you let in.
 - Google login sessions live in memory: a restart signs everyone out.
-- A revoke closes websockets at once, but an HTTP response already being sent (a large download) runs to its end.
+- A revoke cuts a response in flight within about two seconds, but what is already on its way (in the network's and
+  the browser's buffers) still arrives. In proxy mode Panescope does not watch open connections: cutting them on a
+  revoke is your proxy's job.
 - Chrome lists every client certificate you have when it asks for one, not only Panescope's
   ([`docs/troubleshooting.md`](docs/troubleshooting.md)).
 

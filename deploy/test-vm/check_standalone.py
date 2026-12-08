@@ -22,8 +22,9 @@ the server certificate is verified, not ignored.
    sits in /home/demo/Projects/webapp (P9: the SPA takes the home from the instance).
 3. Revoke: with /sessions open (its /ws/events websocket, and terminals if any), run
    `panescope cert revoke laptop` in the guest (ssh.sh with the run's VM name, as demo); the next fetch is refused and every open
-   websocket is closed, each within 2 s of the command returning; a new context with the same
-   .p12 is refused too.
+   websocket is closed, each within 2 s of the command returning; a download in flight (a large
+   sparse file in ~/Projects, read slowly by the page until the revoke, then as fast as it comes)
+   fails within 2.5 s and never completes; a new context with the same .p12 is refused too.
 Exit 0 only when all of these hold. One line per check.
 """
 import argparse
@@ -43,6 +44,9 @@ RUN = WORK.parent
 NAME = RUN.name  # the VM's name, for ssh.sh (more than one VM may be up)
 ORIGIN = "https://localhost:8765"
 LIMIT = 2.0
+DL_LIMIT = 2.5  # an HTTP response in flight: the watcher's sweep, then what the path still buffers
+BIG = "revoke-test.bin"
+BIG_SIZE = 4 << 30
 
 spec = importlib.util.spec_from_file_location("degraded_check", HERE.parent / "degraded-test" / "check.py")
 degraded = importlib.util.module_from_spec(spec)
@@ -59,6 +63,28 @@ SESSION_CWD = """async (name) => { const r = await fetch('/api/sessions', {cache
 WHOAMI = """async () => { try { const r = await fetch('/api/whoami', {cache: 'no-store'});
   return {status: r.status, body: r.ok ? await r.json() : null}; }
   catch (e) { return {status: 0, body: String(e)}; } }"""
+
+# A download the page reads slowly (a person's slow link) until window.__dl.fast is set.
+SLOW_DOWNLOAD = """async (path) => {
+  const d = window.__dl = {status: 0, bytes: 0, done: false, error: null, fast: false, endedAt: null};
+  try {
+    const r = await fetch('/api/files/download?path=' + encodeURIComponent(path), {cache: 'no-store'});
+    d.status = r.status;
+    const rd = r.body.getReader();
+    (async () => {
+      try {
+        for (;;) {
+          const {done, value} = await rd.read();
+          if (done) { d.done = true; break; }
+          d.bytes += value.length;
+          if (!d.fast) await new Promise((res) => setTimeout(res, 100));
+        }
+      } catch (e) { d.error = String(e); }
+      d.endedAt = performance.now();
+    })();
+  } catch (e) { d.error = String(e); }
+  return d.status; }"""
+DL_STATE = "() => ({...window.__dl, now: performance.now()})"
 
 
 def line(ok: bool, what: str) -> bool:
@@ -183,10 +209,20 @@ async def main() -> int:
         who = await pg.evaluate(WHOAMI)
         good &= line(who["status"] == 200 and len(open_ws) > 0,
                      f"before revoke: whoami {who['status']}, open websockets {sorted(k.split('#')[0] for k in open_ws)}")
+        mk = subprocess.run([str(HERE / "ssh.sh"), NAME, "demo", f"truncate -s {BIG_SIZE} ~/Projects/{BIG}"],
+                            capture_output=True, text=True, timeout=60)
+        dl_status = await pg.evaluate(SLOW_DOWNLOAD, BIG)
+        await pg.wait_for_timeout(1500)
+        dl = await pg.evaluate(DL_STATE)
+        good &= line(mk.returncode == 0 and dl_status == 200 and dl["bytes"] > 0 and not dl["done"]
+                     and dl["error"] is None,
+                     f"before revoke: a {BIG_SIZE >> 30} GiB download in flight: HTTP {dl_status}, "
+                     f"{dl['bytes']} bytes read, error {dl['error']} {mk.stderr.strip()}")
         t_start = time.monotonic()
         rv = subprocess.run([str(HERE / "ssh.sh"), NAME, "demo", "panescope cert revoke laptop"],
                             capture_output=True, text=True, timeout=60)
         t0 = time.monotonic()
+        page_t0 = await pg.evaluate("() => { window.__dl.fast = true; return performance.now(); }")
         print(f"     revoke: exit {rv.returncode}, {t0 - t_start:.2f} s: {rv.stdout.strip()} {rv.stderr.strip()}", flush=True)
         refused_at = None
         while time.monotonic() - t0 < 5:
@@ -205,6 +241,18 @@ async def main() -> int:
         closes = {k.split("#")[0]: (None if v["closed"] is None else round(v["closed"] - t0, 2)) for k, v in open_ws.items()}
         good &= line(all(c is not None and c <= LIMIT for c in closes.values()),
                      f"after revoke: websockets closed after (s, from the command's return) {json.dumps(closes)}")
+        while time.monotonic() - t0 < 10:
+            dl = await pg.evaluate(DL_STATE)
+            if dl["endedAt"] is not None:
+                break
+            await asyncio.sleep(0.1)
+        dl_dt = None if dl["endedAt"] is None else (dl["endedAt"] - page_t0) / 1000
+        good &= line(dl_dt is not None and dl_dt <= DL_LIMIT and dl["error"] is not None and not dl["done"]
+                     and dl["bytes"] < BIG_SIZE,
+                     f"after revoke: the download failed after {'never' if dl_dt is None else f'{dl_dt:.2f} s'} "
+                     f"(read {dl['bytes']} of {BIG_SIZE} bytes, done {dl['done']}, error {dl['error']})")
+        subprocess.run([str(HERE / "ssh.sh"), NAME, "demo", f"rm -f ~/Projects/{BIG}"],
+                       capture_output=True, text=True, timeout=60)
         await ctx.close()
 
         ctx = await b.new_context(proxy=proxy, client_certificates=cert)
