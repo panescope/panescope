@@ -26,7 +26,6 @@ import logging
 import os
 import re
 import secrets
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -48,6 +47,8 @@ ALLOWED_KEYS = frozenset(
     "Enter Escape Tab BTab BSpace Up Down Left Right Home End PageUp PageDown "
     "C-c C-d C-z C-l C-a C-e C-u C-r C-j y n 1 2 3".split())
 PRESETS = {"shell": None, "claude": "claude", "codex": "codex", "agy": "agy"}
+CWD_VAR = "PANESCOPE_CWD"            # a new session's folder on a marked drive, in the session's environment
+CD_LINE = f'cd -- "${CWD_VAR}"'      # typed into its pane: the same text in sh, bash, zsh and fish
 MAX_TEXT = 64 * 1024
 HOME = Path(os.path.expanduser("~"))
 
@@ -602,16 +603,21 @@ async def new_session(request: Request, body: NewSessionBody, on: On = Depends(o
         raise HTTPException(409, "session name already exists")
     # P54: a server it has to start lives outside the service's cgroup (cli.new_session)
     # (another server: never started, cli.new_session)
-    out = await _tmux(on, "-d", "-s", body.name, "-c", start, "-P", "-F", "#{session_id} #{pane_id}",
+    # A folder on a marked drive reaches the pane's shell through the session's environment (tmux does not
+    # expand ``-e`` values): the typed line is a constant, so no byte of the folder's name is ever shell text.
+    env = ("-e", f"{CWD_VAR}={cwd}") if drive is not None else ()
+    out = await _tmux(on, "-d", "-s", body.name, *env, "-c", start, "-P", "-F", "#{session_id} #{pane_id}",
                       runner=cli.new_session)
     sid, _, pane = out.decode().strip().partition(" ")
-    if drive is not None:
-        await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", f"cd -- {shlex.quote(cwd)}", ";",
-                    "send-keys", "-t", f"{sid}:", "Enter")
-    cmd = PRESETS[body.preset]
-    if cmd:
-        await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", cmd, ";", "send-keys", "-t", f"{sid}:", "Enter")
-    audit(request, "tmux.new_session", server=on.name, session=sid, name=body.name, cwd=cwd, preset=body.preset)
+    try:
+        if drive is not None:
+            await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", CD_LINE, ";", "send-keys", "-t", f"{sid}:", "Enter")
+        cmd = PRESETS[body.preset]
+        if cmd:
+            await _tmux(on, "send-keys", "-t", f"{sid}:", "-l", cmd, ";", "send-keys", "-t", f"{sid}:", "Enter")
+    finally:   # the session exists from here on, whatever the keys did (D24)
+        audit(request, "tmux.new_session", server=on.name, session=sid, name=body.name, cwd=cwd,
+              preset=body.preset)
     if on.svc is not None:
         try:
             await on.svc.model.refresh()

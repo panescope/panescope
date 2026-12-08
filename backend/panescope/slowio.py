@@ -237,7 +237,9 @@ def realpath(path: str) -> str:
     """Where ``path`` leads, for the code that would call ``os.path.realpath``: with no drive marked,
     ``os.path.realpath`` itself (as before); else :func:`reach`'s walked path, which is realpath's answer
     for any path without a loop, and never touches a marked drive. Only in a drive's own pool, for a path
-    that leads onto that drive, ``os.path.realpath`` is called (it may wait there, under the pool's bound)."""
+    that leads onto that drive, ``os.path.realpath`` is called (it may wait there, under the pool's bound);
+    in one drive's pool, a path onto another marked drive is resolved in that drive's pool, or
+    :class:`NoAnswer` for it."""
     mk = marked()
     if mk is None:
         return os.path.realpath(path)
@@ -246,13 +248,22 @@ def realpath(path: str) -> str:
     d, real = reach(path, mk)
     if d is not None and d == _pool_drive():
         return os.path.realpath(path)
+    if d is not None and _pool_drive() is not None:
+        # in another marked drive's pool (a rename from one drive onto another): resolved in its own pool,
+        # under its limit, never left as text a check (D49) could read wrong
+        fut = submit(d, os.path.realpath, path)
+        if fut is None:
+            raise NoAnswer(d)
+        try:
+            return fut.result(timeout=LIMIT)
+        except concurrent.futures.TimeoutError:
+            raise NoAnswer(d) from None
     return real
 
 
 # --- git: where a git started in a working tree may go ------------------------------------------
 
 GIT_READ_MAX = 65536   # bytes read of a git file (.git, commondir, alternates, config) at most
-_GIT_KEYS = ("worktree", "path", "gitdir", "excludesfile", "attributesfile")   # config keys naming a path
 
 
 def _read_small(path: str, mk: Marked) -> tuple[str | None, str | None]:
@@ -285,10 +296,10 @@ def git_drive(worktree: str) -> str | None:
     """The marked drive a git started in the folder ``worktree`` could touch, found without touching it,
     or ``None``. Looked at: the working tree (its path, and a marked drive mounted anywhere below it);
     ``.git`` (a link, or a ``gitdir:`` file, and the folder it names, with a drive mounted below it); that
-    folder's ``commondir`` and ``objects/info/alternates``; the path values (``worktree``, ``path``,
-    ``gitdir``, ``excludesfile``, ``attributesfile``) in its ``config``. What git reads beyond these (the
-    user's own config, an included file's contents, a submodule's own repository) is covered by
-    ``projects.git``'s bounded wait only."""
+    folder's ``commondir`` and ``objects/info/alternates``; every value in its ``config`` (as a path, and
+    any text in it naming a marked drive); a link anywhere in those folders (:func:`_links_in`). What git
+    reads beyond these (the user's own config, an included file's contents, a submodule's own repository,
+    a git folder past :data:`GIT_SCAN_MAX` entries) is covered by ``projects.git``'s bounded wait only."""
     mk = marked()
     if mk is None:
         return None
@@ -332,13 +343,73 @@ def git_drive(worktree: str) -> str | None:
         d, conf = _read_small(f"{g}/config", mk)
         if d is not None:
             return d
-        for line in (conf or "").splitlines():
-            k, eq, v = line.partition("=")
-            if eq and k.strip().lower() in _GIT_KEYS and (v := v.strip().strip('"')):
-                v = os.path.expanduser(v)
-                for p in ([v] if v.startswith("/") else [os.path.join(wt, v), os.path.join(g, v)]):
-                    if (d := _tree(p, mk)[0]) is not None:
-                        return d
+        for v in _config_values(conf or ""):
+            for root, m in mk.roots:   # named anywhere in the value (a command, a list)
+                if root != "/" and (root in v or m in v):
+                    return m
+            v = os.path.expanduser(v)
+            for p in ([v] if v.startswith("/") else [os.path.join(wt, v), os.path.join(g, v)]):
+                if (d := _tree(p, mk)[0]) is not None:
+                    return d
+        if (d := _links_in(g, mk)) is not None:
+            return d
+    return None
+
+
+def _config_values(text: str) -> list[str]:
+    """Every value of a git config file, whatever its key or section: as git reads it (quoted parts joined,
+    escapes, a comment after it, a continued line), and, to fail closed, the raw text after the ``=``."""
+    out: list[str] = []
+    for line in text.replace("\\\r\n", "").replace("\\\n", "").splitlines():
+        _k, eq, raw = line.partition("=")
+        if not eq:
+            continue
+        v: list[str] = []
+        quoted, i = False, 0
+        while i < len(raw):
+            ch = raw[i]
+            if ch == '"':
+                quoted = not quoted
+            elif ch == "\\" and i + 1 < len(raw):
+                i += 1
+                v.append({"n": "\n", "t": "\t", "b": "\b"}.get(raw[i], raw[i]))
+            elif ch in ";#" and not quoted:
+                break
+            else:
+                v.append(ch)
+            i += 1
+        out += [s for s in (raw.strip(), "".join(v).strip()) if s]
+    return out
+
+
+GIT_SCAN_MAX = 20_000   # entries of a git folder looked at for links at most; past it the bounded wait covers it
+
+
+def _links_in(gdir: str, mk: Marked) -> str | None:
+    """The marked drive a link inside the git folder ``gdir`` leads onto (``HEAD``, ``index``, ``refs`` or a
+    ref, any file or folder of it; loose object folders by their own entry only), or ``None``. The folder
+    is listed, never followed through a link."""
+    todo, seen = [gdir], 0
+    while todo:
+        cur = todo.pop()
+        loose = os.path.basename(cur) == "objects"
+        try:
+            it = os.scandir(cur)
+        except OSError:
+            continue
+        with it:
+            for de in it:
+                seen += 1
+                if seen > GIT_SCAN_MAX:
+                    return None
+                try:
+                    if de.is_symlink():
+                        if (d := _tree(de.path, mk)[0]) is not None:
+                            return d
+                    elif de.is_dir(follow_symlinks=False) and not (loose and len(de.name) == 2):
+                        todo.append(de.path)
+                except OSError:
+                    continue
     return None
 
 

@@ -121,10 +121,14 @@ def _shown(cls: classify.Classification, hidden: bool) -> list[classify.Entry]:
     return out
 
 
-async def _context(repos: list[str], src: Sources) -> dict:
-    """``repos``: absolute paths of the entries whose git summary is needed."""
+async def _context(repos: list[str], src: Sources, started: dict[str, asyncio.Task] | None = None) -> dict:
+    """``repos``: absolute paths of the entries whose git summary is needed; ``started``: summaries already
+    running (their results are used, and each of them is waited for)."""
+    started = started or {}
+
     async def git_all() -> dict:
-        res = await asyncio.gather(*(git.summary(p) for p in repos))
+        res = await asyncio.gather(*(started.get(p) or git.summary(p) for p in repos))
+        await asyncio.gather(*(t for p, t in started.items() if p not in repos))
         return dict(zip(repos, res))
 
     async def procs() -> list[dict] | None:
@@ -149,11 +153,12 @@ async def _context(repos: list[str], src: Sources) -> dict:
             "containers": cont, "panes": pn}
 
 
-async def _classified(rs: list[dict] | None = None) -> list[tuple[dict, classify.Classification]]:
+async def _classified(rs: list[dict] | None = None, waiting=None) -> list[tuple[dict, classify.Classification]]:
     """Every root's classification (or ``rs``'). Parts on a drive marked as slow are read in its pool
     (``classify``): when one is still being read, the route waits for it until it has had the pool's limit,
     then classifies again; what has not answered by then is a name only (``no_answer``). A read already past
-    the limit, or on a drive whose pool is stuck, is not waited for: the answer comes at once."""
+    the limit, or on a drive whose pool is stuck, is not waited for: the answer comes at once. ``waiting``
+    is called with the first classification before such a wait (work that can go on meanwhile)."""
     rs = roots() if rs is None else rs
 
     async def once():
@@ -162,6 +167,8 @@ async def _classified(rs: list[dict] | None = None) -> list[tuple[dict, classify
     if any(c.no_answer or any(e.no_answer for e in c.entries) for c in clss):
         jobs, left = slowio.young(classify.pending())
         if jobs:
+            if waiting is not None:
+                waiting(list(zip(rs, clss)))
             await slowio.wait_all(jobs, left)
             clss = await once()
     return list(zip(rs, clss))
@@ -177,9 +184,14 @@ def _git_paths(r: dict, entries) -> list[str]:
 async def build_list(src: Sources, *, hidden: bool = False) -> dict:
     """All roots' entries (P19), each with ``root`` (its name); ``root`` at the top
     level stays the first root's path for older clients."""
-    pairs = await _classified()
+    started: dict[str, asyncio.Task] = {}
+
+    def waiting(first) -> None:   # the repos known so far get their git while the drive's reads are waited for
+        for p in (p for r, cls in first for p in _git_paths(r, _shown(cls, hidden))):
+            started.setdefault(p, asyncio.ensure_future(git.summary(p)))
+    pairs = await _classified(waiting=waiting)
     repos = [p for r, cls in pairs for p in _git_paths(r, _shown(cls, hidden))]
-    ctx = await _context(repos, src)
+    ctx = await _context(repos, src, started)
     return {"ts": round(time.time(), 3), "root": pairs[0][0]["path"],
             "roots": [{"name": r["name"], "path": r["path"], **({"no_answer": c.drive} if c.no_answer else {})}
                       for r, c in pairs],

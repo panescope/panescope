@@ -785,13 +785,241 @@ def test_a_new_session_on_the_drive_never_gives_tmux_its_folder(env, tmp_path, m
     assert r.status_code == 201, r.text
     new = next(s for s in seen if s[0] == "new-session")
     assert new[new.index("-c") + 1] == os.fspath(sessions.HOME)
+    assert new[new.index("-e") + 1] == f"PANESCOPE_CWD={hang.path}/data"   # under home: its real path
     keys = [s for s in seen if s[0] == "send-keys"]
-    assert keys and keys[0][3:5] == ("-l", f"cd -- {hang.path}/data"), keys   # under home: its real path
+    assert keys and keys[0][3:5] == ("-l", 'cd -- "$PANESCOPE_CWD"'), keys
     seen.clear()
     r = c.post("/api/sessions", json={"name": "pstest-slow-f", "cwd": f"{root}/proj"}, headers=MUT)
     assert r.status_code == 201, r.text
     new = next(s for s in seen if s[0] == "new-session")
     assert new[new.index("-c") + 1] == f"{root}/proj" and not any(s[0] == "send-keys" for s in seen)
+    assert "-e" not in new
     os.makedirs(f"{hang.path}/data/x\ny")   # a line break would end the typed cd early
     bad = c.post("/api/sessions", json={"name": "pstest-slow-g", "cwd": f"{hang.path}/data/x\ny"}, headers=MUT)
     assert (bad.status_code, bad.json()["detail"]) == (422, "invalid cwd")
+
+
+# --- the new session's folder never becomes shell text ------------------------------------------------------
+
+HOSTILE = ["A\\'B';touch PWN1;#", "$(touch PWN2)", "`touch PWN3`", '"; touch PWN4; "', "-P", " lead",
+           "#(touch PWN5)", "a'b\"c\\d $HOME %s {x}", "ü ç ə"]
+
+
+def _tm(*args: str) -> str:
+    import subprocess
+
+    from panescope.tmux import cli
+    return subprocess.run([*cli.base_argv(), *args], capture_output=True, text=True, timeout=5).stdout.strip()
+
+
+def _pane_path(sid: str) -> str:
+    return _tm("display", "-p", "-t", f"{sid}:", "#{pane_current_path}")
+
+
+def test_a_folder_on_the_drive_is_never_typed_into_the_pane(env, tmp_path, monkeypatch):
+    """No byte of the folder's name is typed into the pane (shells quote differently: fish reads ``\\'``
+    inside single quotes as an escape): it goes in through the session's environment, the typed line is a
+    constant, and the pane's shell still ends in the folder, hostile names included."""
+    from panescope.routers import sessions
+    from panescope.tmux import cli
+    c, hang, root = env
+    monkeypatch.setattr(sessions, "HOME", tmp_path)
+    typed: list[str] = []
+    real_run = cli.run
+
+    async def run(*a, **kw):
+        if a and a[0] == "send-keys" and "-l" in a:
+            typed.append(a[a.index("-l") + 1])
+        return await real_run(*a, **kw)
+    monkeypatch.setattr(cli, "run", run)
+    old_shell = _tm("show", "-gv", "default-shell")
+    _tm("set", "-g", "default-shell", "/bin/sh")   # the test server's own; a user's shell setup can take seconds
+    made = {}
+    try:
+        for i, name in enumerate(HOSTILE):
+            os.makedirs(f"{hang.path}/data/{name}")
+            r = c.post("/api/sessions", json={"name": f"pstest-slow-h{i}", "cwd": f"{root}/data/{name}"},
+                       headers=MUT)
+            assert r.status_code == 201, (name, r.text)
+            made[r.json()["session"]["id"]] = f"{hang.path}/data/{name}"
+        assert typed == ['cd -- "$PANESCOPE_CWD"'] * len(HOSTILE), typed
+        end = time.monotonic() + 15
+        for sid, want in made.items():
+            while _pane_path(sid) != want and time.monotonic() < end:
+                time.sleep(0.1)
+            assert _pane_path(sid) == want, (sid, want)
+        time.sleep(0.3)
+        assert not [p for p in tmp_path.rglob("PWN*") if p.name.startswith("PWN")]
+    finally:
+        _tm("set", "-g", "default-shell", old_shell)
+        for sid in made:
+            _tm("kill-session", "-t", sid)
+
+
+def test_a_new_session_is_audited_when_its_keys_fail(env, tmp_path, monkeypatch, caplog):
+    """The session exists once tmux made it: a failing ``send-keys`` after that still leaves its audit line."""
+    from panescope.routers import sessions
+    from panescope.tmux import cli
+    c, hang, root = env
+    monkeypatch.setattr(sessions, "HOME", tmp_path)
+    caplog.set_level(logging.INFO, logger="panescope.audit")
+    real_run = cli.run
+
+    async def run(*a, **kw):
+        if a and a[0] == "send-keys":
+            raise cli.TmuxError("send-keys failed", 1, b"")
+        return await real_run(*a, **kw)
+    monkeypatch.setattr(cli, "run", run)
+    for name, body in (("pstest-slow-k1", {"cwd": f"{root}/data"}), ("pstest-slow-k2", {"preset": "claude"})):
+        r = c.post("/api/sessions", json={"name": name, **body}, headers=MUT)
+        assert r.status_code == 500, r.text
+        audit = [rec.getMessage() for rec in caplog.records if rec.name == "panescope.audit"]
+        assert any("tmux.new_session" in a and name in a for a in audit), (name, audit)
+
+
+# --- two marked drives: a path on the other one is resolved in its own pool ----------------------------------
+
+def test_a_rename_onto_another_marked_drive_sees_its_git_folder(env, tmp_path, monkeypatch):
+    """Run in drive A's pool, a rename's target on drive B is resolved all the same (in B's pool): a link
+    inside B into a ``.git`` folder is refused as everywhere (D49), never followed by the rename."""
+    c, hang, root = env
+    b = tmp_path / "driveb"
+    (b / "repo" / ".git").mkdir(parents=True)
+    (b / "link").symlink_to(b / "repo" / ".git")
+    (root / "b").symlink_to(b)
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", f"{hang.path},{b}")
+    r = c.post("/api/files/rename", json={"from": "data/a.txt", "to": "b/link/x"}, headers=MUT)
+    assert (r.status_code, r.json()["detail"]) == (403, "git internals are read-only"), r.text
+    assert not (b / "repo" / ".git" / "x").exists() and os.path.exists(f"{hang.path}/data/a.txt")
+
+
+def test_realpath_of_another_drive_in_a_pool_fails_closed_when_it_does_not_answer(env, tmp_path, monkeypatch):
+    """In drive A's pool a path on drive B whose pool is stuck gives ``NoAnswer`` for B, never unresolved text."""
+    _c, hang, _root = env
+    b = tmp_path / "driveb2"
+    b.mkdir()
+    monkeypatch.setenv("PANESCOPE_STORAGE_SLOW", f"{hang.path},{b}")
+    monkeypatch.setattr(slowio.pool_for(str(b)), "submit", lambda *a, **kw: None)
+    with pytest.raises(slowio.NoAnswer) as e:
+        slowio.submit(hang.path, slowio.realpath, f"{b}/x").result(timeout=5)
+    assert e.value.drive == str(b)
+    assert slowio.submit(hang.path, slowio.realpath, f"{hang.path}/data").result(timeout=5) == f"{hang.path}/data"
+
+
+# --- a listing: a mount point of a marked drive is named by its path, never looked at ---------------------
+
+def test_a_listing_names_a_mount_point_of_a_drive_by_its_path(env):
+    from panescope.files import ops
+    _c, hang, _root = env
+
+    class Entry:   # a folder entry, not a link: only the path's text can tell it is the drive
+        name = os.path.basename(hang.path)
+
+        def is_symlink(self):
+            return False
+    mk = slowio.marked()
+    assert ops._slow_child(Entry(), mk, os.path.dirname(hang.path)) == (hang.path, False, hang.path)
+    Entry.name = "elsewhere"
+    assert ops._slow_child(Entry(), mk, os.path.dirname(hang.path)) is None
+
+
+# --- git: the config's values, and links inside the git folder --------------------------------------------
+
+GIT_LINKS = ("HEAD", "index", "packed-refs", "refs", "refs/heads/main", "info/exclude")
+
+
+def test_no_git_starts_through_a_config_value_or_a_link_in_the_git_folder(env, tmp_path, monkeypatch):
+    """A config value names the drive in any spelling git reads (quoted parts, escapes, a comment after it,
+    a continued line, any key), or a file of the git folder is a link onto it: no git starts. Ordinary values
+    and links elsewhere leave the repo its git."""
+    c, hang, root = env
+    d = hang.path
+    os.makedirs(f"{d}/data/gits")
+    inc = "[" + "include" + "]"
+    confs = {
+        "q1": f'{inc}\n\tpath = "{d}"/incl.cfg\n',
+        "q2": f'{inc}\n\tpath = "{d[:3]}"{d[3:]}/incl.cfg ; a comment\n',
+        "q3": f'[core]\n\tfsmonitor = sh -c "{d}/x"\n',
+        "q4": f'{inc} path = {d}/incl.cfg\n',
+        "q5": '[core]\n\tworktree = ../../data/x\n',        # relative: through the link into the drive
+        "q6": f'[core]\n\texcludesFile = "{d}\\\n/x"\n',      # a continued line
+        "q7": f'[core]\n\tattributesFile = "{d}/\\"x\\""\n',   # an escape inside the quotes
+    }
+    for n, text in confs.items():
+        (root / n / ".git").mkdir(parents=True)
+        (root / n / ".git" / "config").write_text(text)
+    for i, rel in enumerate(GIT_LINKS):
+        link = root / f"l{i}" / ".git" / rel
+        link.parent.mkdir(parents=True)
+        link.symlink_to(f"{d}/data/gits")
+    ok = root / "ok1" / ".git"
+    (ok / "refs" / "heads").mkdir(parents=True)
+    (ok / "config").write_text('[remote "o"]\n\turl = https://example.test/x.git\n'
+                               '[core]\n\texcludesFile = ~/ignore ; mine\n')
+    (tmp_path / "elsewhere").write_text("ref: refs/heads/main\n")
+    (ok / "HEAD").symlink_to(tmp_path / "elsewhere")
+    starts = _fake_git(tmp_path, monkeypatch)
+    hang.calls.clear()
+    hang.hung = True
+    r, dt = timed(lambda: c.get("/api/projects", headers=GOOD))
+    assert r.status_code == 200 and dt < AT_ONCE, (r.status_code, dt)
+    by = {e["name"]: e for e in r.json()["entries"]}
+    for n in (*confs, *(f"l{i}" for i in range(len(GIT_LINKS)))):
+        assert by[n]["git"] is None, (n, by[n]["git"])
+    assert by["ok1"]["git"] is not None
+    assert set(starts.read_text().split()) == {os.path.realpath(root / "ok1")}
+
+
+def test_a_running_git_counts_toward_the_stuck_bound(env, tmp_path, monkeypatch):
+    """One git stuck and three running: a fourth never starts (each running one could get stuck too)."""
+    import asyncio
+    import signal
+
+    from panescope.projects import git
+    pids = tmp_path / "pids"
+    _fake_git(tmp_path, monkeypatch, f'echo $$ >> "{pids}"\nexec sleep 30')
+
+    class Stuck:
+        returncode = None
+    monkeypatch.setattr(git, "_stuck", {Stuck()})
+    repos = []
+    for i in range(4):
+        (tmp_path / f"g{i}" / ".git").mkdir(parents=True)
+        repos.append(str(tmp_path / f"g{i}"))
+
+    async def go():
+        running = [asyncio.create_task(git.run_git(p, "status", timeout=20)) for p in repos[:3]]
+        end = time.monotonic() + 5
+        while (not pids.exists() or len(pids.read_text().split()) < 3) and time.monotonic() < end:
+            await asyncio.sleep(0.02)
+        try:
+            with pytest.raises(git.GitStuck):
+                await asyncio.wait_for(git.run_git(repos[3], "status", timeout=20), 2)
+        finally:
+            for t in running:
+                t.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+    try:
+        asyncio.run(go())
+        assert len(pids.read_text().split()) == 3
+    finally:
+        for p in pids.read_text().split() if pids.exists() else []:
+            try:
+                os.kill(int(p), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_the_first_list_on_a_hang_runs_git_while_it_waits_for_the_drive(env, tmp_path, monkeypatch):
+    """While the list waits for the drive's reads (up to the pool's limit), the repos found so far already
+    run their git: the answer comes after the longer of the two, not after both one after the other."""
+    c, hang, root = env
+    monkeypatch.setattr(slowio, "LIMIT", 2.0)
+    (root / "plain" / ".git").mkdir(parents=True)
+    _fake_git(tmp_path, monkeypatch, "sleep 1")   # status, then log: 2 s
+    hang.hung = True
+    r, dt = timed(lambda: c.get("/api/projects", headers=GOOD))
+    assert r.status_code == 200, r.text
+    by = {e["name"]: e for e in r.json()["entries"]}
+    assert by["plain"]["git"] is not None and by["data"].get("no_answer"), by
+    assert dt < 3.3, dt   # one after the other: 4 s
