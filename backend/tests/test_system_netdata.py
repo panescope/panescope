@@ -155,7 +155,7 @@ CONTRACT_IDS = [
     "docker_local.container_pg-main_state", "docker_local.container_shop-api-1_state",
     "docker_local.containers_state",
     "user.alice_cpu_utilization", "user.www-data_mem_usage", "user.systemd-network_disk_physical_io",
-    "user.root_cpu_utilization", "app.agents_cpu_utilization", "app.agents_mem_usage",
+    "user.root_cpu_utilization",
 ]
 
 REJECTED_IDS = [
@@ -170,6 +170,7 @@ REJECTED_IDS = [
     "http://evil.example/api/v1/data", "//evil.example/system.cpu", "/api/v1/info", "system.cpu/../../api/v1/info",
     "SYSTEM.CPU", "user.Alice_cpu_utilization", "user.alice_processes", "cgroup_x.cpu_limit", "cgroup_x;y.cpu",
     "nvidia_smi.gpu_gpu-xyz_gpu_utilization", "app.agents_disk_physical_io", "docker_local.images_size",
+    "app.agents_cpu_utilization", "app.agents_mem_usage", "app.python_cpu_utilization",
     "", "a" * 300, "disk_space./" + "a" * 250,
 ]
 

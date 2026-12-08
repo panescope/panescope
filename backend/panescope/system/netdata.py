@@ -72,7 +72,6 @@ ALLOW = re.compile(r"""(?x)
   | docker_local\.container_[\w.-]+_state
   | docker_local\.containers_state
   | user\.[a-z_][\w-]*_(cpu_utilization|mem_usage|disk_physical_io)
-  | app\.agents_(cpu_utilization|mem_usage)
 """, re.ASCII)
 MOUNT_EXCLUDED = ("/run", "/var/snap", "/boot/efi")
 
