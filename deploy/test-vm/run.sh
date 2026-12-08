@@ -295,6 +295,24 @@ open2=$(as_demo 'panescope decide list --open' 2>/dev/null | grep -c "^$did ")
   && ok "decision page: panescope decide post $did, answered through the API as cert:laptop, decide show exit 0 with the answer" \
   || bad "decision page: post exit $prc id [$did], open before $open1, answer POST $c, show exit $src, open after $open2"
 
+step "VS Code from the package: panescope code install, the licence answered on standard input"
+# A "no" first: it stops before any download and leaves nothing; then a "yes" installs from Microsoft's update
+# service (the guest's own network). check_standalone.py opens /code/ on a project afterwards.
+nout=$(as_demo 'printf "no\n" | panescope code install; echo "exit $?"; ls -A ~/.local/opt/panescope-code ~/.config/systemd/user/panescope-code.service 2>&1')
+grep -qx 'exit 1' <<<"$nout" && grep -qF 'Not accepted' <<<"$nout" && ! grep -q 'code-\|current' <<<"$nout" \
+  && ok "code install, licence answered no: exit 1, nothing downloaded or written" \
+  || bad "code install, licence answered no: [$(tr '\n' ' ' <<<"$nout")]"
+echo '$ printf "yes\n" | panescope code install'
+cout=$(as_demo 'printf "yes\n" | panescope code install'); rc=$?
+echo "$cout"
+cu=$(as_demo 'readlink ~/.local/opt/panescope-code/current; stat -c "%F %a" ~/.local/opt/panescope-code/current/code; head -1 ~/.config/systemd/user/panescope-code.service; grep -c "^RuntimeDirectoryMode=0700$" ~/.config/systemd/user/panescope-code.service; systemctl --user is-enabled panescope-code.service' 2>&1)
+echo "$cu"
+[ "$rc" = 0 ] && grep -Eqx 'code-[0-9a-f]{40}' <<<"$cu" && grep -qx 'regular file 755' <<<"$cu" \
+  && grep -qxF '# Written by `panescope code install`; running it again replaces this file.' <<<"$cu" \
+  && grep -qx 1 <<<"$cu" && ! grep -qx enabled <<<"$cu" \
+  && ok "code install: exit 0, current -> $(grep -Eo 'code-[0-9a-f]{12}' <<<"$cu" | head -1)…, the marked unit (0700 runtime folder), not enabled" \
+  || bad "code install: exit $rc [$(tr '\n' ' ' <<<"$cu")]"
+
 step "standalone in headless Chrome with the device .p12 (via the guest's SOCKS relay)"
 as_demo 'tmux new-session -d -s demo -c ~/Projects/webapp -x 160 -y 40 && tmux send-keys -t demo "echo hello from the test vm; ls" Enter'
 as_root 'systemd-run -q --unit=harness-socks5 -p StandardOutput=file:/run/socks5.log python3 /opt/harness/socks5.py'
@@ -307,7 +325,7 @@ if [ "$c" = 200 ]; then
   ok "relay preflight (standalone): 200 from the guest's panel"
   PANESCOPE_TEST_VM_WORK="$work" python3 "$here/check_standalone.py" "$out" 9>&- | tee "$work/standalone.log"
   rc=${PIPESTATUS[0]}
-  for l in "views with" "whoami" "expiry banner" "without a certificate" "new-session dialog" "before revoke" "after revoke: next" "after revoke: websockets" "GiB download in flight" "the download failed" "revoked .p12"; do
+  for l in "views with" "whoami" "expiry banner" "without a certificate" "VS Code from the package" "new-session dialog" "before revoke" "after revoke: next" "after revoke: websockets" "GiB download in flight" "the download failed" "revoked .p12"; do
     m=$(grep -m1 -F "$l" "$work/standalone.log" | cut -c6-)
     case "$(grep -m1 -F "$l" "$work/standalone.log" | cut -c1-2)" in
       ok) ok "standalone: $m" ;; *) bad "standalone: ${m:-$l (no line)}" ;;

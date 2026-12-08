@@ -20,6 +20,8 @@ the server certificate is verified, not ignored.
    With the certificate, as demo: /sessions → "New session" → the dialog names demo's home in its
    hint, takes `~/Projects/webapp`, and POST /api/sessions answers 201; the new session's pane
    sits in /home/demo/Projects/webapp (P9: the SPA takes the home from the instance).
+   VS Code (run.sh ran `panescope code install`): /code/?folder=/home/demo/Projects/webapp shows the
+   workbench with the project's README.md, and /api/code/status says running, with the commit and folder.
 3. Revoke: with /sessions open (its /ws/events websocket, and terminals if any), run
    `panescope cert revoke laptop` in the guest (ssh.sh with the run's VM name, as demo); the next fetch is refused and every open
    websocket is closed, each within 2 s of the command returning; a download in flight (a large
@@ -47,6 +49,7 @@ LIMIT = 2.0
 DL_LIMIT = 2.5  # an HTTP response in flight: the watcher's sweep, then what the path still buffers
 BIG = "revoke-test.bin"
 BIG_SIZE = 4 << 30
+VSCODE_LIMIT = 300  # the first start downloads the VS Code server from Microsoft
 
 spec = importlib.util.spec_from_file_location("degraded_check", HERE.parent / "degraded-test" / "check.py")
 degraded = importlib.util.module_from_spec(spec)
@@ -130,6 +133,31 @@ async def expiry_banner(pg, out: pathlib.Path) -> bool:
     return line(ok, f"expiry banner (P58): {json.dumps(text)}")
 
 
+async def vscode_opens(b, proxy, cert, out: pathlib.Path) -> bool:
+    """VS Code from the package: run.sh ran `panescope code install`; /code/ opens the workbench on a project
+    (the proxy's "Starting VS Code" page reloads itself while the unit starts and the server downloads)."""
+    folder = "/home/demo/Projects/webapp"
+    ctx = await b.new_context(viewport={"width": 1280, "height": 900}, proxy=proxy, client_certificates=cert)
+    pg = await ctx.new_page()
+    t0 = time.monotonic()
+    try:
+        await pg.goto(ORIGIN + "/code/?folder=" + folder, timeout=60000)
+        await pg.locator(".monaco-workbench").first.wait_for(timeout=VSCODE_LIMIT * 1000)
+        await pg.locator(".monaco-list-row", has_text="README.md").first.wait_for(timeout=60000)
+        dt = time.monotonic() - t0
+        await pg.screenshot(path=str(out / "standalone-vscode.png"))
+        st = await pg.evaluate("""async () => { const r = await fetch('/api/code/status', {cache: 'no-store'});
+          return r.ok ? await r.json() : {status: r.status}; }""")
+        ok = st.get("running") is True and folder in st.get("folders", []) and bool(st.get("commit"))
+        got = f"workbench with README.md of {folder} after {dt:.0f} s; status running {st.get('running')}, " \
+              f"commit {st.get('commit')}, folders {st.get('folders')}"
+    except PwError as e:
+        await pg.screenshot(path=str(out / "standalone-vscode.png"))
+        ok, got = False, str(e).splitlines()[0][:160]
+    await ctx.close()
+    return line(ok, f"VS Code from the package: {got}")
+
+
 async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -193,6 +221,9 @@ async def main() -> int:
             ok, got = False, str(e).splitlines()[0][:160]
         good &= line(ok, f"without a certificate: the refusal page ({got})")
         await ctx.close()
+
+        # VS Code, installed by run.sh with `panescope code install`.
+        good &= await vscode_opens(b, proxy, cert, out)
 
         # 3. Revoke while /sessions is open.
         ctx = await b.new_context(proxy=proxy, client_certificates=cert)

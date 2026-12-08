@@ -67,10 +67,15 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
    The decision page from the package: `panescope decide post` writes a question, the device
    certificate answers it through `POST /api/decisions/<id>/answer`, and `panescope decide show` reads the answer
    by `cert:laptop` back with exit 0; `decide list --open` lists it before the answer and not after.
+   VS Code from the package: `panescope code install` answered `no` on standard input exits 1 and leaves
+   nothing; answered `yes`, it downloads the CLI from Microsoft's update service (the guest's own network),
+   links `current` to `code-<commit>` (a regular `code`, mode 755) and writes the marked, not enabled unit.
 5. `check_standalone.py`: headless Chrome holding the `.p12` (Playwright `client_certificates`)
    loads every view at desktop and phone width and `/api/whoami` says `cert:laptop`; the expiry banner
    names `soon` and its renewal command (P58); without a
-   certificate it gets the refusal page (403, no script); with `/sessions` open, `panescope cert revoke laptop`
+   certificate it gets the refusal page (403, no script); `/code/?folder=<webapp>` shows VS Code's workbench
+   with the project's `README.md` (the first start downloads the server, up to 5 min) and `/api/code/status`
+   says running with the commit and the folder; with `/sessions` open, `panescope cert revoke laptop`
    (over `ssh.sh`) gets the next fetch refused and every open websocket closed within 2 s, a
    download in flight (a 4 GiB sparse file the page reads slowly) fails within 2.5 s without
    completing, and a new context with the same `.p12` is refused.

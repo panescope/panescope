@@ -47,9 +47,9 @@ export const DEPS: Record<FeatureName, DepInfo> = {
     title: "VS Code in the browser",
     enables: "“Open in VS Code” for every project",
     steps: [
-      { text: "Turn it on in panescope.toml:", cmd: "[vscode]\nenabled = true" },
-      { text: "No installer ships with Panescope yet. Put Microsoft's VS Code CLI (code-<commit>) in [vscode] install_dir and link it as current:", cmd: "ln -sfn code-<commit> ~/.local/opt/panescope-code/current" },
-      { text: "Then add a user systemd unit panescope-code.service that runs `code serve-web` on the [vscode] socket; Panescope starts and stops it on demand." },
+      { text: "Install Microsoft's VS Code CLI and its user unit. It asks you to accept Microsoft's licence, downloads from Microsoft's update service and checks the download's checksum:", cmd: "panescope code install" },
+      { text: "It is on unless panescope.toml turns it off; then set:", cmd: "[vscode]\nenabled = true" },
+      { text: "Panescope starts the server on the first “Open in VS Code” and stops it after 2 hours unused." },
     ],
   },
   git: {

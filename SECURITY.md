@@ -71,5 +71,9 @@ What it does not defend against:
 ## No telemetry
 
 Panescope sends nothing to its authors or to anyone else. It makes outbound connections only to what you
-configure: your Netdata and Google (when you turn on Google login). The VS Code server, when you use it, is
-Microsoft's own program and makes its own connections.
+configure: your Netdata and Google (when you turn on Google login). One command contacts Microsoft, and only
+when you run it: `panescope code install` asks Microsoft's update service (`update.code.visualstudio.com`) for
+the newest VS Code CLI and downloads it from the https address that service names, checked against the
+service's SHA-256 checksum ([`docs/install.md`](docs/install.md#vs-code-in-the-browser-optional)). The VS Code
+server, when you use it, is Microsoft's own program and makes its own connections (its first start downloads
+the matching server from Microsoft).

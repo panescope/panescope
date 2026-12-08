@@ -1,5 +1,5 @@
 """The ``panescope`` command (P32, P33): ``version``, ``init``, ``serve``, ``doctor``,
-``service``, ``cert``, ``decide`` (the decision page), ``memory-helper`` (the root commands of the
+``service``, ``cert``, ``code install`` (VS Code from Microsoft), ``decide`` (the decision page), ``memory-helper`` (the root commands of the
 memory helper).
 
 argparse only (no new dependency). Each subcommand lives in its own module and is
@@ -59,6 +59,12 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("key", metavar="DEVICE|SERIAL")
     cs.add_parser("crl", help="regenerate the CRL")
     cs.add_parser("ca-cert", help="print the CA certificate (public)")
+    p = sub.add_parser("code", help="VS Code in the browser: install Microsoft's VS Code CLI and its user unit")
+    cs = p.add_subparsers(dest="action", metavar="ACTION", required=True)
+    c = cs.add_parser("install", help="download the VS Code CLI from Microsoft's update service (asks you to accept "
+                                      "Microsoft's licence), link it as current, write panescope-code.service")
+    c.add_argument("--force", action="store_true",
+                   help="replace a unit and a current link that panescope did not write (never a symlinked unit)")
     p = sub.add_parser("memory-helper", help="print the root commands that install the memory helper "
                                              "(clear the RAM cache)")
     p.add_argument("--remove", action="store_true", help="print the commands that remove it instead")
@@ -81,6 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "cert":
         from . import cert
         return cert.run(args)
+    if args.cmd == "code":
+        from ..code import install
+        return install.run(force=args.force)
     if args.cmd == "decide":
         from . import decide
         return decide.run(args)

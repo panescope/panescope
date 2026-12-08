@@ -10,7 +10,8 @@ For a reverse proxy in front of it, see [`relay.md`](relay.md).
 - Python 3.11 or newer and [`pipx`](https://pipx.pypa.io/).
 - Node.js 24 and npm, to build the web app into the package.
 - tmux 3.8 or newer (next section).
-- Optional, each enabling more views: Netdata, an NVIDIA driver, Docker, git (the README's table).
+- Optional, each enabling more views: Netdata, an NVIDIA driver, Docker, git (the README's table), and VS Code
+  in the browser (`panescope code install`, [below](#vs-code-in-the-browser-optional)).
 
 ### tmux
 
@@ -205,6 +206,42 @@ Devices without a certificate can then sign in with a Google account on your all
 4. `systemctl --user restart panescope`, then `panescope doctor`.
 
 Sessions last 12 hours and live in memory, so a restart signs everyone out.
+
+## VS Code in the browser (optional)
+
+"Open in VS Code" on a project opens Microsoft's VS Code in a new tab, behind the same certificate or Google login
+as the panel. It runs Microsoft's own `code serve-web`, which Panescope installs with one command:
+
+```bash
+panescope code install
+```
+
+It prints the link to Microsoft's licence for the VS Code server and asks whether you accept it; anything but `y`
+or `yes` stops it before anything is downloaded. Then it:
+
+1. asks Microsoft's update service (`update.code.visualstudio.com`) for the newest stable VS Code CLI for this
+   machine (Linux x64 or arm64), downloads it from the address that answer names, and checks it against the
+   SHA-256 checksum the same answer gives; a mismatch stops it before anything is unpacked;
+2. unpacks the one file `code` into `[vscode] install_dir`/`code-<commit>` (default
+   `~/.local/opt/panescope-code`) and points the link `current` there;
+3. writes the user unit `~/.config/systemd/user/panescope-code.service` and runs `systemctl --user daemon-reload`.
+
+The unit is not enabled: Panescope starts it on the first "Open in VS Code" and stops it after 2 hours without an
+open editor. The server listens on a unix socket in a folder of mode `0700` in your runtime folder
+(`$XDG_RUNTIME_DIR/panescope-code/`), never on a TCP port, and runs without a connection token: the folder's
+permissions are what keeps other users of the machine out. Its first start downloads the VS Code server that
+matches the CLI, again from Microsoft. Its data (extensions, settings) lives in `~/.local/share/panescope-code/`.
+
+Run the command again to update to Microsoft's newest release; a running VS Code keeps its old version until
+`systemctl --user restart panescope-code.service`. The command replaces only what it wrote itself: a unit
+without its first-line marker, or a `current` link while no unit of Panescope exists, is replaced only with
+`panescope code install --force` (an existing unit is kept as `panescope-code.service.bak`). A unit that is a
+symlink, and a `current` that is a real file or folder, are never replaced: remove them first.
+
+VS Code is on unless `panescope.toml` says `enabled = false` under `[vscode]`. The unit always listens on the
+default socket, so leave `[vscode] socket` unset. To remove it: `systemctl --user stop panescope-code.service`,
+delete the unit file, `systemctl --user daemon-reload`, then delete `~/.local/opt/panescope-code` and
+`~/.local/share/panescope-code`.
 
 ## Memory actions (optional, needs root)
 

@@ -1,0 +1,27 @@
+@MARKER@
+[Unit]
+Description=Panescope: VS Code in the browser (Microsoft code serve-web on a unix socket)
+# Started on demand by panescope.service and stopped after 2 h without an editor; never enabled at boot.
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+# A tmux 3.8 in ~/.local/bin comes first for the editor's terminals.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=VSCODE_CLI_DATA_DIR=%h/.local/share/panescope-code/cli-data
+# The socket sits in a runtime folder of mode 0700: its file permissions are the access control,
+# so the server runs without a connection token and never on a TCP port.
+RuntimeDirectory=panescope-code
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=@EXEC@ serve-web \
+    --socket-path %t/panescope-code/code.sock \
+    --server-base-path /code \
+    --without-connection-token \
+    --server-data-dir %h/.local/share/panescope-code/server-data \
+    --commit-id @COMMIT@ \
+    --accept-server-license-terms --disable-telemetry
+Restart=on-failure
+RestartSec=5
+Nice=5
+TasksMax=4096
