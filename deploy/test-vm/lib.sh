@@ -27,6 +27,7 @@ IMG_NAME=debian-13-genericcloud-amd64-20261103-2651.qcow2
 IMG_URL=https://cloud.debian.org/images/cloud/trixie/20261103-2651/$IMG_NAME
 IMG_SHA512=d25999de0770d4cde1be72c299ba3ad94eac7ea8fd4d18f8cc86c69df69337e2e8a91d64465a9bfd8f2a78c566fcbcb0842eacc91c09efdef72d719d9f13b535
 BASE="$CACHE/base.qcow2"
+STOCK_BASE="$CACHE/base-stock.qcow2"   # prepare.sh --stock, for run.sh clean: no package added, no linger
 
 use_run() {  # use_run NAME: the run's directory (overlay, domain XML, serial log, ports, .work/) and lock
   valid_name "$1" || die "not a test VM name: '$1'"

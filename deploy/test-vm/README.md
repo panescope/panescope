@@ -8,7 +8,8 @@ networking, no sudo.
 
 ```bash
 bin/build-wheel                              # dist/panescope-<version>-py3-none-any.whl
-deploy/test-vm/run.sh <out-dir> [--keep]     # about 3 min; prepares the base on first use; screenshots go to <out-dir>
+deploy/test-vm/run.sh <out-dir> [--keep]     # about 11 min; prepares the base on first use; screenshots go to <out-dir>
+deploy/test-vm/run.sh clean                  # a clean VM for a tester, left up (below, "The clean VM"); under a minute once its base exists
 deploy/test-vm/run.sh list                   # the VMs of this cache: name, ssh and relay port, state
 deploy/test-vm/run.sh stop [NAME]            # stop that kept VM and drop its run directory; no name: every kept VM of this cache
 deploy/test-vm/ssh.sh [NAME] demo|debian 'command'  # a shell in a kept VM (NAME when more than one is up; debian has sudo, demo has not)
@@ -39,7 +40,8 @@ booted once with a cloud-init seed (`xorriso`): `python3`, `pipx`, `curl`, `dbus
 login user `demo` with linger and no sudo, the cloud user `debian` with sudo for the harness, a
 throwaway client key and host key generated in the cache (never the user's keys), then
 cloud-init disabled and the guest powered off. `base.qcow2` is then read-only. `base.stamp`
-holds the image checksum and the hash of `prepare.sh`; a change to either rebuilds the base. An
+holds the image checksum and the hash of `prepare.sh`; a change to either rebuilds the base (and
+`base-stock.qcow2`, with its own `base-stock.stamp`, at the next `run.sh clean`). An
 interrupted preparation destroys its own guest (`panescope-vmprep-<hash of the cache path>`, no
 forwarded port). The preparation holds `prep.lock` in the cache; a run that finds it held waits
 for it with a message, and the new base replaces the old one by a rename.
@@ -137,6 +139,40 @@ guest's `127.0.0.1:8765`) as the proxy, loopback included. A preflight through t
 8765 is never contacted. Playwright's TLS hop for the client certificate trusts the instance CA
 through `NODE_EXTRA_CA_CERTS`. The CA, `.p12`, device key and secret copied to the run's `.work/` are
 deleted with the VM.
+
+**The clean VM** (`run.sh clean`, for an install test by a person or an agent). It boots a fresh overlay of a
+second base, `base-stock.qcow2` (`prepare.sh --stock`): the same pinned image grown to 8 GB, where cloud-init sets
+only the cloud user `debian` (passwordless sudo, like a machine's owner) and the ssh keys, then disables itself. No
+package is added (no `pipx`, `dbus-user-session` or tmux; `python3` and `curl` come with the image), no linger, no
+`demo`. Into it go the wheel (`/home/debian/panescope-*.whl`) and the harness relay (`/opt/harness/socks5.py`, an
+enabled system unit `harness-socks5`, so it comes back after a guest reboot); nothing is installed or seeded. The
+run then refuses the guest unless `pipx`, tmux, `dbus-user-session`, any linger and `~/.config/panescope` are absent
+and the wheel's SHA-256 matches, prints how to reach it, and exits 0 with the VM up. Tmux, Chrome and Playwright
+are not needed on the host for this mode. `run.sh list` marks it `(clean)`; `run.sh stop NAME` tears it down like
+any kept VM (no qemu process, no overlay, no run directory left).
+
+```bash
+deploy/test-vm/run.sh clean                                   # prints NAME, the ssh line and the relay port
+deploy/test-vm/ssh.sh NAME debian 'COMMAND'                   # a command in the guest as debian
+deploy/test-vm/run.sh stop NAME                               # tear it down
+```
+
+What it prints for a shell: `ssh.sh` for single commands, and a plain `ssh -t -i <cache>/id_ed25519 -p <ssh port>
+… debian@127.0.0.1` with the run's pinned `known_hosts` for an interactive one. For a browser on the host: the relay
+`socks5://127.0.0.1:<relay port>` reaches the guest's `localhost:8765` (as `localhost` or `127.0.0.1`) and nothing
+else, so the panel in the guest must listen on its loopback (an address of `localhost`; a panel bound to the
+guest's LAN address is not reachable this way). Chromium takes `--proxy-server=socks5://127.0.0.1:<relay port>
+--proxy-bypass-list='<-loopback>'` (Chromium never proxies loopback without the second flag); Playwright takes
+`proxy={"server": "socks5://127.0.0.1:<relay port>"}` on the context. Until something listens on the guest's 8765 a
+load fails with `ERR_SOCKS_CONNECTION_FAILED`; the host's own port 8765 is never contacted.
+
+A device certificate, as `check_standalone.py` presents one: copy the `.p12` that `panescope cert new <name>`
+made, and the instance CA, out of the guest (`ssh.sh NAME debian 'cat <path it printed>' > device.p12`, the same
+for `ca.crt`), then give Playwright the `.p12` with its one-time password on the context,
+`client_certificates=[{"origin": "https://localhost:8765", "pfxPath": "device.p12", "passphrase": "<password>"}]`,
+beside the proxy, and set `NODE_EXTRA_CA_CERTS=<ca.crt>` before Playwright starts, so the server certificate is
+verified (or `ignore_https_errors=True` to skip that). Keep the copies in a private directory and delete them
+with the VM.
 
 **Names.** Each run's VM is `panescope-test-<commit>-<UTC start>`, e.g.
 `panescope-test-0123456789ab-20260101T120000Z`: the first 12 characters of the commit the wheel

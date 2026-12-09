@@ -3,6 +3,9 @@
 # against a Debian 13 guest that boots from a fresh copy-on-write overlay of the prepared base
 # (prepare.sh), under the user's own qemu:///session.
 #   deploy/test-vm/run.sh OUT_DIR [--keep]   OUT_DIR gets the screenshots; --keep leaves the VM up
+#   deploy/test-vm/run.sh clean               a clean VM for a tester: a fresh overlay of the stock base
+#                                             (prepare.sh --stock), only the wheel copied into ~debian and
+#                                             the relay started; no install, no check; left up for `stop`
 #   deploy/test-vm/run.sh list                the VMs of this cache: name, ssh and relay port, state
 #   deploy/test-vm/run.sh stop [NAME]         stop that kept VM and drop its run directory; without
 #                                             a name, every kept VM with a run directory in this cache
@@ -51,6 +54,7 @@ list_cmd() {
     if in_progress; then st="$st, run in progress"
     elif [ "$st" != "no domain" ] && ! dom_ours; then st="leftover directory of this cache, not running here (a domain of that name belongs to another cache)"
     else st="$st, kept"; fi
+    [ -e "$run_dir/clean" ] && st="$st (clean)"
     printf '%-46s %-5s %-5s %s\n' "$n" "${SSH_PORT:--}" "${SOCKS:--}" "$st"
   done
   exit 0
@@ -58,14 +62,22 @@ list_cmd() {
 case "${1:-}" in
   stop) need_kvm "$0" "$@"; [ $# -le 2 ] || die "usage: $0 stop [NAME]"; stop_cmd "${2:-}" ;;
   list) need_kvm "$0" "$@"; list_cmd ;;
-  ""|-*) echo "usage: $0 OUT_DIR [--keep] | list | stop [NAME]" >&2; exit 2 ;;
+  clean) [ $# = 1 ] || { echo "usage: $0 clean" >&2; exit 2; } ;;
+  ""|-*) echo "usage: $0 OUT_DIR [--keep] | clean | list | stop [NAME]" >&2; exit 2 ;;
 esac
 need_kvm "$0" "$@"
 stop_traps
-out=$(mkdir -p "$1" && cd "$1" && pwd); keep=${2:-}
+clean="" out="" keep=""
+if [ "$1" = clean ]; then clean=1   # kept only once it is up (keep is set just before its exit 0)
+else out=$(mkdir -p "$1" && cd "$1" && pwd); keep=${2:-}; fi
 owned="" fail=0 skip_dom=1
-# A failed run keeps the guest's serial log in OUT_DIR before its run directory goes.
-save_serial() { [ -e "$run_dir/serial.log" ] && cp "$run_dir/serial.log" "$out/serial.log" && echo "test-vm: serial log kept in $out/serial.log" >&2; true; }
+# A failed run keeps the guest's serial log in OUT_DIR before its run directory goes (clean: its tail on stderr).
+save_serial() {
+  [ -e "$run_dir/serial.log" ] || return 0
+  if [ -n "$out" ]; then cp "$run_dir/serial.log" "$out/serial.log" && echo "test-vm: serial log kept in $out/serial.log" >&2
+  else echo "test-vm: the guest's serial log ends:" >&2; tail -n 20 "$run_dir/serial.log" >&2; fi
+  true
+}
 finish() {  # EXIT: no further signal cuts this short; stop a check still running, then tear down only what this run made
   local rc=$?
   hold_signals
@@ -78,12 +90,14 @@ trap finish EXIT
 shopt -s nullglob; wheels=("$repo"/dist/panescope-*-py3-none-any.whl); shopt -u nullglob
 [ ${#wheels[@]} -eq 1 ] || die "need exactly one dist/panescope-*.whl (run bin/build-wheel)"
 wheel=${wheels[0]}
-[ -x "$TMUX_SRC/bin/tmux" ] || die "needs the tmux 3.8 build in $TMUX_SRC"
 for c in virsh qemu-img xorriso curl unzip ssh ssh-keygen flock ss sg sha256sum python3; do
   command -v "$c" >/dev/null || die "needs $c on PATH (deploy/test-vm/README.md, what the host needs)"
 done
-[ -x /usr/bin/google-chrome ] || die "needs Google Chrome at /usr/bin/google-chrome"
-python3 -c 'import playwright' 2>/dev/null || die "needs python3 with Playwright (pip install playwright)"
+if [ -z "$clean" ]; then   # the clean VM runs no check: no tmux copy, no browser
+  [ -x "$TMUX_SRC/bin/tmux" ] || die "needs the tmux 3.8 build in $TMUX_SRC"
+  [ -x /usr/bin/google-chrome ] || die "needs Google Chrome at /usr/bin/google-chrome"
+  python3 -c 'import playwright' 2>/dev/null || die "needs python3 with Playwright (pip install playwright)"
+fi
 # The VM's name ties the result to the build: panescope-test-<commit12>-<UTC start>, the commit
 # being the one the wheel reports (hatch_build.py's GIT_HASH); HEAD only if the wheel has none.
 bh=$(unzip -p "$wheel" panescope/_build.py 2>/dev/null | sed -n "s/^GIT_HASH = '\([0-9a-f]*\)\(+dirty\)\?'$/\1\2/p")
@@ -106,6 +120,46 @@ owned=1   # the run directory is ours; the domain becomes ours when we create it
 dom_exists "$DOM" && refuse "a domain in qemu:///session"
 mkdir -p "$work"; chmod 700 "$work"
 echo "test-vm: $DOM ($(basename "$wheel"), commit from $src)"
+
+if [ -n "$clean" ]; then  # the clean VM: boot, copy the wheel, start the relay, check it is stock, print, keep
+  "$here/prepare.sh" --stock || die "prepare.sh --stock failed"
+  need_libvirtd_kvm
+  exec 8>>"$PORTS_LOCK"; flock 8 || die "could not take $PORTS_LOCK"
+  pick_ports
+  : > "$run_dir/clean"   # run.sh list marks it
+  qemu-img create -q -f qcow2 -F qcow2 -b "$STOCK_BASE" "$run_dir/overlay.qcow2" 9>&- 8>&- || die "qemu-img create failed"
+  domain_xml "$DOM" "$run_dir/overlay.qcow2" "$run_dir/serial.log" > "$run_dir/domain.xml"
+  skip_dom=""
+  virsh create "$run_dir/domain.xml" >/dev/null || die "virsh create failed"
+  exec 8>&-
+  wait_ssh 180 || die "no ssh from the guest within 180 s"
+  vssh debian 'timeout 120 systemctl is-system-running --wait' >/dev/null 2>&1   # running or degraded: ssh answers either way
+  whl=$(basename "$wheel")
+  vssh debian "cat > ~/$whl" < "$wheel" || die "copying the wheel into ~debian failed"
+  # The harness relay (socks5.py, as in the full run) as an enabled system unit: it comes back after a reboot.
+  vssh debian 'sudo install -D -m 644 /dev/stdin /opt/harness/socks5.py' < "$here/socks5.py" || die "copying the relay failed"
+  printf '%s\n' '[Unit]' 'Description=Test harness only: SOCKS5 relay to 127.0.0.1:8765' 'After=network.target' \
+    '[Service]' 'ExecStart=/usr/bin/python3 /opt/harness/socks5.py' 'StandardOutput=file:/run/socks5.log' \
+    '[Install]' 'WantedBy=multi-user.target' \
+    | vssh debian 'sudo install -m 644 /dev/stdin /etc/systemd/system/harness-socks5.service && sudo systemctl daemon-reload && sudo systemctl enable -q --now harness-socks5.service' \
+    || die "starting the relay failed"
+  # The guest as the tester gets it: none of what the install needs, and the wheel unchanged.
+  extra=$(vssh debian 'command -v pipx tmux; dpkg-query -W -f="\${Status}" dbus-user-session 2>/dev/null | grep -q "ok installed" && echo dbus-user-session; ls /var/lib/systemd/linger 2>/dev/null; ls -d ~/.config/panescope ~/.local/share/pipx 2>/dev/null; true')
+  [ -z "$extra" ] || die "the guest is not stock: [$(tr '\n' ' ' <<<"$extra")]"
+  sum=$(vssh debian "sha256sum ~/$whl" | cut -d' ' -f1)
+  [ "$sum" = "$(sha256sum "$wheel" | cut -d' ' -f1)" ] || die "the wheel in the guest differs from $wheel"
+  vssh debian 'systemctl is-active -q harness-socks5.service' || die "the relay is not active in the guest"
+  cat <<EOF
+
+test-vm: $DOM is up (clean): stock Debian 13, nothing installed, no linger; /home/debian/$whl
+  shell (debian, passwordless sudo):  deploy/test-vm/ssh.sh $DOM debian 'COMMAND'
+  interactive:  ssh -t -i $CACHE/id_ed25519 -p $SSH_PORT -o IdentitiesOnly=yes -o UserKnownHostsFile=$work/known_hosts debian@127.0.0.1
+  browser:      SOCKS5 proxy socks5://127.0.0.1:$SOCKS reaches the guest's localhost:8765 and nothing else
+                (Chromium: --proxy-server=socks5://127.0.0.1:$SOCKS --proxy-bypass-list='<-loopback>')
+  stop:         deploy/test-vm/run.sh stop $DOM
+EOF
+  keep=--keep; exit 0
+fi
 "$here/prepare.sh" || die "prepare.sh failed"
 
 pass=0 fail=0; results=()
