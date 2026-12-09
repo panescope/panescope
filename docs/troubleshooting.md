@@ -52,7 +52,7 @@ Use your own address and CA name. `chrome://policy` shows whether Chrome read it
 - **Android:** Settings → Security → Encryption & credentials → User credentials (device certificates) and Trusted
   credentials → User (the CA).
 - **Chrome on Linux, Firefox:** the certificate manager in the browser's settings, under Your certificates and
-  Authorities.
+  Authorities (current Chrome: Local certificates → Installed by you).
 
 Each install's CA has its own name, with the host, the date and four random hex digits, so CAs from several
 installs can be told apart. To be sure which one a device holds, compare its serial number or fingerprint with

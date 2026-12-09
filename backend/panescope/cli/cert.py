@@ -447,7 +447,7 @@ def new(name: str, days: int = DEVICE_DAYS, out=None, scope: str | None = None) 
           f"  Android:  copy the .p12 to the phone → Settings → Security → Encryption & credentials →\n"
           f"            Install a certificate → VPN & app user certificate.\n"
           f"  Windows:  double-click the .p12 → Current User → password → 'Automatically select'.\n"
-          f"  The browser then offers '{ORG} {name}' when the panel asks for a certificate.", file=out)
+          f"  The browser then offers '{name}' when the panel asks for a certificate.", file=out)
     return {"serial": _hex(serial), "dir": d, "password": password}
 
 

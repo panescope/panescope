@@ -90,14 +90,23 @@ stored). The `.p12` holds the device's key and certificate only, so the device a
 files to the device over a channel you trust, then:
 
 - **Windows (Chrome, Edge):** double-click `panescope-ca.crt` → Install Certificate → Current User → "Place all
-  certificates in the following store" → Trusted Root Certification Authorities. Then double-click the `.p12` →
+  certificates in the following store" → Browse… → Trusted Root Certification Authorities → Finish, and answer
+  Yes to the security warning. Then double-click the `.p12` →
   Current User → the password → "Automatically select the certificate store". Restart the browser.
-- **Android:** Settings → Security → Encryption & credentials → Install a certificate: the `.crt` as a "CA
+- **Android:** Settings → Security → Encryption & credentials → Install a certificate (the path differs by
+  maker; searching Settings for "Install a certificate" finds it): the `.crt` as a "CA
   certificate", the `.p12` as a "VPN & app user certificate".
-- **Linux (Chrome, Chromium):** Settings → Privacy and security → Security → Manage certificates: import the `.crt`
-  under Authorities (trust it for websites) and the `.p12` under Your certificates.
-- **Firefox (any system):** Settings → Privacy & Security → Certificates → View Certificates: the `.crt` under
+- **Linux (Chrome, Chromium):** Settings → Privacy and security → Security → Manage certificates. The `.crt`:
+  Local certificates → Installed by you → Trusted Certificates → Import. The `.p12`: Your certificates → View
+  imported certificates from Linux → Import. Older versions have two tabs instead: Authorities (trust it for
+  websites) and Your certificates.
+- **Firefox (any system):** Settings → Privacy & Security → Certificates → View Certificates (newer versions say "Manage
+  certificates"; searching the settings for "certificates" finds it): the `.crt` under
   Authorities ("Trust this CA to identify websites"), the `.p12` under Your Certificates.
+- **macOS, iPhone and iPad:** not tested yet. The files are the standard kind (a PEM CA certificate, a
+  PKCS#12 file): on macOS, Keychain Access imports both and the CA is set to "Always Trust"; on iOS, after
+  installing the CA's profile it must also be switched on under Settings → General → About → Certificate
+  Trust Settings.
 
 Open `https://localhost:8765` and pick the certificate when the browser asks. A browser without a usable
 certificate gets a page that says so and how to install one.

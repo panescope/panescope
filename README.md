@@ -177,17 +177,27 @@ panescope cert ca-cert > panescope-ca.crt  # the CA's public certificate
 password is not stored, so note it now. Copy both files to the device over a channel you trust (for example `scp`).
 The browser trusts the CA once, then imports the `.p12`:
 
-- **Firefox (any system):** Settings → Privacy & Security → Certificates → View Certificates: `panescope-ca.crt`
+- **Firefox (any system):** Settings → Privacy & Security → Certificates → View Certificates (newer versions say "Manage
+  certificates"; searching the settings for "certificates" finds it): `panescope-ca.crt`
   under Authorities ("Trust this CA to identify websites"), `laptop.p12` under Your Certificates.
-- **Chrome or Chromium on Linux:** Settings → Privacy and security → Security → Manage certificates: the `.crt`
-  under Authorities (trust it for websites), the `.p12` under Your certificates.
+- **Chrome or Chromium on Linux:** Settings → Privacy and security → Security → Manage certificates. The `.crt`:
+  Local certificates → Installed by you → Trusted Certificates → Import. The `.p12`: Your certificates → View
+  imported certificates from Linux → Import. Older versions have two tabs instead: Authorities (trust it for
+  websites) and Your certificates.
 - **Windows (Chrome, Edge):** double-click `panescope-ca.crt` → Install Certificate → Current User → "Place all
-  certificates in the following store" → Trusted Root Certification Authorities. Then double-click the `.p12` →
+  certificates in the following store" → Browse… → Trusted Root Certification Authorities → Finish, and answer
+  Yes to the security warning. Then double-click the `.p12` →
   Current User → the password → "Automatically select the certificate store".
-- **Android:** Settings → Security → Encryption & credentials → Install a certificate: the `.crt` as a "CA
+- **Android:** Settings → Security → Encryption & credentials → Install a certificate (the path differs by
+  maker; searching Settings for "Install a certificate" finds it): the `.crt` as a "CA
   certificate", the `.p12` as a "VPN & app user certificate".
+- **macOS, iPhone and iPad:** not tested yet. The files are the standard kind (a PEM CA certificate, a
+  PKCS#12 file): on macOS, Keychain Access imports both and the CA is set to "Always Trust"; on iOS, after
+  installing the CA's profile it must also be switched on under Settings → General → About → Certificate
+  Trust Settings.
 
-Restart the browser after the import. `panescope cert list` shows every certificate issued; they last 730 days by
+The browser then offers the certificate by its name (`laptop`) when the panel asks; restart the browser if it
+does not. `panescope cert list` shows every certificate issued; they last 730 days by
 default (`--days`, at most 1100).
 
 ### 7. Open it
