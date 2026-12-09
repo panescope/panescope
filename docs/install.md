@@ -7,7 +7,7 @@ For a reverse proxy in front of it, see [`relay.md`](relay.md).
 ## What you need
 
 - Linux with systemd (the service is a systemd user unit).
-- Python 3.11 or newer and [`pipx`](https://pipx.pypa.io/).
+- Python 3.11 or newer and [`pipx`](https://pipx.pypa.io/); `panescope code install` needs 3.11.4 or newer.
 - Node.js 24 and npm, to build the web app into the package.
 - tmux 3.8 or newer (next section).
 - Optional, each enabling more views: Netdata, an NVIDIA driver, Docker, git (the README's table), and VS Code
@@ -229,13 +229,15 @@ or `yes` stops it before anything is downloaded. Then it:
 The unit is not enabled: Panescope starts it on the first "Open in VS Code" and stops it after 2 hours without an
 open editor. The server listens on a unix socket in a folder of mode `0700` in your runtime folder
 (`$XDG_RUNTIME_DIR/panescope-code/`), never on a TCP port, and runs without a connection token: the folder's
-permissions are what keeps other users of the machine out. Its first start downloads the VS Code server that
+permissions are what keeps other users of the machine out. The unit sets `UMask=0077`, so files and folders
+created from the editor and its terminals are private to your user (mode `0600` or `0700`). Its first start downloads the VS Code server that
 matches the CLI, again from Microsoft. Its data (extensions, settings) lives in `~/.local/share/panescope-code/`.
 
 Run the command again to update to Microsoft's newest release; a running VS Code keeps its old version until
 `systemctl --user restart panescope-code.service`. The command replaces only what it wrote itself: a unit
 without its first-line marker, or a `current` link while no unit of Panescope exists, is replaced only with
-`panescope code install --force` (an existing unit is kept as `panescope-code.service.bak`). A unit that is a
+`panescope code install --force` (an existing unit is kept as `panescope-code.service.bak`, or `.bak.1`, `.bak.2`
+… when an earlier copy is there: a kept copy is never replaced). A unit that is a
 symlink, and a `current` that is a real file or folder, are never replaced: remove them first.
 
 VS Code is on unless `panescope.toml` says `enabled = false` under `[vscode]`. The unit always listens on the

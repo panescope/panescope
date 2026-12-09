@@ -346,3 +346,91 @@ def test_the_missing_dependency_hint_names_the_command():
     steps = DEPS["vscode"]["steps"]
     assert any(s.get("cmd") == "panescope code install" for s in steps)
     assert not any("ln -sfn" in s.get("cmd", "") for s in steps)
+
+
+# --- failures leave nothing half done -------------------------------------------------------------
+
+OTHER = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_a_newline_in_install_dir_is_refused_before_anything(env, monkeypatch, tmp_path, capsys):
+    bad = str(tmp_path / "opt") + "\nExecStartPre=/bin/sh"
+    monkeypatch.setenv("PANESCOPE_CODE_INSTALL_DIR", bad)
+    rc, out = run()
+    assert rc == 1 and env.net.seen == [] and "Do you accept" not in out
+    assert "newline" in capsys.readouterr().err
+    assert not os.path.lexists(bad) and not env.opt.exists() and not env.unit.exists()
+
+
+def test_an_empty_systemctl_is_refused_before_anything(env, monkeypatch, tmp_path, capsys):
+    toml = tmp_path / "panescope.toml"
+    toml.write_text('[vscode]\nsystemctl = ""\n')
+    monkeypatch.setenv("PANESCOPE_CONFIG", str(toml))
+    monkeypatch.delenv("PANESCOPE_CODE_SYSTEMCTL")
+    config.reload()
+    rc, _ = run()
+    assert rc == 1 and env.net.seen == [] and "systemctl is empty" in capsys.readouterr().err
+    nothing_changed(env)
+
+
+def test_a_unit_folder_that_cannot_be_written_changes_nothing(env):
+    assert run()[0] == 0
+    before = env.unit.read_text()
+    env.net.answer["version"] = OTHER
+    env.unit.parent.chmod(0o555)
+    try:
+        rc, out = run()
+    finally:
+        env.unit.parent.chmod(0o755)
+    assert rc == 1, out
+    assert ANSWER["url"] not in env.net.seen[2:]  # the update service was asked; nothing was downloaded
+    assert os.readlink(env.opt / "current") == f"code-{COMMIT}"
+    assert sorted(p.name for p in env.opt.iterdir()) == ["code-" + COMMIT, "current"]
+    assert sorted(p.name for p in env.unit.parent.iterdir()) == [env.unit.name] and env.unit.read_text() == before
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_failed_unit_rename_puts_current_back(env, monkeypatch, first):
+    if not first:
+        assert run()[0] == 0
+        env.net.answer["version"] = OTHER
+
+    real = os.replace
+
+    def replace(src, dst, *a, **k):  # the unit's rename fails; every other rename works
+        if Path(dst) == env.unit:
+            raise OSError(30, "Read-only file system")
+        return real(src, dst, *a, **k)
+    monkeypatch.setattr(install.os, "replace", replace)
+    rc, _ = run()
+    assert rc == 1
+    cur = env.opt / "current"
+    assert (not os.path.lexists(cur)) if first else os.readlink(cur) == f"code-{COMMIT}"
+    assert not [p for p in env.unit.parent.iterdir() if ".tmp-" in p.name] if env.unit.parent.exists() else True
+
+
+def test_a_second_force_keeps_the_first_bak(env):
+    env.unit.parent.mkdir(parents=True)
+    env.unit.write_text("[Service]\nExecStart=/first\n")
+    assert run(force=True)[0] == 0
+    env.unit.write_text("[Service]\nExecStart=/second\n")
+    rc, out = run(force=True)
+    assert rc == 0, out
+    bak, bak1 = env.unit.parent / (env.unit.name + ".bak"), env.unit.parent / (env.unit.name + ".bak.1")
+    assert bak.read_text() == "[Service]\nExecStart=/first\n" and bak1.read_text() == "[Service]\nExecStart=/second\n"
+    assert f"kept as {bak1}" in out
+
+
+@pytest.mark.parametrize("closed", ["none", "closed"])
+def test_a_closed_standard_input_is_refused_cleanly(env, monkeypatch, capsys, closed):
+    monkeypatch.setattr(install.platform, "machine", lambda: "x86_64")
+    if closed == "none":
+        monkeypatch.setattr(sys, "stdin", None)  # what Python sets when fd 0 is closed
+    else:
+        s = io.StringIO("yes\n")
+        s.close()
+        monkeypatch.setattr(sys, "stdin", s)
+    assert main(["code", "install"]) == 1
+    assert "standard input" in capsys.readouterr().err
+    assert env.net.seen == []
+    nothing_changed(env)

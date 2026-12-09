@@ -11,7 +11,10 @@ manager starts the unit on first use (D79). The rules:
   marked unit, it goes ahead.
 * Symlinks: a symlink at the unit's path is refused, ``--force`` or not. ``current`` is replaced by
   renaming a new link over it, never followed; a ``current`` that is a real file or folder is refused.
-  The unit is written to a temporary file beside it and renamed.
+  The unit is written to a temporary file beside it before the download and renamed last; a failed
+  rename puts ``current`` back. A foreign unit replaced with ``--force`` is kept under a free name
+  (``.bak``, ``.bak.1`` …), never over an earlier kept copy.
+* The config values the unit is built from are checked before anything is downloaded or changed.
 * The archive: a checksum mismatch stops before anything is unpacked; it must hold one regular file
   ``code``, unpacked with tarfile's ``data`` filter into a temporary folder inside ``install_dir``.
 * The licence: Microsoft's licence link is printed and the answer read from standard input; anything
@@ -99,6 +102,19 @@ def check_targets(force: bool) -> bool:
     return uk == "file"
 
 
+def check_values(d: Path) -> None:
+    """The config values the unit and the reload are built from, checked before anything is downloaded
+    or changed: a newline or NUL in ``install_dir`` cannot go into the unit, an empty ``systemctl``
+    cannot reload."""
+    try:
+        service._sd_arg(str((d / "current" / "code").absolute()))
+    except service.ServiceError as e:
+        raise InstallError(f"[vscode] install_dir {str(d)!r}: a newline or NUL cannot go into a unit file") from e
+    if not config.value("vscode.systemctl").split():
+        raise InstallError("[vscode] systemctl is empty; set it to the command that reaches your user "
+                           "manager (default `systemctl --user`)")
+
+
 def check_socket() -> None:
     """The unit always listens on the default socket; a ``[vscode] socket`` elsewhere would leave the panel
     knocking on a path without the 0700 folder around it."""
@@ -137,13 +153,21 @@ def arch(machine: str | None = None) -> str:
 
 # --- the licence, the update service, the archive -------------------------------------------
 
-def ask_license(stdin: IO[str], out: IO[str]) -> bool:
+def ask_license(stdin: IO[str] | None, out: IO[str]) -> bool:
+    """True only for a yes read from ``stdin``; InstallError when there is no standard input to read."""
+    if stdin is None:
+        raise InstallError("standard input is closed, so the licence question cannot be answered; "
+                           "nothing was downloaded or changed (run it in a terminal)")
     out.write("VS Code's server is Microsoft's program, under Microsoft's licence:\n"
               f"    {LICENSE_URL}\n"
               "Panescope will download it from Microsoft's update service and run it with "
               "--accept-server-license-terms.\nDo you accept the licence? [y/N] ")
     out.flush()
-    return stdin.readline().strip().lower() in ("y", "yes")
+    try:
+        line = stdin.readline()
+    except (OSError, ValueError) as e:  # a closed or unreadable stream
+        raise InstallError(f"reading the answer from standard input: {e}; nothing was downloaded or changed") from None
+    return line.strip().lower() in ("y", "yes")
 
 
 def _https(r: httpx.Response) -> None:
@@ -260,22 +284,56 @@ def link_current(d: Path, name: str) -> None:
         raise
 
 
-def write_unit(text: str, keep_foreign: bool) -> None:
+def stage_unit(text: str) -> Path:
+    """The unit's text in a temporary file beside it (renamed into place by ``commit_unit``), written
+    before anything else changes, so a unit folder that cannot be written stops the command early."""
     u = unit_path()
     u.parent.mkdir(parents=True, exist_ok=True)
     tmp = u.parent / f".{UNIT}.tmp-{os.getpid()}"
+    _unlink_quiet(tmp)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        if _kind(u) == "link":
-            raise InstallError(f"{u} became a symlink; not replacing it")
-        if keep_foreign and _kind(u) == "file":
-            os.replace(u, u.with_name(UNIT + ".bak"))  # a rename: a .bak that is a link is replaced, never followed
-        os.replace(tmp, u)
     except BaseException:
         _unlink_quiet(tmp)
         raise
+    return tmp
+
+
+def free_bak(u: Path) -> Path:
+    """``<unit>.bak``, or ``.bak.1``, ``.bak.2`` … when taken: a kept copy is never replaced."""
+    bak, n = u.with_name(u.name + ".bak"), 0
+    while os.path.lexists(bak):
+        n += 1
+        bak = u.with_name(f"{u.name}.bak.{n}")
+    return bak
+
+
+def commit_unit(tmp: Path, keep_foreign: bool) -> Path | None:
+    """Rename the staged unit into place; a foreign unit is first moved to a free ``.bak`` name, returned."""
+    u = unit_path()
+    if _kind(u) == "link":
+        raise InstallError(f"{u} became a symlink; not replacing it")
+    bak = None
+    if keep_foreign and _kind(u) == "file":
+        bak = free_bak(u)
+        os.rename(u, bak)
+    try:
+        os.replace(tmp, u)
+    except BaseException:
+        if bak is not None and not os.path.lexists(u):
+            os.rename(bak, u)
+        raise
+    return bak
+
+
+def _restore_current(d: Path, before: str | None) -> None:
+    """Put ``current`` back as it was (a link to ``before``, or absent) after a failed unit write."""
+    if before is None:
+        _unlink_quiet(d / "current")
+    else:
+        link_current(d, before)
 
 
 def daemon_reload() -> None:
@@ -298,10 +356,12 @@ def _transport() -> httpx.BaseTransport | None:
 
 def run(force: bool = False, *, stdin: IO[str] | None = None, out: IO[str] | None = None,
         transport: httpx.BaseTransport | None = None, machine: str | None = None) -> int:
-    stdin = stdin or sys.stdin
+    stdin = stdin if stdin is not None else sys.stdin
     out = out or sys.stdout
+    staged: Path | None = None
     try:
         d = install_dir()
+        check_values(d)
         a = arch(machine)
         check_socket()
         had_unit = check_targets(force)
@@ -315,6 +375,10 @@ def run(force: bool = False, *, stdin: IO[str] | None = None, out: IO[str] | Non
                           event_hooks={"response": [_https]}) as client:
             rel = latest(client, a)
             print(f"VS Code CLI {rel['name']} ({rel['commit']}) for linux-{a}", file=out)
+            # The order keeps a failure whole: the unit's text is staged before the download, `current`
+            # moves only when the unpacked folder is in place, the unit's rename comes last, and a
+            # failed rename puts `current` back.
+            staged = stage_unit(render_unit(d, rel["commit"]))
             tmp = Path(tempfile.mkdtemp(prefix=".install-", dir=d))
             try:
                 archive = tmp / "cli.tar.gz"
@@ -331,15 +395,26 @@ def run(force: bool = False, *, stdin: IO[str] | None = None, out: IO[str] | Non
                 _place(unpacked, d / name)
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
-        link_current(d, name)
         (Path.home() / ".local" / "share" / "panescope-code").mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_unit(render_unit(d, rel["commit"]), keep_foreign=foreign)
+        cur = d / "current"
+        before = os.readlink(cur) if _kind(cur) == "link" else None
+        link_current(d, name)
+        try:
+            bak = commit_unit(staged, keep_foreign=foreign)
+        except BaseException:
+            _restore_current(d, before)
+            raise
+        staged = None
         daemon_reload()
-    except (InstallError, OSError, config.ConfigError) as e:
+    except (InstallError, OSError, config.ConfigError, service.ServiceError) as e:
         print(f"panescope code install: {e}", file=sys.stderr)
         return 1
+    finally:
+        if staged is not None:
+            _unlink_quiet(staged)
     print(f"Installed {d / name}, linked {d / 'current'}, wrote {unit_path()}"
-          + (f" (the old one kept as {UNIT}.bak)" if foreign else "") + ".", file=out)
+          + (f" (the old one kept as {bak}; earlier kept copies are never replaced)" if bak else "") + ".",
+          file=out)
     if not config.value("vscode.enabled"):
         print("VS Code is turned off in panescope.toml: set `enabled = true` under [vscode] and restart the panel.",
               file=out)
