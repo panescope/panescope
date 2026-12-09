@@ -5,7 +5,8 @@ coding agents running in them (Claude Code, Codex, `agy`), interactive terminals
 history, a storage tree and a projects view. You install it on your own machine and open it in your browser.
 Nothing is hosted by anyone else.
 
-> Status: early. It works on the machine it was built for; expect rough edges elsewhere. Linux only for now.
+> Status: early. It runs daily on the machine it was built for; expect rough edges elsewhere. Linux with systemd
+> only for now. Read [Known issues](#known-issues) before you rely on it.
 
 ## What you get
 
@@ -16,42 +17,266 @@ Nothing is hosted by anyone else.
   heavy processes, so you can see what ran yesterday and what it used.
 - **Storage.** A size tree of each disk, scanned on a schedule, with growth over time and the space Docker uses.
 - **Projects.** Each folder under your projects roots with its git state, its tmux panes, its processes and its
-  containers; a file browser and editor confined to those roots.
+  containers; a file browser, viewer and editor confined to those roots; "Open in VS Code" in the browser.
 - **Decisions.** A page where scripts and agents post a question with options, and you answer from any device
-  (`panescope decide`, below).
+  ([below](#the-decision-page)).
 - **Phone.** The same views work in a phone browser.
 
 A view whose optional dependency is missing stays visible and says what is missing and how to install it.
 
-## Quick start
+## Install on Linux
 
-You need Linux with systemd, Python 3.11 or newer with `pipx`, Node.js (to build the web app) and **tmux 3.8 or
-newer** (distribution packages are often older; see [install](docs/install.md#tmux)).
+This walk-through takes a fresh Debian 13 or Ubuntu 24.04 (or newer) machine to a working panel. You need a user
+account with `sudo` for the system packages and for linger; Panescope itself, tmux and VS Code
+install into your home folder without root, and Panescope runs as your user, never as root.
+
+### 1. System packages
 
 ```bash
-git clone https://github.com/panescope/panescope && cd panescope
-bin/build-wheel                                  # builds dist/panescope-<version>-py3-none-any.whl
-pipx install ./dist/panescope-*.whl
-panescope init && panescope service install      # config, certificates, the user service
-panescope cert new laptop                        # a client certificate for your browser
+sudo apt update
+sudo apt install pipx dbus-user-session curl bzip2 git
 ```
 
-Then import the CA and the `.p12` into the browser and open `https://localhost:8765`. The full walk-through, other
-addresses and Google login: [`docs/install.md`](docs/install.md). Run `panescope doctor` whenever something looks
-wrong.
+- `pipx` installs Panescope into its own environment. It needs Python 3.11 or newer (Debian 13 has 3.13, Ubuntu
+  24.04 has 3.12).
+- `dbus-user-session` lets `systemctl --user` work in an SSH login; Panescope runs as a systemd user service.
+  **Log out and log in again** after installing it.
+- `curl` and `bzip2` are for the tmux step below; `git` gives each project its branch and changes.
 
-## Optional dependencies (highly recommended)
+Then make sure `~/.local/bin` is on your `PATH` (pipx and the tmux step put commands there):
 
-| Dependency | What it enables |
-|---|---|
-| tmux ≥ 3.8 (**required** for Sessions) | every tmux pane live, agent status, interactive terminals |
-| Netdata | the System charts (CPU, memory, disks, network, GPUs), alarms, disk sparklines |
-| NVIDIA driver (NVML) | GPU memory per process and per pane, the GPU charts |
-| Docker | containers per project, Docker's disk usage in Storage |
-| git | branch, uncommitted changes and recent commits of each project |
-| VS Code CLI | "Open in VS Code" in the browser (not yet installable from the package) |
+```bash
+pipx ensurepath        # then log out and in again, or: source ~/.profile
+```
 
-`panescope doctor` prints the same table for your machine, with the command that fixes each missing item.
+### 2. tmux 3.8 or newer, without root
+
+Panescope watches your tmux server through tmux's control mode, and older versions of tmux can crash in that mode.
+It therefore needs **tmux 3.8 or newer**; with an older one the Sessions view stays off and says so, and the other
+views work. Distribution packages are often older, so take tmux from [conda-forge](https://conda-forge.org/) with
+`micromamba`, a single program that needs no root and touches nothing outside your home folder:
+
+```bash
+mkdir -p ~/.local/bin
+curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xj -C ~/.local bin/micromamba
+~/.local/bin/micromamba create -y -r ~/.local/share/mamba -p ~/.local/opt/tmux -c conda-forge 'tmux>=3.8'
+ln -sf ~/.local/opt/tmux/bin/tmux ~/.local/bin/tmux
+tmux -V                  # tmux 3.8 or newer
+```
+
+On an ARM machine (`uname -m` says `aarch64`) use `linux-aarch64` in place of `linux-64`. If you already use conda
+or Homebrew, `conda install -c conda-forge tmux` or `brew install tmux` works as well; or build a release from
+<https://github.com/tmux/tmux/releases>.
+
+Do this **before** `panescope init` (below): `init` looks for tmux 3.8 or newer on your `PATH` and in
+`~/.local/bin` and writes the one it finds into the config. Use the same tmux yourself (with `~/.local/bin` first on
+your `PATH`, plain `tmux` is the new one): the panel shows the tmux server of your user on the default socket, and
+it never attaches to a server started by an older tmux; it lists that server as not watched, with the reason. If
+you installed the distribution's `tmux` package, end its sessions (or remove the package) so that the new tmux
+starts the server.
+
+A tmux elsewhere goes into the config later (then `systemctl --user restart panescope`):
+
+```toml
+[tmux]
+bin = "/path/to/tmux"
+```
+
+### 3. Panescope
+
+From PyPI:
+
+```bash
+pipx install panescope
+```
+
+or from a wheel file you downloaded or built ([Build from source](#build-from-source)), in the folder that holds it:
+
+```bash
+pipx install ./panescope-*-py3-none-any.whl
+```
+
+`panescope version` prints the version; `panescope --help` lists the commands.
+
+### 4. Configure: `panescope init`
+
+Panescope shows the folders under your projects roots, `~/Projects` by default (`init` takes your home folder when
+`~/Projects` does not exist; change `[projects] roots` in the config any time). Then pick the address your browser
+will open:
+
+- **The browser runs on this machine, or you reach the machine over SSH:**
+
+  ```bash
+  panescope init
+  ```
+
+  The panel listens on `127.0.0.1:8765` and you open `https://localhost:8765`. From another computer, forward the
+  port over SSH first: `ssh -L 8765:127.0.0.1:8765 you@workstation`, then open `https://localhost:8765` there.
+
+- **Other devices open it directly, on your LAN or a VPN such as Tailscale:** give that address.
+
+  ```bash
+  panescope init --address 192.0.2.10          # an IP address of this machine
+  panescope init --address workstation.lan     # or a name that resolves to one
+  ```
+
+  `init` then writes the address to listen on, the origin `https://<address>:8765` and a server certificate that
+  names it. A port goes after the address (`workstation.lan:8443`) or in a URL (`https://192.0.2.10:8443`). The
+  address must belong to this machine: an address behind NAT, a name that does not resolve or resolves to more
+  than one address, or one that resolves to a loopback address such as `127.0.1.1` (Debian's entry for the
+  machine's own name) makes `init` stop without writing anything and say so; then set the address by hand
+  ([`docs/install.md`](docs/install.md#another-address)). If a firewall runs, open the port (for `ufw`: `sudo ufw
+  allow 8765/tcp`).
+
+`init` writes, and never overwrites without `--force` (which keeps a `.bak`):
+
+- `~/.config/panescope/panescope.toml`, the commented config, in standalone mode (Panescope does TLS and checks
+  client certificates itself);
+- `~/.config/panescope/secret` (mode `0600`), used in proxy mode only;
+- a certificate authority (CA) of its own and a server certificate, in `~/.config/panescope/ca/`.
+
+Set `PANESCOPE_CONFIG` to keep the config elsewhere; set it the same way for every command (the service unit
+carries it). The secret and the CA folder then sit beside that file: with
+`PANESCOPE_CONFIG=/srv/panescope/panescope.toml`, the CA is in `/srv/panescope/ca/`
+([`docs/install.md`](docs/install.md#the-ca-folder)).
+
+### 5. Run it as a service
+
+```bash
+panescope service install
+sudo loginctl enable-linger $USER
+panescope doctor
+```
+
+`service install` checks the config like `serve` does, then writes, enables and starts the user unit
+`panescope.service`. Linger keeps your user's services running when you are logged out and starts them at boot;
+without it the panel stops when you log out (`service install` reminds you). `doctor` checks the config, the TLS
+files, the certificates' expiry, the address, the service, linger and the optional dependencies, and prints the
+command that fixes each problem; run it whenever something looks wrong.
+
+`panescope service status` and `panescope service uninstall` do what they say. Logs: `journalctl --user -u
+panescope -f`.
+
+### 6. A certificate for your browser
+
+The panel admits a browser only with a client certificate from its own CA. Each device gets its own, so you can
+revoke one without touching the others.
+
+```bash
+panescope cert new laptop                  # name: lowercase letters, digits and dashes
+panescope cert ca-cert > panescope-ca.crt  # the CA's public certificate
+```
+
+`cert new` prints where it wrote `laptop.p12` (the device's key and certificate) and its password, **once**: the
+password is not stored, so note it now. Copy both files to the device over a channel you trust (for example `scp`).
+The browser trusts the CA once, then imports the `.p12`:
+
+- **Firefox (any system):** Settings → Privacy & Security → Certificates → View Certificates: `panescope-ca.crt`
+  under Authorities ("Trust this CA to identify websites"), `laptop.p12` under Your Certificates.
+- **Chrome or Chromium on Linux:** Settings → Privacy and security → Security → Manage certificates: the `.crt`
+  under Authorities (trust it for websites), the `.p12` under Your certificates.
+- **Windows (Chrome, Edge):** double-click `panescope-ca.crt` → Install Certificate → Current User → "Place all
+  certificates in the following store" → Trusted Root Certification Authorities. Then double-click the `.p12` →
+  Current User → the password → "Automatically select the certificate store".
+- **Android:** Settings → Security → Encryption & credentials → Install a certificate: the `.crt` as a "CA
+  certificate", the `.p12` as a "VPN & app user certificate".
+
+Restart the browser after the import. `panescope cert list` shows every certificate issued; they last 730 days by
+default (`--days`, at most 1100).
+
+### 7. Open it
+
+Open the address you gave `init` (`https://localhost:8765` unless you gave `init --address`) and pick the certificate
+when the browser asks. A browser without a usable certificate gets a page that says so and how to install one.
+
+The Sessions view shows your tmux panes. If no tmux server runs yet, start one with **New session** in the
+Sessions view, or with `tmux new -s work` in a terminal.
+
+Lost a device? `panescope cert revoke laptop` refuses its next request without a restart, and within about two
+seconds its open terminals close and a download or VS Code page still being sent to it is cut off. Remove the
+certificate from the device too ([troubleshooting](docs/troubleshooting.md)).
+
+## Optional: system charts with Netdata
+
+The System view's charts (CPU, memory, disks, network, GPUs), its alarms and the disk sparklines come from
+[Netdata](https://learn.netdata.cloud/docs/netdata-agent/installation), which Panescope reads at
+`http://127.0.0.1:19999`. Install it with its own installer (this needs `sudo`):
+
+```bash
+curl -fsSL -o /tmp/netdata-kickstart.sh https://get.netdata.cloud/kickstart.sh && \
+  sh /tmp/netdata-kickstart.sh --stable-channel --disable-telemetry
+```
+
+The panel picks Netdata up by itself once it answers; until then the System view says that it is missing. Netdata
+at another address: `[netdata] url` in `panescope.toml`, then `systemctl --user restart panescope`. Panescope only
+reads from Netdata; who else can reach Netdata's own web page is Netdata's setting (`bind to` in the `[web]`
+section of `netdata.conf`).
+
+## Optional: VS Code in the browser
+
+"Open in VS Code" on a project opens Microsoft's VS Code in a browser tab, behind the same certificate as the
+panel, served by Microsoft's `code serve-web` on a socket only your user can open. Panescope does not ship it; one
+command fetches it:
+
+```bash
+panescope code install
+```
+
+It shows the link to Microsoft's licence and goes on only when you answer `y` or `yes`. Then it downloads
+Microsoft's VS Code command-line program for this machine (x64 or arm64) from Microsoft's update service, checks
+its SHA-256 checksum, unpacks it into `~/.local/opt/panescope-code`, and writes the user unit
+`panescope-code.service`. It needs Python 3.11.4 or newer (the one pipx installed Panescope with). No restart of
+the panel is needed: the panel starts the editor when you first open it (that first start downloads the matching
+VS Code server from Microsoft) and stops it after two hours without use. The button is shown in a desktop-width
+window, not on a phone.
+
+To get a newer VS Code, run the command again; an editor already running keeps its old version until
+`systemctl --user restart panescope-code.service`. It replaces only what it wrote itself: a
+`panescope-code.service` it did not write is replaced only with `--force`, which keeps the old one as `.bak`.
+There is no command to remove it yet; [`docs/install.md`](docs/install.md#vs-code-in-the-browser-optional) lists
+the steps.
+
+## Other optional dependencies
+
+| Dependency | What it enables | On Debian or Ubuntu |
+|---|---|---|
+| tmux ≥ 3.8 (**required** for Sessions) | every tmux pane live, agent status, interactive terminals | [above](#2-tmux-38-or-newer-without-root) |
+| Netdata | the System charts, alarms, disk sparklines | above |
+| NVIDIA driver (NVML) | GPU memory per process and per pane, the GPU charts | your driver; check with `nvidia-smi` |
+| Docker | containers per project, Docker's disk usage in Storage | [Docker Engine](https://docs.docker.com/engine/install/), and your user in the `docker` group |
+| git | branch, uncommitted changes and recent commits of each project | `sudo apt install git` |
+| bubblewrap | the sandbox every file converter runs in; converters never run without it | `sudo apt install bubblewrap` |
+| Poppler | PDFs in the file viewer | `sudo apt install poppler-utils` |
+| LibreOffice | old Word (`.doc`) and Excel (`.xls`) files in the file viewer | `sudo apt install libreoffice-writer libreoffice-calc` |
+| FFmpeg | videos the browser cannot play (`.mkv`, `.avi`) in the file viewer | `sudo apt install ffmpeg` |
+| VS Code | "Open in VS Code" | `panescope code install` (above) |
+
+`panescope doctor` prints the same list for your machine, with the command that fixes each missing item. Google
+login, other addresses, the "Clear RAM cache" action (needs a small root helper, off by default) and every config
+key: [`docs/install.md`](docs/install.md).
+
+## Keep `ca.key` safe
+
+`~/.config/panescope/ca/ca.key` (or `ca/ca.key` beside `PANESCOPE_CONFIG`) is the key of the CA that `init` made.
+Whoever has it can issue a device certificate the panel accepts, and so get a terminal as your user; and since the
+same CA signs the server certificate, every device that trusts the CA would accept a certificate for any website
+signed with that key. So keep it on this machine only, readable by you alone (mode `0600`, as `init` writes it),
+and out of backups that leave your hands. If it may have leaked, make a new CA: move the old `ca` folder away, run
+`panescope init --force` (with the same `--address` if you gave one; it also writes a new config and secret and
+keeps the old ones as `.bak`), restart the service, issue new device certificates, and remove the old CA and
+certificates from every device.
+
+## Upgrade and remove
+
+```bash
+pipx upgrade panescope        # from PyPI; or: pipx install --force ./panescope-<version>-py3-none-any.whl
+systemctl --user restart panescope
+```
+
+To remove: `panescope service uninstall && pipx uninstall panescope`. Your config, CA and state stay in
+`~/.config/panescope/` (or the folder of `PANESCOPE_CONFIG`) and `~/.local/state/panescope/` until you delete them.
+VS Code, if installed, is removed by hand
+([`docs/install.md`](docs/install.md#vs-code-in-the-browser-optional)).
 
 ## Ways to run it
 
@@ -108,12 +333,86 @@ account. So:
   (or a Google account you allow, if you turn that on).
 - In proxy mode it listens on `127.0.0.1` only and refuses every request without a shared secret header from your
   proxy.
-- In standalone mode a revoked certificate is refused at once, and its open terminals close within seconds.
+- In standalone mode a revoked certificate is refused at once, and within about two seconds its open terminals
+  close and a response still being sent to it (a download, a VS Code page) is cut off.
 - Every change it makes on your behalf is written to an audit log with who did it; typed terminal input is not.
-- **No telemetry.** Panescope sends nothing anywhere.
+- **No telemetry.** Panescope sends nothing to its authors or anyone else. It connects only to what you set up:
+  your Netdata, Google when you turn on Google login, and Microsoft's update service when you run `panescope code
+  install`. The VS Code server is Microsoft's own program and makes its own connections.
 
 Details, the threat model and how to report a vulnerability: [`SECURITY.md`](SECURITY.md). Problems with
 certificates and browsers: [`docs/troubleshooting.md`](docs/troubleshooting.md).
+
+## Known issues
+
+None of these lets anyone in; each is on the list to fix.
+
+**What was tested.** The install path above was tested on a fresh Debian 13 with tmux 3.8, bash as the login
+shell, and standalone mode. Newer tmux versions, the shells fish, csh and zsh, and Ubuntu were not run. The
+handling of drives that stop answering (below) was tested against a drive made to hang on purpose, not against a
+real network share whose server went away.
+
+**Setup:**
+
+- VS Code has no remove command yet; remove it by hand
+  ([`docs/install.md`](docs/install.md#vs-code-in-the-browser-optional)).
+- `init --address` accepts a broadcast address (such as `192.168.1.255`) although no browser can reach the panel
+  there.
+
+**Drives marked as slow** (`[storage] slow`, for a network share that may stop answering;
+[`docs/install.md`](docs/install.md#configuration)):
+
+- Some unusual repository layouts can still let git reach a marked drive while it hangs: a link inside `.git`
+  (under `refs`, a loose object, or a nested repository's `.git` file) that leads onto the drive, an alternate's own
+  alternates, an included config file outside the repository, a config whose line naming the drive comes after its
+  first 64 KiB, or more than 20 000 entries before such a link. Up to four git processes then wait on the drive,
+  and the Projects page says "git does not answer" for every project until the drive answers again. Other pages
+  are not affected.
+- A project whose git config holds the marked drive's path inside a longer text (for example
+  `ssh://host/mnt/share-mirror/x.git` with `/mnt/share` marked) shows no git state.
+- With two drives marked, while one hangs, listing a folder on the other that holds a link onto the hung one takes
+  about 10 seconds and the error names the drive you listed.
+- Panescope does not tell Netdata to leave a marked drive alone. Do it by hand
+  ([`docs/install.md`](docs/install.md#configuration), "Netdata and a marked drive"); otherwise a hung drive stops
+  the disk-space numbers of every disk in the System view.
+- On the System page, a healthy marked drive whose scan round runs longer than about 20 minutes shows "no data
+  since …" until the round ends.
+- If the panel stops right after a marked drive's scan round, that drive's next round starts at once after the
+  restart instead of a day later.
+
+**Elsewhere:**
+
+- A disk row whose numbers stopped arriving keeps its last percentage, in grey, beside "no data since …".
+- A new session in a folder whose name ends in `;` fails with an error; one ending in `\;` opens in the home
+  folder. No command runs.
+- A network interface whose name holds `+`, `@` or a non-ASCII letter is never charted.
+- Rarely, a file conversion in the file viewer (a PDF page, an old Office file, a video) that reaches its memory
+  limit just as its program exits is shown as if it had succeeded, with incomplete output. The memory limit itself
+  holds.
+- With the nginx example of [`docs/relay.md`](docs/relay.md), the `Referrer-Policy: same-origin` header replaces the
+  stricter `no-referrer` that the PDF viewer's "Open original" link asks for. Only the panel itself sees that
+  address, so nothing leaves.
+- The CA key is a plain file on this machine. There is no offline or hardware-held CA key and no short-lived
+  intermediate CA yet: [keep `ca.key` safe](#keep-cakey-safe).
+- The System view can clear the RAM cache but cannot move swapped-out memory back into RAM.
+
+More limits of the design (every process of every user is visible, Google sessions end at a restart, Chrome lists
+all your client certificates): [`SECURITY.md`](SECURITY.md#known-limits).
+
+## Build from source
+
+You need Node.js 24 and npm besides Python 3.11 or newer and `pipx`:
+
+```bash
+git clone https://github.com/panescope/panescope && cd panescope
+bin/build-wheel                                  # about a minute; writes dist/panescope-<version>-py3-none-any.whl
+pipx install ./dist/panescope-*.whl
+```
+
+`bin/build-wheel` builds the web app (`npm ci`, `npm run build`) and packs it into the wheel; set `PYTHON` to pick
+the interpreter it builds with. Then go on with [`panescope init`](#4-configure-panescope-init). Upgrading a source install:
+`git pull && bin/build-wheel && pipx install --force ./dist/panescope-*.whl`, then `systemctl --user restart
+panescope`.
 
 ## Platforms
 
