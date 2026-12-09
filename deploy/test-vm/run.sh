@@ -299,7 +299,7 @@ step "VS Code from the package: panescope code install, the licence answered on 
 # A "no" first: it stops before any download and leaves nothing; then a "yes" installs from Microsoft's update
 # service (the guest's own network). check_standalone.py opens /code/ on a project afterwards.
 nout=$(as_demo 'printf "no\n" | panescope code install; echo "exit $?"; ls -A ~/.local/opt/panescope-code ~/.config/systemd/user/panescope-code.service 2>&1')
-grep -qx 'exit 1' <<<"$nout" && grep -qF 'Not accepted' <<<"$nout" && ! grep -q 'code-\|current' <<<"$nout" \
+grep -qx 'exit 1' <<<"$nout" && grep -qF 'Not accepted' <<<"$nout" && [ "$(grep -c 'No such file or directory$' <<<"$nout")" = 2 ] \
   && ok "code install, licence answered no: exit 1, nothing downloaded or written" \
   || bad "code install, licence answered no: [$(tr '\n' ' ' <<<"$nout")]"
 echo '$ printf "yes\n" | panescope code install'
