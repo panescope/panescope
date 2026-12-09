@@ -46,6 +46,14 @@ packages = ["backend/panescope"]
 artifacts = ["backend/panescope/web/dist/**"]
 exclude = ["__pycache__", "*.pyc"]
 
+# The sdist carries the package with the built SPA and the build hook, so a wheel builds from it
+# without Node; tests, frontend sources, deploy files and docs stay out. Build it after
+# bin/build-wheel, which puts the SPA in place.
+[tool.hatch.build.targets.sdist]
+only-include = ["backend/panescope", "backend/hatch_build.py", "pyproject.toml", "README.md", "LICENSE"]
+artifacts = ["backend/panescope/web/dist/**"]
+exclude = ["__pycache__", "*.pyc"]
+
 [tool.hatch.metadata.hooks.custom]
 path = "backend/hatch_build.py"
 

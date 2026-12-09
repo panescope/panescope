@@ -1,0 +1,118 @@
+# Publish, started by hand only.
+#   target=build: build the wheel and the sdist once, check them, keep them with their SHA-256 as the
+#                 run artifact `dist`. Nothing is uploaded anywhere; no index is contacted.
+#   target=pypi:  build nothing. Download the artifact of the build run given, refuse unless every hash
+#                 matches and that run built the commit this run is on, then upload those exact files to
+#                 PyPI through trusted publishing (no token, no secret). Start it on the release tag.
+# Actions are pinned by full commit hash: this workflow can publish.
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "build (build and keep the files) or pypi (upload a build run's files)"
+        type: choice
+        options: [build, pypi]
+        default: build
+      build_run:
+        description: "pypi: id of the successful build run whose files are uploaded"
+        type: string
+        default: ""
+      wheel_sha256:
+        description: "pypi: expected SHA-256 of the wheel"
+        type: string
+        default: ""
+      sdist_sha256:
+        description: "pypi: expected SHA-256 of the sdist"
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: inputs.target == 'build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"
+      - name: build the wheel (with the web app) and the sdist
+        run: |
+          PYTHON=python bin/build-wheel
+          .build-venv/bin/python -m build --sdist --no-isolation --outdir dist .
+      - name: check the files
+        run: |
+          python -m pip install -q --disable-pip-version-check twine==7.0.0
+          shopt -s nullglob
+          wheels=(dist/panescope-*-py3-none-any.whl); sdists=(dist/panescope-*.tar.gz)
+          [[ ${#wheels[@]} -eq 1 && ${#sdists[@]} -eq 1 ]] || { echo "::error::need one wheel and one sdist in dist/"; exit 1; }
+          python -m twine check --strict "${wheels[0]}" "${sdists[0]}"
+          mkdir out && cp "${wheels[0]}" "${sdists[0]}" out/
+          (cd out && sha256sum panescope-* > SHA256SUMS && cat SHA256SUMS)
+          { echo '### Files of this build run'; echo; echo "Commit \`$GITHUB_SHA\`, run id \`$GITHUB_RUN_ID\`"; echo
+            echo '```'; cat out/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: out/
+          if-no-files-found: error
+
+  pypi:
+    if: inputs.target == 'pypi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: pypi
+    permissions:
+      actions: read     # read the build run and download its artifact
+      id-token: write   # trusted publishing
+    steps:
+      - name: fetch and check the build run's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build_run }}
+          WHEEL_SHA256: ${{ inputs.wheel_sha256 }}
+          SDIST_SHA256: ${{ inputs.sdist_sha256 }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$RUN" =~ ^[0-9]+$ ]] || fail "build_run must be a run id"
+          [[ "$WHEEL_SHA256" =~ ^[0-9a-f]{64}$ && "$SDIST_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "each SHA-256 must be 64 lowercase hex digits"
+          [[ "$GITHUB_REF_TYPE" == tag ]] || fail "start the pypi target on the release tag, not on $GITHUB_REF"
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" \
+            --jq '[.path, .event, .status, .conclusion, .head_sha] | join(" ")')
+          read -r path event status conclusion head_sha <<<"$info"
+          [[ "$path" == .github/workflows/publish.yml && "$event" == workflow_dispatch ]] || fail "run $RUN is not a run of publish.yml"
+          [[ "$status" == completed && "$conclusion" == success ]] || fail "run $RUN did not succeed ($status/$conclusion)"
+          [[ "$head_sha" == "$GITHUB_SHA" ]] || fail "run $RUN built $head_sha, this run is on $GITHUB_SHA"
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name dist --dir in
+          shopt -s nullglob
+          files=(in/*); wheels=(in/panescope-*-py3-none-any.whl); sdists=(in/panescope-*.tar.gz)
+          [[ ${#files[@]} -eq 3 && ${#wheels[@]} -eq 1 && ${#sdists[@]} -eq 1 && -f in/SHA256SUMS ]] \
+            || fail "the artifact must hold one wheel, one sdist and SHA256SUMS"
+          printf '%s  %s\n' "$WHEEL_SHA256" "${wheels[0]}" "$SDIST_SHA256" "${sdists[0]}" | sha256sum --strict -c - \
+            || fail "SHA-256 mismatch"
+          version=${wheels[0]#in/panescope-}; version=${version%-py3-none-any.whl}
+          [[ "${sdists[0]}" == "in/panescope-$version.tar.gz" ]] || fail "wheel and sdist versions differ"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || fail "tag $GITHUB_REF_NAME does not name version $version"
+          mkdir dist && mv "${wheels[0]}" "${sdists[0]}" dist/
+          ls -l dist
+      - name: upload to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          packages-dir: dist/
+          print-hash: true
