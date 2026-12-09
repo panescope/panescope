@@ -1,6 +1,7 @@
 """``GET /api/instance`` (P21): who/where this instance is and which optional
 dependencies work (P11). Probes run nothing derived from client input, are cached
-``CACHE_TTL`` s, and ``recheck`` re-probes at most every ``RECHECK_MIN`` s.
+``CACHE_TTL`` s, and ``recheck`` re-probes at most every ``RECHECK_MIN`` s. The probes in ``LIVE``
+(one stat each) answer fresh on every call.
 
 ``warnings`` (P58): certificates that end within 30 days (``expiry.for_mode``), read on every
 call (a few small files); always ``[]`` in proxy mode.
@@ -34,6 +35,7 @@ log = logging.getLogger("panescope.instance")
 
 CACHE_TTL = 60.0
 RECHECK_MIN = 5.0
+LIVE = ("vscode",)  # probes of one stat and no subprocess, run on every call besides the cache
 PROBE_TIMEOUT = 3.0
 
 Probe = Callable[[], Awaitable[dict]]
@@ -197,14 +199,16 @@ class Instance:
                 self._memory_at = self._clock()
             return self._memory
 
+    @staticmethod
+    async def _one(name: str, p: Probe) -> tuple[str, dict]:
+        try:
+            return name, await p()
+        except Exception as e:  # a probe never breaks the endpoint
+            log.warning("probe %s failed: %s", name, e)
+            return name, {"ok": False, "detail": f"check failed ({type(e).__name__})"}
+
     async def _probe_all(self) -> dict:
-        async def one(name: str, p: Probe) -> tuple[str, dict]:
-            try:
-                return name, await p()
-            except Exception as e:  # a probe never breaks the endpoint
-                log.warning("probe %s failed: %s", name, e)
-                return name, {"ok": False, "detail": f"check failed ({type(e).__name__})"}
-        return dict(await asyncio.gather(*(one(n, p) for n, p in self.probes.items())))
+        return dict(await asyncio.gather(*(self._one(n, p) for n, p in self.probes.items())))
 
     async def features(self, recheck: bool = False) -> dict:
         async with self._lock:
@@ -213,6 +217,11 @@ class Instance:
                 self._features = await self._probe_all()
                 self._at = self._clock()
                 self._checked = int(time.time())
+            else:
+                for name in LIVE:  # cheap enough to answer fresh: `code install` shows at the next load
+                    if name in self.probes:
+                        _, fresh = await self._one(name, self.probes[name])
+                        self._features = {**self._features, name: fresh}
             return self._features
 
     async def info(self, recheck: bool = False) -> dict:

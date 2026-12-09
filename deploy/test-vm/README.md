@@ -171,8 +171,10 @@ made, and the instance CA, out of the guest (`ssh.sh NAME debian 'cat <path it p
 for `ca.crt`), then give Playwright the `.p12` with its one-time password on the context,
 `client_certificates=[{"origin": "https://localhost:8765", "pfxPath": "device.p12", "passphrase": "<password>"}]`,
 beside the proxy, and set `NODE_EXTRA_CA_CERTS=<ca.crt>` before Playwright starts, so the server certificate is
-verified (or `ignore_https_errors=True` to skip that). Keep the copies in a private directory and delete them
-with the VM.
+verified (or `ignore_https_errors=True` to skip that). The `origin` there must equal the URL the page opens,
+`https://localhost:8765` (not `127.0.0.1`, not another port), or no certificate is offered. A plain command-line
+Chromium has no flag that takes a `.p12`, so a client certificate needs Playwright (or a real browser profile with
+the `.p12` imported). Keep the copies in a private directory and delete them with the VM.
 
 **Names.** Each run's VM is `panescope-test-<commit>-<UTC start>`, e.g.
 `panescope-test-0123456789ab-20260101T120000Z`: the first 12 characters of the commit the wheel

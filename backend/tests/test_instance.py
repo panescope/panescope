@@ -257,6 +257,21 @@ def test_probe_vscode(monkeypatch, tmp_path):
     assert asyncio.run(inst_mod.probe_vscode()) == {"ok": True, "enabled": True, "commit": "abc123"}
 
 
+def test_vscode_answers_fresh_inside_the_cache(monkeypatch, tmp_path):
+    """After `code install` the next load shows VS Code, not the cached "not installed"; others stay cached."""
+    monkeypatch.setenv("PANESCOPE_CODE", "1")
+    monkeypatch.setenv("PANESCOPE_CODE_INSTALL_DIR", str(tmp_path))
+    clock = Clock()
+    other, n = _counting({"ok": True})
+    inst = Instance({"vscode": inst_mod.probe_vscode, "other": other}, clock=clock)
+    assert asyncio.run(inst.features())["vscode"]["ok"] is False
+    (tmp_path / "code-abc123").mkdir()
+    (tmp_path / "current").symlink_to("code-abc123")
+    clock.t += 1
+    f = asyncio.run(inst.features())
+    assert f["vscode"] == {"ok": True, "enabled": True, "commit": "abc123"} and n["calls"] == 1
+
+
 def test_probe_tmux_reports_gate(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_status", {"ok": False})
     monkeypatch.setattr(cli, "TMUX_BIN", _fake_tmux(tmp_path, "tmux 3.8"))

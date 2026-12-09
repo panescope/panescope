@@ -44,5 +44,15 @@ def test_catalog_matches_frontend():
         assert DEPS[k]["steps"] == ts[k]["steps"], k
 
 
+def test_netdata_hint_is_the_readme_command():
+    """The hint and the README give one command for Netdata, not two that differ."""
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    m = re.search(r"^(curl [^\n]*netdata-kickstart\.sh[^\n]*)\\\n\s+(sh [^\n]*)$", readme, re.M)
+    assert m, "the README's Netdata command"
+    want = m.group(1).rstrip() + " " + m.group(2).strip()
+    cmds = [s["cmd"] for s in DEPS["netdata"]["steps"] if "kickstart" in s.get("cmd", "")]
+    assert cmds == [want]
+
+
 def test_catalog_covers_every_probe():
     assert set(DEPS) == set(PROBES)

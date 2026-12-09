@@ -37,7 +37,7 @@ DEPS: dict[str, Dep] = {
         "enables": "System charts (CPU, memory, disks, network, GPUs), alarms and disk sparklines",
         "steps": [
             {"text": "Install the Netdata agent (it listens on 127.0.0.1:19999 by default):",
-             "cmd": "wget -O /tmp/netdata-kickstart.sh https://get.netdata.cloud/kickstart.sh && "
+             "cmd": "curl -fsSL -o /tmp/netdata-kickstart.sh https://get.netdata.cloud/kickstart.sh && "
                     "sh /tmp/netdata-kickstart.sh --stable-channel --disable-telemetry"},
             {"text": "Another address? Set it in panescope.toml:", "cmd": '[netdata]\nurl = "http://127.0.0.1:19999"'},
             {"text": "Netdata documentation", "href": "https://learn.netdata.cloud/docs/netdata-agent/installation"},

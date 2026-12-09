@@ -64,6 +64,11 @@ ln -sf ~/.local/opt/tmux/bin/tmux ~/.local/bin/tmux
 tmux -V                  # tmux 3.8 or newer
 ```
 
+Check that `tmux -V` in a new login shows 3.8 or newer. `pipx ensurepath` adds `~/.local/bin` at the end of your
+`PATH`, so a distribution `tmux` in `/usr/bin` can still come first (`command -v tmux` says which one runs). If it
+does, put `export PATH="$HOME/.local/bin:$PATH"` at the end of `~/.bashrc` (or your shell's startup file), then
+log out and in again.
+
 On an ARM machine (`uname -m` says `aarch64`) use `linux-aarch64` in place of `linux-64`. If you already use conda
 or Homebrew, `conda install -c conda-forge tmux` or `brew install tmux` works as well; or build a release from
 <https://github.com/tmux/tmux/releases>.
@@ -150,7 +155,8 @@ panescope doctor
 
 `service install` checks the config like `serve` does, then writes, enables and starts the user unit
 `panescope.service`. Linger keeps your user's services running when you are logged out and starts them at boot;
-without it the panel stops when you log out (`service install` reminds you). `doctor` checks the config, the TLS
+without it the panel stops when you log out (`service install` reminds you). Your tmux sessions do not survive a
+reboot (that is how tmux works); the panel and its service do, and show the sessions you start again. `doctor` checks the config, the TLS
 files, the certificates' expiry, the address, the service, linger and the optional dependencies, and prints the
 command that fixes each problem; run it whenever something looks wrong.
 
@@ -356,8 +362,8 @@ real network share whose server went away.
 
 - VS Code has no remove command yet; remove it by hand
   ([`docs/install.md`](docs/install.md#vs-code-in-the-browser-optional)).
-- `init --address` accepts a broadcast address (such as `192.168.1.255`) although no browser can reach the panel
-  there.
+- `init --address` accepts the broadcast address of your network (such as `192.168.1.255`) although no browser
+  can reach the panel there.
 
 **Drives marked as slow** (`[storage] slow`, for a network share that may stop answering;
 [`docs/install.md`](docs/install.md#configuration)):

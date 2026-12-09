@@ -67,6 +67,8 @@ def _unusable(ip) -> str | None:
         return "the unspecified address (every interface) is not an address a browser opens"
     if ip.is_multicast:
         return "a multicast address is not an address a browser opens"
+    if ip == ipaddress.IPv4Address("255.255.255.255"):
+        return "the broadcast address is not an address a browser opens"
     return None
 
 
@@ -273,8 +275,8 @@ def render_toml(*, name: str, secret_file: str, tmux_bin: str | None, roots: lis
                 "# https://github.com/tmux/tmux/releases), then set its path here and restart:\n"
                 '# bin = "/path/to/tmux"\n')
     return f"""\
-# panescope.toml, written by `panescope init`. Every key, its default and its PANESCOPE_* env name:
-# SCHEMA in panescope/config.py. A bad or unknown key refuses to start, naming the key.
+# panescope.toml, written by `panescope init`. The sections, their keys and defaults: Panescope's
+# docs/install.md, § Configuration. A bad or unknown key refuses to start, naming the key.
 
 [instance]
 name = {_q(name)}
@@ -456,7 +458,8 @@ def run(force: bool = False, out=None, address: str | None = None) -> int:
 Next:
   {env}panescope doctor              # check the config, the TLS files and the optional dependencies
   {env}panescope cert new <device>   # a client certificate (.p12) for each browser
-  {env}panescope serve               # the panel on {origin}
+  {env}panescope service install     # the panel on {origin} as a user service
+                                     # (or `{env}panescope serve` in the foreground)
 
 Each browser imports the CA once (`panescope cert ca-cert`) and its device .p12, then opens
 {origin}. Without a certificate it is refused (mode standalone).""", file=out)

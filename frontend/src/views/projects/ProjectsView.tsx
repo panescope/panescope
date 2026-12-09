@@ -121,7 +121,7 @@ function ProjectsList() {
           {list.error && <p className="text-xs text-red-600 dark:text-red-400">Refresh failed: {list.error}</p>}
           {list.data.roots?.map((r) => r.no_answer && <p key={r.name} className="text-xs text-red-600 dark:text-red-400">{r.name}: the drive {r.no_answer} does not answer, so its projects are not shown.</p>)}
           <div className="divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800/70 dark:border-slate-800 dark:bg-slate-900">
-            {entries.length === 0 && <div className="px-3 py-10 text-center text-sm text-slate-500">{filter ? "Nothing matches." : "No projects."}</div>}
+            {entries.length === 0 && <div className="px-3 py-10 text-center text-sm text-slate-500">{filter ? "Nothing matches." : "No projects. Each folder in a projects root ([projects] roots in panescope.toml) is listed here; one with git, a README or a build file such as package.json is a project."}</div>}
             {groups.map(({ root, items }) => [
               groups.length > 1 && (
                 <div key={`root|${root.name}`} className="flex items-baseline gap-2 bg-slate-50 px-3 py-1.5 text-xs dark:bg-slate-950/40">

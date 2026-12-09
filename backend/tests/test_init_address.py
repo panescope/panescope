@@ -77,6 +77,7 @@ def test_parse_address(text, want):
     "", " ", "http://box.example.org", "ftp://box", "https://box.example.org/panel", "https://u@box.example.org",
     "https://box.example.org?x=1", "box.example.org:0", "box.example.org:65536", "box.example.org:http",
     "box/panel", "user@box", "[192.0.2.10]:80", "[fd00::5", "0.0.0.0", "::", "ff02::1", "224.0.0.1",
+    "255.255.255.255", "https://255.255.255.255:8443",
     "fe80::1%eth0", "::ffff:192.0.2.10", "127.1", "2130706433", "a b", "bad_name.example", "-box",
 ])
 def test_parse_address_refuses(text):
@@ -124,6 +125,7 @@ def test_bind_for_ip_not_on_this_machine():
 @pytest.mark.parametrize("resolves,why", [
     (["0.0.0.0"], "unspecified"), (["::"], "unspecified"),
     (["::ffff:192.0.2.10"], "IPv4-mapped"), (["224.0.0.1"], "multicast"),
+    (["255.255.255.255"], "broadcast"),
 ])
 def test_bind_for_name_resolving_to_an_unusable_address(local, resolves, why):
     """A name /etc/hosts maps to 0.0.0.0 or ``::``: the trial bind succeeds there on any machine."""

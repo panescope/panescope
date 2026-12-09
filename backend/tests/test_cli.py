@@ -107,6 +107,9 @@ def test_init_writes_valid_toml_and_0600_secret(home, monkeypatch, capsys, umask
     assert len(s) >= config.MIN_SECRET_LEN
     out = capsys.readouterr().out
     assert "panescope doctor" in out and "panescope serve" in out and "panescope cert new" in out
+    assert out.index("panescope service install") < out.index("panescope serve`")  # the service first
+    first = " ".join(toml.read_text().splitlines()[:2])
+    assert "docs/install.md" in first and "config.py" not in first  # not a source file
     assert not re.search(r"\bG\d", out) and "X-Panescope-Secret" not in out  # no P35 wording
     assert "https://localhost:8765" in out
     assert s not in out  # the secret is never printed
