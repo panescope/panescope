@@ -361,7 +361,7 @@ certificates and browsers: [`docs/troubleshooting.md`](docs/troubleshooting.md).
 
 ## Known issues
 
-None of these lets anyone in; each is on the list to fix.
+Apart from the two under "Files someone else made", none of these lets anyone in; each is on the list to fix.
 
 **What was tested.** The install path above was tested on a fresh Debian 13 with tmux 3.8, bash as the login
 shell, and standalone mode. Newer tmux versions, the shells fish, csh and zsh, and Ubuntu were not run. The
@@ -411,6 +411,15 @@ real network share whose server went away.
 - The CA key is a plain file on this machine. There is no offline or hardware-held CA key and no short-lived
   intermediate CA yet: [keep `ca.key` safe](#keep-cakey-safe).
 - The System view can clear the RAM cache but cannot move swapped-out memory back into RAM.
+
+**Files someone else made** (both need a hostile file that you open in the file viewer):
+
+- An HTML file you Run gets a tab of its own, with no access to the panel, and its network is blocked until you
+  accept the warning, except WebRTC. A hostile HTML file can use WebRTC to send its own content out with no
+  warning; after you accept, it can send out whatever it can read. The bar of each Run says so.
+- "Open original" shows a PDF in your browser's own PDF viewer, in a tab of the panel's site. The viewer holds
+  back the PDF's scripts, forms and links, but a hostile PDF that exploits a flaw in the browser's PDF engine could
+  act as the panel. The page view does not hand the file to the browser's PDF engine.
 
 More limits of the design (every process of every user is visible, Google sessions end at a restart, Chrome lists
 all your client certificates): [`SECURITY.md`](SECURITY.md#known-limits).
