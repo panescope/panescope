@@ -1,6 +1,6 @@
 # Panescope Individual Contributor Licence Agreement
 
-Version 1, draft, approved by the Author 2026-11-14. Not yet in force.
+Version 1, in force since 2026-12-17.
 
 This agreement is between you and Abbas Aliyev (the "Author"), who maintains Panescope (the "Project"). It applies to
 every Contribution you submit to the Project, now or later. You accept it by signing it through the CLA Assistant
