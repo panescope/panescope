@@ -291,3 +291,59 @@ def test_key_helpers():
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     with pytest.raises(ValueError):
         hs.load_private(other)
+
+
+def test_a_signature_cannot_be_reflected_even_when_both_ends_hold_the_same_key():
+    # A machine joined with the hub's own public key: hub and member transcripts then differ
+    # in the signed role alone, so the hub's signature handed back as the proof must fail.
+    async def go():
+        a, b = memory_pair()
+        hub = asyncio.ensure_future(hub_handshake(a, key=HUB, version="1.0.0", lookup=known(HUB)))
+        await b.send(json.dumps({"t": "hello", "proto": 1, "version": "1.0.0",
+                                 "key": b64e(hs.public_raw(HUB)), "challenge": b64e(b"c" * 32)}).encode())
+        challenge = json.loads(await b.recv())
+        await b.send(json.dumps({"t": "proof", "sig": challenge["sig"]}).encode())
+        with pytest.raises(HandshakeError) as e:
+            await hub
+        assert e.value.code == "bad-signature"
+    run(go())
+
+
+def test_the_member_refuses_its_own_challenge_echoed():
+    async def go():
+        a, b = memory_pair()
+        member = asyncio.ensure_future(member_handshake(b, key=MEMBER, hub_key=hs.public_raw(HUB),
+                                                        version="1.0.0"))
+        hello = json.loads(await a.recv())
+        await a.send(json.dumps({"t": "challenge", "proto": 1, "version": "1.0.0",
+                                 "challenge": hello["challenge"], "sig": b64e(b"s" * 64)}).encode())
+        with pytest.raises(HandshakeError) as e:
+            await member
+        assert e.value.code == "protocol" and "echoed" in str(e.value)
+    run(go())
+
+
+def test_a_valid_hello_over_the_size_cap_is_refused():
+    async def go():
+        raw = json.dumps(GOOD_HELLO).encode() + b" " * hs.MAX_MSG      # valid JSON, too large
+        a, b = memory_pair()
+        hub = asyncio.ensure_future(hub_handshake(a, key=HUB, version="1.0.0", lookup=known(MEMBER),
+                                                  timeout=1))
+        await b.send(raw)
+        with pytest.raises(HandshakeError) as e:
+            await hub
+        assert e.value.code == "protocol" and "too large" in str(e.value)
+    run(go())
+
+
+@pytest.mark.parametrize("size", [32, 64])
+def test_base64_with_stray_trailing_bits_is_refused(size):
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    good = b64e(bytes(range(size)))
+    odd = good[:-1] + alphabet[alphabet.index(good[-1]) ^ 1]     # same bytes, unused bits set
+    import base64
+    assert base64.urlsafe_b64decode(odd + "=" * (-len(odd) % 4)) == bytes(range(size))
+    assert hs.b64d(good, size) == bytes(range(size))
+    with pytest.raises(HandshakeError) as e:
+        hs.b64d(odd, size)
+    assert e.value.code == "protocol"

@@ -467,3 +467,131 @@ def test_close_does_not_hang_on_a_handler_that_ignores_cancel(monkeypatch):
         await asyncio.gather(*tasks)
         await finished.wait()                                # let it end before asyncio.run does
     run(go())
+
+
+# --- the writer, the reader and the inbox at the edges ---------------------------------
+
+async def _blocked(op, link):
+    """Start ``op`` so that its frame is the one the writer is stuck sending (the peer's queue
+    holds one message and the peer reads nothing)."""
+    first = await link.open({"n": 1})                    # fills the peer's one-message queue
+    if op == "send":
+        job = asyncio.ensure_future(first.send(b"x" * 100))
+    elif op == "end":
+        job = asyncio.ensure_future(first.end())
+    else:
+        job = asyncio.ensure_future(link.open({"n": 2}))
+    await asyncio.sleep(0.02)
+    assert not job.done() and not link._data             # popped by the writer, in transport.send
+    return job
+
+
+@pytest.mark.parametrize("op", ["send", "end", "open"])
+@pytest.mark.parametrize("how", ["close", "peer-close"])
+def test_a_frame_in_flight_when_the_link_closes_does_not_hang_its_sender(op, how):
+    async def go():
+        link, peer, task = await raw_peer(link_odd=True, depth=1)
+        job = await _blocked(op, link)
+        if how == "close":
+            await link.close(1001, "removed")
+        else:
+            await peer.close(1006, "gone")
+        with pytest.raises(StreamReset) as e:
+            await asyncio.wait_for(job, 2)
+        assert e.value.code == fr.R_LINK
+        await asyncio.wait_for(task, 2)
+    run(go())
+
+
+@pytest.mark.parametrize("how", ["reset", "close", "peer-reset"])
+def test_buffered_data_is_not_handed_out_after_a_reset_or_close(how):
+    async def go():
+        link, peer, task = await raw_peer(link_odd=True)
+        s = await link.open({"kind": "terminal"})
+        f = await next_frame(peer)
+        for _ in range(5):
+            await peer.send(fr.data_frame(f.stream, b"secret-output"))
+        await asyncio.sleep(0.02)
+        assert s._inbox                                  # buffered, nobody read it yet
+        if how == "reset":
+            s.reset()
+        elif how == "close":
+            await link.close(1001, "removed")
+        else:
+            await peer.send(fr.reset_frame(f.stream, fr.R_CANCEL))
+            await asyncio.sleep(0.02)
+        with pytest.raises(StreamReset):
+            await s.recv()
+        await link.close()
+    run(go())
+
+
+def test_data_buffered_before_a_plain_end_is_still_delivered():
+    async def go():
+        link, peer, task = await raw_peer(link_odd=True)
+        s = await link.open({"kind": "x"})
+        f = await next_frame(peer)
+        for i in range(5):
+            await peer.send(fr.data_frame(f.stream, b"part%d " % i))
+        await peer.send(fr.end_frame(f.stream))
+        await asyncio.sleep(0.02)
+        assert await read_all(s) == b"part0 part1 part2 part3 part4 "
+        await link.close()
+    run(go())
+
+
+def test_tiny_frames_do_not_multiply_the_memory_a_slow_reader_holds():
+    import sys
+    async def go():
+        link, peer, task = await raw_peer(link_odd=True)
+        s = await link.open({"kind": "download"})        # nobody reads it
+        f = await next_frame(peer)
+        for _ in range(W // 2):                          # the whole window in 2-byte frames
+            await peer.send(fr.data_frame(f.stream, b"ab"))
+        await asyncio.sleep(0.02)
+        assert not link.closed and s._recv_allow == 0
+        assert len(s._inbox) <= 2 * W // fr.MAX_DATA + 1
+        held = sys.getsizeof(s._inbox) + sum(sys.getsizeof(c) for c in s._inbox)
+        assert held < 1.5 * W                            # about one window, not 30 of them
+        got = bytearray()
+        while len(got) < W:
+            got += await s.recv()
+        assert bytes(got) == b"ab" * (W // 2)
+        await link.close()
+    run(go(), timeout=60)
+
+
+class _SlowCloseNews:
+    """A transport end whose reader learns of the close a moment after its writer does."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def send(self, data):
+        await self.inner.send(data)
+
+    async def recv(self):
+        try:
+            return await self.inner.recv()
+        except TransportClosed:
+            await asyncio.sleep(0.05)
+            raise
+
+    async def close(self, code=1000, reason=""):
+        await self.inner.close(code, reason)
+
+
+def test_run_reports_the_peers_close_code_when_the_writer_saw_the_close_first():
+    async def talk(s):
+        while True:
+            await s.send(b"o" * 1000)
+    async def go():
+        a, b = memory_pair(depth=2)                      # the hub side reads nothing
+        member = Link(_SlowCloseNews(b), odd=False, on_open=talk, window=W)
+        task = asyncio.ensure_future(member.run())
+        await a.send(fr.open_frame(1, {"kind": "terminal"}))
+        await asyncio.sleep(0.05)                        # the member's writer is stuck sending
+        await a.close(1001, "removed")
+        assert await asyncio.wait_for(task, 2) == (1001, "removed")
+        assert member.close_reason == (1001, "removed")
+    run(go())

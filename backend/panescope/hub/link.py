@@ -66,7 +66,7 @@ class Stream:
         self.id = sid
         self.header = header
         self.local = local
-        self._inbox: collections.deque[bytes] = collections.deque()
+        self._inbox: collections.deque[bytes | bytearray] = collections.deque()
         self._readable = asyncio.Event()
         self._recv_allow = window        # bytes the peer may still send us
         self._consumed = 0               # read by the application, not yet given back
@@ -83,15 +83,18 @@ class Stream:
     # --- reading ---------------------------------------------------------------------
 
     async def recv(self) -> bytes | None:
-        """The next chunk, ``None`` after the peer's END; ``StreamReset`` once reset."""
-        while not self._inbox:
+        """The next chunk, ``None`` after the peer's END; ``StreamReset`` once reset (data
+        still buffered then is dropped). Chunks the reader has not taken yet may be joined."""
+        while True:
             if self.error:
                 raise self.error
+            if self._inbox:
+                break
             if self.remote_end:
                 return None
             self._readable.clear()
             await self._readable.wait()
-        chunk = self._inbox.popleft()
+        chunk = bytes(self._inbox.popleft())
         self._consumed += len(chunk)
         if self._consumed >= self._window // 4 and not self.remote_end and self.error is None:
             give, self._consumed = self._consumed, 0
@@ -163,6 +166,7 @@ class Stream:
     def _fail(self, err: StreamReset) -> None:
         if self.error is None:
             self.error = err
+        self._inbox.clear()                  # nothing more reaches the reader after a reset
         self._readable.set()
         self._sendable.set()
 
@@ -172,7 +176,15 @@ class Stream:
         if len(payload) > self._recv_allow:
             raise ProtocolError(f"DATA past the allowance on stream {self.id}")
         self._recv_allow -= len(payload)
-        self._inbox.append(payload)
+        # Join small chunks the reader has not taken yet, so tiny frames cannot make the held
+        # memory grow past about one window: any two neighbours hold more than MAX_DATA.
+        if self._inbox and len(self._inbox[-1]) + len(payload) <= fr.MAX_DATA:
+            last = self._inbox[-1]
+            if not isinstance(last, bytearray):
+                last = self._inbox[-1] = bytearray(last)
+            last += payload
+        else:
+            self._inbox.append(payload)
         self._readable.set()
 
     def _credit(self, amount: int) -> None:
@@ -213,6 +225,7 @@ class Link:
         self._writer: asyncio.Task | None = None
         self._cut = False
         self._done = asyncio.Event()                 # close() is through
+        self._lost = False                           # the writer found the transport gone
 
     # --- public ----------------------------------------------------------------------
 
@@ -243,18 +256,23 @@ class Link:
         """Read until the link closes; returns the (websocket code, reason) it closed with."""
         self._writer = asyncio.ensure_future(self._write_loop())
         code, reason = CLOSE_NORMAL, "transport closed"
+        peer: tuple[int, str] | None = None
         try:
             while not self.closed:
                 raw = await self.transport.recv()
                 self._dispatch(fr.decode(raw))
         except TransportClosed as e:
             if e.code is not None:
-                code, reason = e.code, e.reason
+                code, reason = peer = e.code, e.reason
         except ProtocolError as e:
             code, reason = CLOSE_PROTOCOL, str(e)
             log.warning("link closed: %s", e)
         finally:
             await self.close(code, reason)
+        if peer is not None and self._lost:
+            # The writer saw the transport go first and closed with a plain code; the peer's
+            # own close frame says why.
+            self.close_reason = peer
         return self.close_reason or (code, reason)
 
     async def close(self, code: int = CLOSE_NORMAL, reason: str = "") -> None:
@@ -377,18 +395,22 @@ class Link:
         await fut
 
     async def _write_loop(self) -> None:
+        item: tuple[Stream, bytes, asyncio.Future] | None = None    # the chunk being sent
         try:
             while not self.closed:
                 if self._ctl:
                     await self.transport.send(self._ctl.popleft())
                     continue
                 if self._data:
-                    s, raw, fut = self._data.popleft()
+                    item = self._data.popleft()
+                    s, raw, fut = item
                     if s.error is not None:          # reset while queued: nothing more goes out
+                        item = None
                         if not fut.done():
                             fut.set_exception(s.error)
                         continue
                     await self.transport.send(raw)
+                    item = None
                     if not s._on_wire:               # our OPEN just went out
                         s._on_wire = True
                         if s.error is not None:      # reset while it was being sent: tell the peer
@@ -401,7 +423,13 @@ class Link:
         except Exception as e:                       # TransportClosed; anything else is a bug
             if not isinstance(e, TransportClosed):
                 log.exception("link writer failed")
+            self._lost = True
             self._spawn(self.close(CLOSE_NORMAL, "transport closed"))
+        finally:
+            # Cancelled by close(), or the send failed: whoever waits on the chunk in flight
+            # must not wait for ever.
+            if item is not None and not item[2].done():
+                item[2].set_exception(item[0].error or StreamReset(fr.R_LINK, "link closed"))
 
     # --- bookkeeping -----------------------------------------------------------------
 
