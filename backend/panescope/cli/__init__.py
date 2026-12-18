@@ -1,6 +1,6 @@
 """The ``panescope`` command (P32, P33): ``version``, ``init``, ``serve``, ``doctor``,
 ``service``, ``cert``, ``code install`` (VS Code from Microsoft), ``decide`` (the decision page), ``memory-helper`` (the root commands of the
-memory helper).
+memory helper), ``hub`` (invite, list and remove the machines of a hub).
 
 argparse only (no new dependency). Each subcommand lives in its own module and is
 imported when it runs, so ``panescope version`` never reads the config.
@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--remove", action="store_true", help="print the commands that remove it instead")
     from . import decide  # its options only; the config is read when it runs
     decide.add_arguments(sub.add_parser("decide", help="post questions to the decision page and read the answers"))
+    from . import hub  # its options only
+    hub.add_arguments(sub.add_parser("hub", help="this instance as a hub: invite, list and remove machines"))
     return ap
 
 
@@ -93,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "decide":
         from . import decide
         return decide.run(args)
+    if args.cmd == "hub":
+        from . import hub
+        return hub.run(args)
     if args.cmd == "memory-helper":
         from . import memory
         return memory.run(remove=args.remove)

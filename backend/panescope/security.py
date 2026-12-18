@@ -70,6 +70,14 @@ shape the CA issues), whatever its scope and whatever comes beside it. The
 scope is read from the leaf in standalone and from ``X-Auth-Cert-Subject`` in proxy mode, where it
 wins over ``X-Auth-Email``; it is put on ``request.state.scope`` (``full`` or ``decisions``).
 
+Both modes, a hub (``[hub] enabled``, off by default): exactly ``POST /hub/join`` and the websocket
+``/hub/link`` (exact method and decoded path, ``open_route``) pass without a login, because a member
+machine cannot carry one; they authenticate themselves (``hub/server.py``: the invite's one-time
+code; the member's key in the link's handshake). The rest of the gate still holds for them: the
+secret in proxy mode, TLS in standalone, a credential that comes along must pass and be of full scope
+(it is never used), no header only a browser sends, JSON for the join. Every other path, method and
+websocket is judged as on an instance without the role (``_open_route``).
+
 Implemented as a pure ASGI middleware so it covers websockets too (Starlette's
 BaseHTTPMiddleware does not see websocket scopes).
 """
@@ -238,7 +246,7 @@ def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str, str]:
         return email, "google", SCOPE_FULL
     if dn:
         return f"cert:{device}", "cert", SCOPE_FULL
-    raise _Refused(403, "no identity header")
+    raise _Refused(403, "no identity header", anonymous=True)
 
 
 def auth_from_scope(scope: Scope) -> tuple[str, str]:
@@ -262,9 +270,27 @@ def audit(conn: HTTPConnection, action: str, **details) -> None:
 
 
 class _Refused(Exception):
-    def __init__(self, status: int, reason: str) -> None:
+    """``anonymous``: refused only because no credential at all came with the request."""
+
+    def __init__(self, status: int, reason: str, anonymous: bool = False) -> None:
         super().__init__(reason)
-        self.status, self.reason = status, reason
+        self.status, self.reason, self.anonymous = status, reason, anonymous
+
+
+# -- the hub's two open routes ----------------------------------------------------------------
+# A member cannot carry a browser login: on an instance with ``[hub] enabled`` exactly these two
+# get through without one, and authenticate themselves (the invite's code; the member's key).
+
+HUB_JOIN = "/hub/join"   # POST only
+HUB_LINK = "/hub/link"   # websocket only
+OPEN_IDENTITY = {"identity": "anonymous", "auth": "none", "scope": "none"}
+# Headers only a browser sends: a browser has no business on the open routes.
+BROWSER_HEADERS = (b"origin", b"sec-fetch-site", b"sec-fetch-mode", b"sec-fetch-dest")
+
+
+def open_route(kind: str, method: str | None, path: str) -> bool:
+    """Exactly ``POST /hub/join`` (method in upper case) and the websocket ``/hub/link`` (decoded path)."""
+    return (kind == "http" and method == "POST" and path == HUB_JOIN) or (kind == "websocket" and path == HUB_LINK)
 
 
 _FROM_CONFIG = object()
@@ -282,9 +308,14 @@ class GateMiddleware:
     the proxy's identity headers) or ``standalone`` (P38 b, P40 (2), P42: the TLS client certificate
     in the ASGI scope, P39). Origin, content-type and audit rules are the same in both."""
 
-    def __init__(self, app: ASGIApp, settings: Settings, revocation=None, google=_FROM_CONFIG) -> None:
+    def __init__(self, app: ASGIApp, settings: Settings, revocation=None, google=_FROM_CONFIG,
+                 hub=_FROM_CONFIG) -> None:
         self.app = app
         self._mode = settings.auth_mode
+        if hub is _FROM_CONFIG:
+            from . import config
+            hub = config.value("hub.enabled")
+        self._hub = hub is True  # the two open routes exist only on a hub
         if self._mode not in ("proxy", "standalone"):
             raise ValueError(f"auth mode {self._mode!r}")
         self._secret = settings.secret.encode()
@@ -341,7 +372,7 @@ class GateMiddleware:
         if not chain:
             session = self._google.session(scope) if self._google is not None else None
             if session is None:
-                raise _Refused(403, "no client certificate or session")
+                raise _Refused(403, "no client certificate or session", anonymous=True)
             return session[0], "google", session[1], SCOPE_FULL
         leaf = chain[0]
         if not isinstance(leaf, str):
@@ -384,6 +415,9 @@ class GateMiddleware:
         if (self._google is not None and kind == "http" and path in GOOGLE_PATHS
                 and self._tls(scope) is not None):
             await self._google.handle(scope, receive, send)  # P43: before auth, TLS only (P38 b)
+            return
+        if self._hub and open_route(kind, scope.get("method"), path):
+            await self._open_route(scope, receive, send, kind, path, client)
             return
         try:
             identity, method, sid, reach = self._authenticate(scope)
@@ -468,6 +502,44 @@ class GateMiddleware:
             else:
                 await self._watcher.serve(self.app, scope, receive, send, None, identity, sid=sid)
             return
+        await self.app(scope, receive, send)
+
+    async def _open_route(self, scope: Scope, receive: Receive, send: Send, kind: str, path: str, client) -> None:
+        """The hub's two open routes (``open_route``). No login is needed, but everything else still
+        holds: in proxy mode the secret, in standalone TLS. A credential that comes along anyway must
+        pass as it would on any route and be of full scope (a decisions certificate gets nothing
+        here), and it is never used: the request carries ``OPEN_IDENTITY`` and the route
+        authenticates itself. A header only a browser sends refuses the request (no page of any site
+        can drive these routes). ``POST /hub/join`` keeps the JSON content-type rule and is audited.
+        Nothing here is registered with the watcher: a link is cut by removing its machine."""
+        reason, status = None, 403
+        try:
+            reach = self._authenticate(scope)[3]
+            if reach != SCOPE_FULL:
+                reason = f"{reach} certificate"
+        except _Refused as r:
+            if not r.anonymous:
+                reason, status = r.reason, r.status
+        if reason is None:
+            sent = [n.decode() for n in BROWSER_HEADERS if _header(scope, n) is not None]
+            if sent:
+                reason = f"a browser's header ({sent[0]})"
+        if reason is None and kind == "http":
+            ctype = (_header(scope, b"content-type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                reason, status = f"content-type {ctype[:40]!r}", 415
+        if reason is not None:
+            log.warning("reject %s %s from %s: %s", kind, path, client[0], reason)
+            if kind == "http":
+                text = {401: "unauthorized", 415: "content-type must be application/json"}.get(status, "forbidden")
+                await _plain(send, status, text)
+            else:
+                await receive()  # websocket.connect
+                await send({"type": "websocket.close", "code": WS_POLICY_VIOLATION})
+            return
+        scope.setdefault("state", {}).update(OPEN_IDENTITY)
+        if kind == "http":
+            audit_log.info("%s %s %s", OPEN_IDENTITY["identity"], scope.get("method"), path)
         await self.app(scope, receive, send)
 
 

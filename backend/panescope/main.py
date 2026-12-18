@@ -16,6 +16,7 @@ from .code.manager import get_manager as get_code_manager
 from .code.proxy import CodeProxy
 from .routers import code as code_routes
 from .routers import decisions as decisions_routes
+from .hub import server as hub_server
 from .routers import core, procs, sessions, storage, term
 from .routers import system as system_routes
 from .routers import files as files_routes
@@ -35,7 +36,8 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     # inside the gate, so the gate stays the only user middleware: a lock refusal at start prints as one line
     app.router.middleware_stack = statelock.QuietRefusal(app.router.middleware_stack)
     app.state.settings = settings
-    app.add_middleware(GateMiddleware, settings=settings, **gate)
+    app.state.hub = hub_server.from_config()  # None unless [hub] enabled; the gate opens its two routes then only
+    app.add_middleware(GateMiddleware, settings=settings, hub=app.state.hub is not None, **gate)
 
     app.include_router(statelock.held_router())  # first: no router starts unless the guard above took the lock
     app.include_router(core.api)
@@ -50,6 +52,7 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     app.include_router(projects_routes.api)  # /api/projects (D57–D59), no lifespan
     app.include_router(code_routes.api)  # /api/code (D83); its lifespan runs the idle-stop loop (D79)
     app.include_router(decisions_routes.api)  # /api/decisions, no lifespan
+    app.include_router(hub_server.api)  # /hub/join, /hub/link (404 without the role); its lifespan runs the removal watcher
     app.state.code_proxy = CodeProxy(get_code_manager(app))
     app.mount("/code", app.state.code_proxy)  # VS Code reverse proxy (D77)
     from .web import make_router, spa_dir

@@ -300,8 +300,8 @@ class Link:
             tasks.append(self._writer)
         for t in tasks:
             t.cancel()
-        await self.transport.close(code, reason)
-        try:
+        try:                                         # cancelled anywhere here: later callers still return
+            await self.transport.close(code, reason)
             if tasks:                                # a handler that ignores cancel is left after GRACE
                 await asyncio.wait(tasks, timeout=GRACE)
         finally:

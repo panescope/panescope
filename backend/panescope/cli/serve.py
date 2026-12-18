@@ -110,7 +110,9 @@ def prepare(port: int | None = None, *,
         raise ValueError(f"port {port!r}: must be in 1..65535")
     bind = config.value("server.bind")
     if settings.auth_mode == "proxy":
-        return Plan("proxy", loopback_host(bind), port, settings, {})
+        from .. import wscap  # a hub's link route gets its own message cap (wscap)
+        kw = {"ws": wscap.ws_class()} if config.value("hub.enabled") else {}
+        return Plan("proxy", loopback_host(bind), port, settings, kw)
     from .. import tls, tlsctx
     google = config.google_enabled()
     if google:

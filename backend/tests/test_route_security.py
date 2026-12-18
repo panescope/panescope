@@ -133,6 +133,8 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "DELETE /api/decisions/{did}": [("DELETE", "/api/decisions/20261124-120000-abcdef")],  # withdraw
     "POST /api/decisions/{did}/answer": [("POST", "/api/decisions/20261124-120000-abcdef/answer")],
     "POST /api/decisions/{did}/object": [("POST", "/api/decisions/20261124-120000-abcdef/object")],  # a flag's objection
+    "POST /hub/join": None,  # open without a login on a hub only (test_hub_routes.py); here a route like any other
+    "WS /hub/link": None,
     "MOUNT /code": [("GET", "/code/"), ("POST", "/code/stable-x/upload"), ("WS", "/code/stable-x")],  # D78
     "GET /": None,
     "HEAD /": None,
@@ -1275,3 +1277,197 @@ def test_real_server_google(world):
             assert c.get(s.base + "/auth/login").status_code == 302
             assert c.post(s.base + "/auth/logout", headers={**live, "Origin": "https://evil.example"}).status_code == 403
             assert c.get(s.base + "/auth/callback?code=x&state=y").status_code == 403
+
+
+# ------------------------------------------------------------------ a hub: exactly two routes open
+
+OPEN = {("POST", "/hub/join"), ("WS", "/hub/link")}
+
+
+@pytest.fixture(scope="module")
+def hub_world(world, tmp_path_factory):
+    """The same three modes on a hub (``[hub] enabled``), probes installed the same way."""
+    from panescope.security import open_route
+    cfg = Path(config.config_path()[0])
+    before = cfg.read_text()
+    state = tmp_path_factory.mktemp("hubstate")
+    try:
+        cfg.write_text(before + f'[hub]\nenabled = true\n[paths]\nstate_dir = "{state}"\n')
+        config.reload()
+        standalone = Settings(secret="", allowed_origin=ORIGIN, auth_mode="standalone")
+        apps = {"proxy": create_app(Settings(SECRET, ORIGIN)),
+                "standalone": create_app(standalone, google=None),
+                "google": create_app(standalone, google=world.google)}
+        assert all(a.state.hub is not None for a in apps.values())
+        probes = {m: _install_probe(a) for m, a in apps.items()}
+    finally:
+        cfg.write_text(before)
+        config.reload()
+    assert all(open_route("websocket" if m == "WS" else "http", m if m != "WS" else None, p) for m, p in OPEN)
+    yield World(world.pki, apps, probes, world.google, world.fake, world.pems)
+
+
+def test_the_hub_has_the_same_routes(world, hub_world):
+    for mode, app in hub_world.apps.items():
+        assert missing_from_table(app) == (set(), set()), mode
+        assert world.apps[mode].state.hub is None                # the role is off by default
+
+
+def _case_request(w: World, mode: str, method: str, path: str, case: str) -> Result:
+    """``test_route_refuses``'s request for one case."""
+    if case.startswith("origin_"):
+        headers, tls_ext = creds(w, mode, "control")
+        if ORIGINS[case] is not None:
+            headers["Origin"] = ORIGINS[case]
+    else:
+        headers, tls_ext = creds(w, mode, case)
+        headers["Origin"] = ORIGIN
+    headers.update(_ctype(method, path))
+    headers.setdefault("Accept", "text/html,application/json,*/*")
+    return call(w, mode, method, path, headers, tls_ext)
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_a_hub_opens_nothing_else(world, hub_world, mode):
+    """Every route, every case of ``test_route_refuses`` and every decisions or unreadable certificate:
+    the hub answers exactly as an instance without the role, except on the two open routes."""
+    n = 0
+    for p in _cases():
+        m, method, path, case = p.values
+        if m != mode or (method, path) in OPEN:
+            continue
+        a = _case_request(world, mode, method, path, case)
+        b = _case_request(hub_world, mode, method, path, case)
+        assert (a.status, a.reached, a.body) == (b.status, b.reached, b.body), (method, path, case, a, b)
+        n += 1
+    for key, method, path in ROUTE_TARGETS + AUTH_TARGETS:
+        if (method, path) in OPEN or (mode == "google" and key.startswith("AUTH ")):
+            continue
+        cases = SCOPED[mode] + (list(BAD_DNS) if mode == "proxy" else list(BAD_SUBJECTS))
+        for case in cases:
+            for headers, tls_ext in scoped_creds(world, mode, case):
+                a = _send(world, mode, method, path, headers, tls_ext)
+                b = _send(hub_world, mode, method, path, headers, tls_ext)
+                assert (a.status, a.reached) == (b.status, b.reached), (method, path, case)
+                n += 1
+    assert n > 1000
+
+
+# Paths and methods beside the two open routes: on a hub they are judged like any other route.
+HUB_NEAR = [
+    ("GET", "/hub/join"), ("HEAD", "/hub/join"), ("PUT", "/hub/join"), ("DELETE", "/hub/join"), ("post", "/hub/join"),
+    ("OPTIONS", "/hub/join"), ("WS", "/hub/join"), ("POST", "/hub/link"), ("GET", "/hub/link"),
+    ("POST", "/hub/join/"), ("POST", "/hub//join"), ("POST", "/hub/joinx"), ("POST", "/Hub/join"),
+    ("POST", "/hub/join/x"), ("POST", "/hub"), ("POST", "/hub/"), ("POST", "//hub/join"), ("POST", "/hub/join "),
+    ("POST", "/hub/join\x00"), ("POST", "/api/hub/join"), ("POST", "/m/x/hub/join"), ("POST", "/hub/../hub/join"),
+    ("WS", "/hub/link/"), ("WS", "/hub/link/x"), ("WS", "/hub/linkx"), ("WS", "/Hub/link"), ("WS", "//hub/link"),
+    ("WS", "/ws/hub/link"), ("WS", "/m/x/hub/link"), ("WS", "/hub/link\x00"), ("WS", "/hub"),
+]
+
+
+def _anonymous(w: World, mode: str) -> tuple[dict, dict | None]:
+    return ({"X-Panescope-Secret": SECRET}, None) if mode == "proxy" else ({}, _tls())
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_the_near_misses_need_a_login_on_a_hub(world, hub_world, mode):
+    headers, tls_ext = _anonymous(hub_world, mode)
+    for method, path in HUB_NEAR:
+        h = {**headers, "Content-Type": "application/json", "Accept": "application/json"}
+        a = call(world, mode, method, path, dict(h), tls_ext)
+        b = call(hub_world, mode, method, path, dict(h), tls_ext)
+        assert not b.reached and b.status in (401, 403, "close"), (method, path, b)
+        assert (a.status, a.body) == (b.status, b.body), (method, path)
+
+
+def _open_call(w: World, mode: str, method: str, headers: dict, tls_ext) -> Result:
+    path = "/hub/join" if method == "POST" else "/hub/link"
+    h = dict(headers)
+    if method == "POST":
+        h.setdefault("Content-Type", "application/json")
+    return call(w, mode, method, path, h, tls_ext)
+
+
+def _open_cases(w: World, mode: str) -> list[tuple[str, dict, dict | None, bool]]:
+    """(case, headers, tls extension, reaches the route?) for the two open routes."""
+    dev = [w.pems["device"]]
+    out: list[tuple[str, dict, dict | None, bool]] = []
+    if mode == "proxy":
+        s = {"X-Panescope-Secret": SECRET}
+        out += [("secret_only", s, None, True),
+                ("empty_identity", {**s, "X-Auth-Email": " ", "X-Auth-Cert-Subject": ""}, None, True),
+                ("email", {**s, "X-Auth-Email": ALICE}, None, True),
+                ("full_cert", {**s, "X-Auth-Cert-Subject": "CN=alice,O=panescope"}, None, True),
+                ("no_secret", {}, None, False), ("no_secret_but_identity", {"X-Auth-Email": ALICE}, None, False),
+                ("wrong_secret", {"X-Panescope-Secret": "x" * 40}, None, False),
+                ("old_header", {"X-Panel-Secret": SECRET}, None, False),
+                ("standalone_creds", {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls(dev), False)]
+        out += [(f"decisions_{i}", {**s, "X-Auth-Cert-Subject": dn}, None, False) for i, dn in enumerate(DECISIONS_DNS)]
+        out += [("decisions_and_email", {**s, "X-Auth-Email": ALICE, "X-Auth-Cert-Subject": DECISIONS_DN}, None, False)]
+        out += [(f"bad_dn_{c}", {**s, "X-Auth-Email": ALICE, "X-Auth-Cert-Subject": dn}, None, False)
+                for c, dn in BAD_DNS.items()]
+        base: tuple[dict, dict | None] = (s, None)
+    else:
+        out += [("tls_no_cert", {}, _tls(), True), ("device_cert", {}, _tls(dev), True),
+                ("forged_proxy_headers", dict(FORGED_PROXY), _tls(), True),      # never read in standalone
+                ("plain_http", dict(FORGED_PROXY), None, False),
+                ("cert_error", {}, _tls(dev, error="SSLError: certificate verify failed"), False),
+                ("decisions", {}, _tls([w.pems["decisions"]]), False),
+                ("decisions_and_session", {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"},
+                 _tls([w.pems["decisions"]]), False)]
+        out += [(c, {}, _tls([w.pems[c.removesuffix("_ca").removesuffix("_cert")]]), False)
+                for c in ("foreign_ca", "revoked", "expired_cert", "forged_cert")]
+        out += [(f"bad_subject_{c}", {}, _tls([w.pems[c]]), False) for c in BAD_SUBJECTS]
+        if mode == "google":
+            out += [("session", {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w)}"}, _tls(), True),
+                    ("session_disallowed", {"Cookie": f"{oidc.SESSION_COOKIE}={_session(w, 'mallory@example.com')}"},
+                     _tls(), True)]                                           # an unusable session is no credential
+        base = ({}, _tls())
+    for name, value in [("Origin", ORIGIN), ("Origin", "https://evil.example"), ("Origin", "null"),
+                        ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "none"), ("Sec-Fetch-Mode", "cors"),
+                        ("Sec-Fetch-Dest", "empty")]:
+        out.append((f"browser_{name}_{value}", {**base[0], name: value}, base[1], False))
+    return out
+
+
+FULL_CREDENTIALS = ("email", "full_cert", "device_cert", "session")
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+@pytest.mark.parametrize("method", ["POST", "WS"])
+def test_the_two_open_routes_on_a_hub(world, hub_world, mode, method):
+    """Without a login the two routes reach the app, still behind the secret (proxy) or TLS
+    (standalone); a credential that comes along must pass and be of full scope and is never used;
+    a browser's header refuses. On an instance without the role every case without a full
+    credential is refused."""
+    for case, headers, tls_ext, reaches in _open_cases(hub_world, mode):
+        r = _open_call(hub_world, mode, method, headers, tls_ext)
+        assert r.reached is reaches, (case, r)
+        if reaches:
+            assert r.status == (200 if method == "POST" else "accept"), (case, r)
+            assert hub_world.probes[mode].reached[-1][3] == {"identity": "anonymous", "auth": "none",
+                                                             "scope": "none"}, case
+        else:
+            if method == "WS":
+                assert r.status == "close", (case, r)
+            else:
+                want = 401 if mode == "proxy" and case in ("no_secret", "no_secret_but_identity", "old_header",
+                                                           "standalone_creds") else 403
+                assert r.status == want and b"detail" in r.body, (case, r.status, r.body)
+                assert_p55(mode, "/hub/join", r.headers)
+        if case not in FULL_CREDENTIALS:
+            off = _open_call(world, mode, method, headers, tls_ext)     # the same without the role
+            assert not off.reached, (case, off)
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+@pytest.mark.parametrize("ctype, ok", [(None, False), ("", False), ("text/plain", False),
+                                       ("application/x-www-form-urlencoded", False), ("multipart/form-data", False),
+                                       ("application/json", True), ("application/json; charset=utf-8", True),
+                                       ("Application/JSON", True), ("application/jsonx", False)])
+def test_the_join_takes_json_only(hub_world, mode, ctype, ok):
+    headers, tls_ext = _anonymous(hub_world, mode)
+    if ctype is not None:
+        headers = {**headers, "Content-Type": ctype}
+    r = call(hub_world, mode, "POST", "/hub/join", headers, tls_ext)
+    assert r.reached is ok and r.status == (200 if ok else 415), (ctype, r)

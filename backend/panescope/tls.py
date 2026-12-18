@@ -102,20 +102,19 @@ else:
     class TLSHttpToolsProtocol(_TLSScopeMixin, HttpToolsProtocol):  # type: ignore[no-redef]
         pass
 
-try:
-    from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
-except ImportError:  # pragma: no cover
+# The websocket classes carry the per-path message cap of ``wscap`` (the hub's link route).
+from . import wscap as _wscap
+
+if _wscap.CAPPED_SANSIO is None:  # pragma: no cover
     TLSWebSocketsProtocol = None
 else:
-    class TLSWebSocketsProtocol(_TLSScopeMixin, WebSocketsSansIOProtocol):  # type: ignore[no-redef]
+    class TLSWebSocketsProtocol(_TLSScopeMixin, _wscap.CAPPED_SANSIO):  # type: ignore[no-redef]
         pass
 
-try:
-    from uvicorn.protocols.websockets.wsproto_impl import WSProtocol
-except ImportError:  # pragma: no cover
+if _wscap.CAPPED_WSPROTO is None:  # pragma: no cover
     TLSWSProtocol = None
 else:
-    class TLSWSProtocol(_TLSScopeMixin, WSProtocol):  # type: ignore[no-redef]
+    class TLSWSProtocol(_TLSScopeMixin, _wscap.CAPPED_WSPROTO):  # type: ignore[no-redef]
         pass
 
 

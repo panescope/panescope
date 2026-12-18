@@ -595,3 +595,33 @@ def test_run_reports_the_peers_close_code_when_the_writer_saw_the_close_first():
         assert await asyncio.wait_for(task, 2) == (1001, "removed")
         assert member.close_reason == (1001, "removed")
     run(go())
+
+
+class _StuckClose:
+    """A transport whose close never returns until released."""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+
+    async def send(self, data):
+        await asyncio.sleep(3600)
+
+    async def recv(self):
+        await asyncio.sleep(3600)
+
+    async def close(self, code=1000, reason=""):
+        await self.release.wait()
+
+
+def test_a_close_cancelled_while_the_transport_closes_leaves_no_later_caller_waiting():
+    async def go():
+        t = _StuckClose()
+        link = Link(t, odd=True)
+        first = asyncio.ensure_future(link.close(1001, "removed"))
+        await asyncio.sleep(0.01)                        # first is inside transport.close
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await asyncio.wait_for(link.close(), 1)          # returns: the first call is through
+        assert link.closed and link.close_reason == (1001, "removed")
+    run(go())

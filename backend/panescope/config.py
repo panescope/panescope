@@ -238,6 +238,8 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "decisions.unfiled_folder": (None, _folder, None),
     # open posts one machine (a decisions certificate) may have, and posts per hour it may make
     "decisions.max_open_per_machine": (None, _int(1, 10_000), 50),
+    # this instance is a hub: other machines join it with an invite and keep a link open (panescope/hub)
+    "hub.enabled": (None, _bool, False),
 }
 
 
