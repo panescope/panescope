@@ -417,7 +417,7 @@ until both match.
   A running hub notices within about a second (the command and the server are two processes, and the server looks
   at the list once a second), and then closes the link and every stream on it: open terminals end and downloads
   stop. The old key is refused from then on. A member that is linked at that moment deletes its own keys; one
-  that was off keeps them, is refused when it dials (at most every 5 minutes) and needs `panescope leave`;
+  that was off keeps them, is refused when it dials (it retries with a growing pause, up to 5 minutes apart) and needs `panescope leave`;
   `panescope doctor` says the hub may have removed it.
 - **On the member: `panescope leave`.** It deletes the member's keys; a running panel closes its link within
   a second or two. The hub keeps listing the machine, offline, until you remove it there.
@@ -429,11 +429,12 @@ Both keys are optional and are read when the service starts:
 ```toml
 [member]
 refuse = ["sessions", "file-writes"]
-hub = "https://hub.example.org"
+hub = "https://hub.example.org:8765"
 ```
 
-`refuse` switches groups of routes off on this machine, whatever the hub sends; the hub cannot change it. An
-unknown value stops the panel from starting. The groups:
+`refuse` switches groups of routes off on this machine, whatever the hub sends; nothing the hub sends over
+the link changes it. (A hub allowed `file-writes` can still edit this file when a projects root holds it: see
+[What the hub can do to a member](#what-the-hub-can-do-to-a-member).) An unknown value stops the panel from starting. The groups:
 
 | Value | What it switches off |
 |---|---|
@@ -446,11 +447,13 @@ Everything else that only reads (the System and Storage views, the process list,
 is always served to the hub and cannot be refused; with all four groups refused a member is read-only, not
 private.
 
-`hub` pins the one hub this machine may link to, written as the hub's `https://` address as in its invite. With it
-set, `panescope join` refuses an invite for any other hub before it sends anything, and a machine that joined
+`hub` pins the one hub this machine may link to, written as the hub's `[server] origin` exactly, port
+included, as `panescope join` prints it ("Joined the hub …"). With it set, `panescope join` refuses an invite for any other hub before it sends anything, and a machine that joined
 another hub does not link.
 
 ### A hub behind a reverse proxy
+
+The project has not run a hub behind nginx end to end: the nginx lines below are untested.
 
 In proxy mode the proxy must let exactly two requests through without your login, with the secret
 (`X-Panescope-Secret`) and with the identity headers overwritten as empty: `POST /hub/join` and the websocket
@@ -495,8 +498,7 @@ certificate optional, put the check back into the locations that need it, and ad
 
 With oauth2-proxy instead of certificates, the two new locations carry `auth_request off;` and the others keep
 their `auth_request`. The member checks the proxy's certificate against its system's trust, so use one it
-trusts, such as Let's Encrypt. The project has not run a hub behind nginx end to end; the nginx lines above are
-untested.
+trusts, such as Let's Encrypt.
 
 In proxy mode Panescope has no watcher on open connections, as for the hub's own terminals: after a logout or a
 revoked certificate, a terminal open on a member ends only when the proxy drops the browser's connection (for a
@@ -513,9 +515,11 @@ the page says "open this machine's own panel". A PDF's page view works. The page
 Whoever has full access to the hub can open terminals and files on every member that is online, as that member's
 user, unless the member refuses those groups. That is every device certificate that is not limited to decisions,
 every Google account on the hub's allow-list, and in proxy mode whoever your proxy lets in. A terminal is a shell
-with all of that user's rights. Every change and every terminal opened or closed through the hub is in the member's
-audit log, in the service's journal, as `hub:<hub host>/<identity>`, for example
-`hub:hub.example.org/cert:laptop`. Reading a file's text, listing a folder or downloading a file is not logged.
+with all of that user's rights. File writes can amount to the same: when a projects root holds the home folder,
+a hub allowed `file-writes` can write the member's `panescope.toml` (so `refuse` can be undone at the next start),
+its keys and shell or systemd start files, so refusing `sessions` alone does not keep a hub out of a shell. Every change and every terminal opened or closed through the hub is in the member's
+audit log, in the service's journal, as `hub:<hub host[:port]>/<identity>`, for example
+`hub:hub.example.org:8765/cert:laptop`. Reading a file's text, listing a folder or downloading a file is not logged.
 [`SECURITY.md`](SECURITY.md#several-machines-under-one-console) has the model and its limits.
 
 ## Security in short

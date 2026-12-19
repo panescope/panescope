@@ -61,7 +61,7 @@ What it does not defend against:
 
 This applies only to an instance that is a hub (`[hub] enabled`, off by default) or a member (it ran `panescope
 join`; none by default). An instance that is neither opens no new port and makes no new outbound connection, and
-the gate refuses the hub's two routes. How to use it: [`README.md`](README.md#several-machines-under-one-console).
+the hub's two routes need the login like any other path (and then answer 404). How to use it: [`README.md`](README.md#several-machines-under-one-console).
 
 A member opens one outbound websocket to its hub. The hub sends browser requests and terminal streams down it, and
 the member answers on the same link. Trust runs both ways and is limited both ways.
@@ -69,12 +69,13 @@ the member answers on the same link. Trust runs both ways and is limited both wa
 **What a member trusts its hub for, and what it does not.**
 
 - It trusts the hub for who the user is: the hub does the login and the `Origin` check and names the identity, and
-  the member records it as `hub:<hub host>/<identity>` in its audit log. A hub that is taken over, or a device
+  the member records it as `hub:<hub host[:port]>/<identity>` in its audit log. A hub that is taken over, or a device
   with full access to it, reaches every group the member has not refused.
 - It applies its own switches first. Before anything of the app runs, a request from the hub must be a route in
   the member's own table that is served over the link and is not in `[member] refuse` (`sessions`, `file-writes`,
   `system-actions`, `code`); otherwise it gets 403. A route in no list is refused, and so are the pages, VS Code
-  and the working-HTML run routes, and the hub's own routes. The hub cannot change these switches.
+  and the working-HTML run routes, and the hub's own routes. Nothing sent over the link changes these switches; for file
+  writes see Known limits.
 - It links only to the hub whose public key it stored at the join, and runs a handshake in which each side signs the
   other's fresh challenge; no other key is accepted, so streams come from that hub alone. A request from the hub
   enters the app through the link's own code, never through a header or an address: nothing sent to the member's
@@ -159,11 +160,13 @@ keeps listing the machine until it is removed there.
   groups or per-machine rights yet; a certificate limited to decisions gets no machine.
 - Several machines: a terminal on a member is a shell with all of that user's rights, the member's keys and
   configuration included. Refusing `sessions` removes terminals. Unless the member refuses `file-writes`, a
-  full-access user of the hub can write any file under the member's projects roots, and nothing keeps those writes
-  out of the member's state folder (keys included) when it lies under one. Reads (files, System, Storage, processes,
+  full-access user of the hub can write any file under the member's projects roots. When a root holds the home
+  folder (what `init` picks when there is no `~/Projects`), that includes the member's state folder (keys), its
+  `panescope.toml` (so `[member] refuse` can be undone at the next start) and shell or systemd start files (so
+  commands run as that user). Refusing `sessions` without `file-writes` does not keep a hub out of a shell. Reads (files, System, Storage, processes,
   decisions) cannot be refused.
 - Several machines: a member removed while it was off keeps its keys until you run `panescope leave` there; the
-  hub refuses them, and the member retries at most every 5 minutes.
+  hub refuses them, and the member retries with a growing pause, up to 5 minutes apart.
 - Several machines: the invite is not encrypted and is not tied to a machine; protect it for its 15 minutes.
 
 ## No telemetry
