@@ -906,6 +906,44 @@ def test_a_browser_leaving_mid_upload_leaves_no_temp_file_on_the_member(hubs, tm
     run(go(), timeout=60)
 
 
+def test_a_browser_leaving_a_body_of_no_stated_length_is_a_reset_not_an_end(hubs, tmp_path, monkeypatch):
+    """Without a Content-Length (a chunked upload) the member cannot tell a short body from a whole one:
+    only the hub's reset says the browser left. Were the hub to end the stream instead, the member's
+    route would read a complete body and commit the half that came; it must see a disconnect, and the
+    real upload route must leave neither the file nor its temp file behind."""
+    app, w = hubs.apps["proxy"], hubs.world
+    root = tmp_path / "chunkroot"
+    root.mkdir()
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", str(root))
+    monkeypatch.delenv("PANESCOPE_UPLOAD_MAX", raising=False)
+    chunked = {"Content-Type": "application/octet-stream", "Transfer-Encoding": "chunked"}
+
+    async def go():
+        member = BodyReader()
+        async with Linked(app, gated(member)):
+            headers, tls = login(w, "proxy")
+            up = Uploading(app, "POST", "/m/box/api/files/upload", {**headers, **chunked}, tls,
+                           parts=[b"u" * CHUNK] * 2, qs=b"dir=&name=x.bin")
+            t = up.start()
+            await until(lambda: member.got == 2 * CHUNK)
+            up.leave()
+            await asyncio.wait_for(member.disconnected.wait(), 2)   # a reset: not a body that ended
+            await asyncio.wait_for(t, 5)
+        async with Linked(app, hubs.plain):
+            headers, tls = login(w, "proxy")
+            up = Uploading(app, "POST", "/m/box/api/files/upload", {**headers, **chunked}, tls,
+                           parts=[b"z" * CHUNK] * 24, qs=b"dir=&name=half.bin")
+            t = up.start()
+            await until(lambda: up.handed == 24 * CHUNK and any(".panescope-" in n for n in os.listdir(root)))
+            await asyncio.sleep(0.2)                                 # the member has written what it got
+            up.leave()
+            await asyncio.wait_for(t, 5)
+            await until(lambda: not any(".panescope-" in n for n in os.listdir(root)), timeout=5)
+            await asyncio.sleep(0.3)                                 # a commit would have landed by now
+            assert os.listdir(root) == []                            # no half.bin: nothing half-written committed
+    run(go(), timeout=60)
+
+
 def test_a_machine_rejoined_with_a_new_key_gets_nothing_on_the_old_link(hubs):
     """Removed and joined again with a new key while the old link is still attached (inside the watcher's
     window): requests are refused as offline and never reach the old link."""
