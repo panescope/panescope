@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, CloudOff, MonitorSmartphone } from "lucide-react";
 import { machineBase, pageMachine } from "../api/address";
-import { canOpen, isShown, machineHref, machineRows, machinesApi, refusalText, showPicker, statusText, type Machine, type MachineRefusal, type Machines } from "../api/machines";
+import { canOpen, isHeld, isShown, machineHref, machineRows, machinesApi, refusalText, showPicker, statusText, type Machine, type MachineRefusal, type Machines } from "../api/machines";
 import { Menu } from "./Menu";
 
 const REFRESH_MS = 30_000;
@@ -102,7 +102,7 @@ export function MachineBanner({ refusal, path, onRetry }: { refusal: MachineRefu
       <div className="mx-auto flex max-w-3xl flex-col items-center gap-2 text-center">
         <CloudOff size={28} />
         <p className="font-semibold">{refusalText(refusal)}</p>
-        <p className="text-sm opacity-90">This page tries again every few seconds and comes back by itself.</p>
+        <p className="text-sm opacity-90">{retryText(refusal)}</p>
         <div className="flex gap-2">
           <button className="btn h-8 text-sm" onClick={onRetry}>
             Retry now
@@ -111,6 +111,30 @@ export function MachineBanner({ refusal, path, onRetry }: { refusal: MachineRefu
             Back to the hub
           </a>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** What the page does meanwhile (the waits of hooks/useHealth.ts). */
+export function retryText(r: MachineRefusal): string {
+  return isHeld(r)
+    ? "This page checks again at least every 15 seconds and carries on by itself once the machine is back."
+    : "This page tries again every few seconds and comes back by itself.";
+}
+
+/** A page under /m/ with a name no machine can have: this and nothing of the hub's own pages. */
+export function NoSuchMachine({ name, path }: { name: string; path: string }) {
+  const shown = name.length > 40 ? `${name.slice(0, 40)}…` : name;
+  return (
+    <div className="border-b border-amber-300 bg-amber-100 px-4 py-5 text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100" role="alert" data-machine-banner="unknown">
+      <div className="mx-auto flex max-w-3xl flex-col items-center gap-2 text-center">
+        <CloudOff size={28} />
+        <p className="font-semibold">{shown ? `The hub has no machine called ${shown}.` : "This address names no machine."}</p>
+        <p className="text-sm opacity-90">Machine names are lower case letters, digits and dashes.</p>
+        <a className="btn h-8 text-sm" href={machineBase(null) + path}>
+          Back to the hub
+        </a>
       </div>
     </div>
   );

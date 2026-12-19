@@ -1,5 +1,8 @@
 // /ws/events client: auto-reconnect with backoff, debounced full-set subscribe, and the
 // tmux servers it looks at ({"t": "servers"}, sent at once and again on every reconnect).
+// The socket counts as open, and the backoff starts over, only once a frame arrives: a hub accepts
+// the socket of a machine it refuses (offline, update needed) and closes it at once, and such a
+// socket must back off as it does when the backend itself is down.
 import { transport, WS_OPEN, type SocketLike } from "../api/transport";
 import type { EventMsg } from "../api/types";
 import { defaultOf, parseEvent } from "./model";
@@ -22,6 +25,7 @@ export class EventsConnection {
   private sentServers = false; // this socket was told about servers (so going back to the default needs a message)
   private skipSnapshot = false; // the snapshot sent on connect is the default server's: not the answer to our pick
   private defaultName: string | null = null;
+  private live = false; // this socket delivered a frame
   state: SocketState = "closed";
   nextRetryAt = 0;
 
@@ -135,17 +139,21 @@ export class EventsConnection {
       return;
     }
     this.ws = ws;
+    this.live = false;
     ws.onopen = () => {
-      this.attempt = 0;
       this.sent = null;
       this.sentSet = new Set();
       this.sentServers = false;
       this.skipSnapshot = false;
-      this.setState("open");
       this.sendServers(true);
       this.sendSubscribe();
     };
     ws.onmessage = (ev) => {
+      if (!this.live) {
+        this.live = true;
+        this.attempt = 0;
+        this.setState("open");
+      }
       const m = parseEvent(ev.data);
       if (!m) return;
       if (m.t === "snapshot" && m.servers) {

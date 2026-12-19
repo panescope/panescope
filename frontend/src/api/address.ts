@@ -2,16 +2,24 @@
 // /m/<name>/…, its API under /m/<name>/api/… and its sockets under /m/<name>/ws/…; the hub's own
 // stay where they always were. The machine shown is the one in the page's address when it loaded:
 // moving to another machine loads the page again (App), so no state of one machine is ever shown
-// for another. A literal "/api/…" or "/ws/…" anywhere else in src is refused by address.test.ts.
+// for another. An address built anywhere else in src (an API or socket path, a page link, a hub
+// path) is refused by address.test.ts.
 
 /** The hub's rule for machine names (backend hub/store.py NAME_RE). */
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
-const PREFIX = /^\/m\/([^/]+)(?=\/|$)/;
+const PREFIX = /^\/m(?:\/([^/]*))?(?=\/|$)/;
 
 /** The machine named by a page path ("/m/lab/files" → "lab"), or null for the hub's own pages. */
 export function machineOf(pathname: string): string | null {
   const m = PREFIX.exec(pathname);
-  return m && NAME.test(m[1]!) ? m[1]! : null;
+  return m && NAME.test(m[1] ?? "") ? m[1]! : null;
+}
+
+/** A path under /m/ whose name no machine can have ("/m/Prdt/files" → "Prdt", "/m//x" → ""):
+ * such a page shows "no machine called …" and never the hub's own pages. null otherwise. */
+export function badMachineOf(pathname: string): string | null {
+  const m = PREFIX.exec(pathname);
+  return m && !NAME.test(m[1] ?? "") ? (m[1] ?? "") : null;
 }
 
 /** A page path without its machine prefix ("/m/lab/files" → "/files"). */
@@ -43,8 +51,9 @@ export function addr(path: string): string {
   return machineBase() + path;
 }
 
-/** An API path of the instance that served the page (the hub), whatever machine is shown: the
- * machine list, and who is signed in (the login is the hub's). */
+/** A path of the instance that served the page (the hub), whatever machine is shown: the
+ * machine list, who is signed in, sign-in and logout (the login is the hub's). Only the short
+ * list of hub paths in address.test.ts may be given to it. */
 export function hubAddr(path: string): string {
   return path;
 }

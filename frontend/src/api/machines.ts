@@ -71,6 +71,12 @@ export function refusalOf(state: string | null, body: unknown): MachineRefusal |
   return { state: state.slice(0, 40), lastSeen: num(b.last_seen), version: str(b.version), hubVersion: str(b.hub_version) };
 }
 
+/** A refusal that lasts until the machine changes (offline, update needed, no such machine), as
+ * opposed to one that may pass on the next try (busy, no answer). */
+export function isHeld(r: MachineRefusal | null | undefined): r is MachineRefusal {
+  return !!r && (r.state === "offline" || r.state === "update-needed" || r.state === "unknown");
+}
+
 /** The machine shown, for texts ("lab is offline"). */
 const shownName = () => pageMachine() ?? "This machine";
 

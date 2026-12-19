@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { Plus, TerminalSquare, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api/client";
+import { isHeld, refusalText } from "../api/machines";
 import { type Pane, type ServerInfo, type Snapshot } from "../api/types";
 import { useLayout } from "../hooks/useLayout";
 import { prepareCapture } from "../lib/ansi";
@@ -321,6 +322,8 @@ function SessionsWall() {
   if (termPane) lastTermPane.current = termPane;
 
   const unreachable = health.state === "unreachable";
+  // The hub refuses the machine shown (offline, update needed): every action here could only be refused.
+  const refusedWhy = unreachable && isHeld(health.machine) ? refusalText(health.machine) : null;
   const degraded =
     !unreachable && health.state === "ok" && model.loaded
       ? sock !== "open"
@@ -341,7 +344,7 @@ function SessionsWall() {
   const sessionNames = useMemo(() => [...new Set(model.sessions.map((s) => s.name))], [model.sessions]);
 
   const actions = (
-    <SessionsActions layout={layout} hidden={hidden} updateLayout={updateLayout} onNewSession={() => setDialog({ kind: "new" })} />
+    <SessionsActions layout={layout} hidden={hidden} updateLayout={updateLayout} onNewSession={() => setDialog({ kind: "new" })} refused={refusedWhy} />
   );
 
   return (
@@ -372,7 +375,11 @@ function SessionsWall() {
             </button>
           </div>
         )}
-        <main ref={mainRef} className={"mx-auto max-w-[1920px] px-3 py-3 sm:px-4 " + (unreachable ? "opacity-40 grayscale" : "")}>
+        <main
+          ref={mainRef}
+          className={"mx-auto max-w-[1920px] px-3 py-3 sm:px-4 " + (unreachable ? "opacity-40 grayscale" : "") + (refusedWhy ? " pointer-events-none select-none" : "")}
+          aria-disabled={refusedWhy ? true : undefined}
+        >
           {!model.loaded ? (
             <div className="py-20 text-center text-sm text-slate-500">
               {sessionsApi === "missing"
@@ -385,7 +392,7 @@ function SessionsWall() {
             <div className="flex flex-col items-center gap-3 py-20 text-center text-slate-500">
               <TerminalSquare size={40} />
               <p>{onServer ? `No tmux panes on ${onServer}.` : "No tmux panes."}</p>
-              <button className="btn-primary" onClick={() => setDialog({ kind: "new" })}>
+              <button className="btn-primary" onClick={() => setDialog({ kind: "new" })} disabled={!!refusedWhy} title={refusedWhy ?? undefined}>
                 <Plus size={16} /> New session
               </button>
             </div>

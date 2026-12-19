@@ -14,6 +14,8 @@ type ActionProps = {
   hidden: { id: string; label: string }[];
   updateLayout: (fn: (l: Layout) => Layout) => void;
   onNewSession: () => void;
+  /** Why a new session can only be refused now (the machine shown is offline, …); null: it can be made. */
+  refused?: string | null;
 };
 
 type FilterProps = {
@@ -29,7 +31,7 @@ const PREVIEW_LABEL: Record<PreviewMode, string> = {
   zoom: "Previews: zoomed to a readable font",
 };
 
-export function SessionsActions({ layout, hidden, updateLayout, onNewSession }: ActionProps) {
+export function SessionsActions({ layout, hidden, updateLayout, onNewSession, refused = null }: ActionProps) {
   const zoomed = previewZoom(layout.preview, typeof window !== "undefined" ? window.innerWidth : 1024);
   return (
         <div className="flex shrink-0 items-center gap-0.5">
@@ -87,7 +89,7 @@ export function SessionsActions({ layout, hidden, updateLayout, onNewSession }: 
           >
             {zoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
           </button>
-          <button className="btn-primary ml-1 h-9 px-2.5 sm:px-3" onClick={onNewSession} title="New tmux session" aria-label="New session">
+          <button className="btn-primary ml-1 h-9 px-2.5 sm:px-3" onClick={onNewSession} disabled={!!refused} title={refused ?? "New tmux session"} aria-label="New session">
             <Plus size={16} />
             <span className="hidden sm:inline">New session</span>
           </button>

@@ -10,8 +10,8 @@ export type AuthVia = "google" | "cert" | "unknown";
 export type AuthMode = "proxy" | "standalone";
 export type WhoAmI = { email: string; via: AuthVia; mode?: AuthMode };
 
-export const LOGIN_URL = "/auth/login";
-export const LOGOUT_URL = "/auth/logout";
+export const LOGIN_URL = hubAddr("/auth/login");
+export const LOGOUT_URL = hubAddr("/auth/logout");
 
 export const whoamiApi = { get: () => getJson<WhoAmI>(hubAddr("/api/whoami")) };
 

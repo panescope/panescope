@@ -1,10 +1,26 @@
 import { transport } from "./transport";
 import type { Health, NamedKey, Preset, Session, Snapshot } from "./types";
 import { idNum, serverQuery } from "./types";
-import { addr } from "./address";
-import { refusalOf, refusalText, type MachineRefusal } from "./machines";
+import { addr, hubAddr, machineBase, pageMachine } from "./address";
+import { isHeld, refusalOf, refusalText, type MachineRefusal } from "./machines";
 
-export const SIGN_IN_URL = "/oauth2/start?rd=/";
+export const SIGN_IN_URL = hubAddr("/oauth2/start?rd=/");
+
+// While the health check says the machine shown is offline, needs an update or does not exist,
+// every other GET of that machine is answered here with the hub's words and never sent: the
+// views' pollers then ask nothing of the hub until the machine is back (the health check asks).
+let held: MachineRefusal | null = null;
+
+/** What the last health check said about the machine shown (null: nothing that lasts). */
+export function holdMachine(r: MachineRefusal | null): void {
+  held = isHeld(r) ? r : null;
+}
+
+function heldError(method: string, path: string): ApiError | null {
+  const base = machineBase();
+  if (!held || method !== "GET" || !pageMachine() || path === addr("/api/health") || !path.startsWith(base + "/")) return null;
+  return new ApiError(refusalText(held), 503, "unreachable", null, null, held);
+}
 
 /** Thrown for any non-2xx API answer. kind tells the UI what to show. */
 export class ApiError extends Error {
@@ -118,6 +134,8 @@ export async function readJson<T>(r: Response): Promise<T> {
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const refused = heldError(method, path);
+  if (refused) throw refused;
   let r: Response;
   try {
     r = await transport().fetch(path, {

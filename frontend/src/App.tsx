@@ -4,9 +4,9 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Activity, FolderGit2, HardDrive, Monitor, Moon, Scale, Sun, TerminalSquare } from "lucide-react";
-import { machineOf, page, pageMachine } from "./api/address";
+import { badMachineOf, machineOf, page, pageMachine } from "./api/address";
 import { transport } from "./api/transport";
-import { MachineBanner, MachinePicker, useMachines } from "./components/Machines";
+import { MachineBanner, MachinePicker, NoSuchMachine, useMachines } from "./components/Machines";
 import { AlarmBadge, CriticalBanner } from "./components/Alarms";
 import { AuthBanner, ExpiryBanner, UnreachableBanner } from "./components/Banners";
 import { IdentityMenu } from "./components/Identity";
@@ -38,6 +38,24 @@ const TABS: { view: View; label: string; Icon: typeof Activity }[] = [
 const VIEW_LABEL: Record<View, string> = { sessions: "Sessions", system: "System", storage: "Storage", projects: "Projects", files: "Files", decisions: "Decisions" };
 
 export function App() {
+  // An address under /m/ with a name no machine can have: say so, and load nothing of the hub's.
+  const [bad] = useState(() => badMachineOf(window.location.pathname));
+  return bad !== null ? <NoMachinePage name={bad} /> : <Console />;
+}
+
+function NoMachinePage({ name }: { name: string }) {
+  useTheme(useThemeChoice());
+  return (
+    <div className="min-h-[100dvh]">
+      <header className="border-b border-slate-200 px-3 py-2 dark:border-slate-800 sm:px-4">
+        <h1 className="text-lg font-bold tracking-tight">Panescope</h1>
+      </header>
+      <NoSuchMachine name={name} path={VIEW_PATH[viewOf(window.location.pathname.replace(/^\/m(?:\/[^/]*)?/, "") || "/")]} />
+    </div>
+  );
+}
+
+function Console() {
   const path = usePath();
   const search = useSearch();
   const view = viewOf(path);
@@ -60,7 +78,7 @@ export function App() {
   const machines = useMachines(true);
   // Back or Forward to another machine's page: load it afresh, so nothing of one machine stays.
   useEffect(() => {
-    if (machineOf(path) !== pageMachine()) window.location.reload();
+    if (machineOf(path) !== pageMachine() || badMachineOf(path) !== null) window.location.reload();
   }, [path]);
 
   const ctx: ShellCtx = useMemo(() => ({ dark, health, slots: { actions, toolbar }, narrow }), [dark, health, actions, toolbar, narrow]);
