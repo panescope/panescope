@@ -171,22 +171,29 @@ ms=$(hub_api /api/machines)
   && ok "hub: $ORIGIN answers with the device certificate, GET /api/machines says hub, no machine yet" \
   || bad "hub: /api/machines [$(tr '\n' ' ' <<<"$ms")]"
 
-step "the join: one invite on the hub, one command on the member, the [member] lines it prints"
+step "the join: one invite on the hub, one command on the member, nothing else (no config edit, no restart)"
 mem 'tmux new-session -d -s on-lab -c ~/Projects/labonly -x 160 -y 40'
 for _ in $(seq 1 30); do mem 'curl -s -o /dev/null -m 2 -k https://localhost:8765/api/health' && break; sleep 1; done
 before=$(memr "ss -Hltnu | awk '{print \$1, \$5}' | sort")
+mpid() { mem 'systemctl --user show -p MainPID --value panescope'; }
+ms_since() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+toml0=$(mem 'sha256sum < ~/.config/panescope/panescope.toml'); pid0=$(mpid)
 echo "\$ panescope hub invite $MACHINE    # on the hub"
 iout=$(hub "panescope hub invite $MACHINE"); echo "$iout"
 invite=$(sed -n 's/^ *panescope join \(psi1\.[A-Za-z0-9_-]*\)$/\1/p' <<<"$iout")
-echo "\$ panescope join <the invite>    # on the member"
-jout=$(mem "panescope join $invite" 2>&1); jrc=$?; echo "$jout"
-block=$(sed -n 's/^    \(\[member\]\|hub = "[^"]*"\)$/\1/p' <<<"$jout")
-echo "\$ (the two lines above) >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope"
-mem "printf '\n%s\n' $(printf '%q' "$block") >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope"
-[ -n "$invite" ] && [ "$jrc" = 0 ] && [ "$block" = $'[member]\nhub = "'"$ORIGIN"'"' ] \
-  && ok "join: \`panescope hub invite $MACHINE\` gave one string, \`panescope join\` exit 0, it printed [member] hub = \"$ORIGIN\"" \
-  || bad "join: invite [${invite:0:20}], join exit $jrc, printed [$block]"
-if wait_lab online 30; then ok "the member's link is up: the hub lists $MACHINE online"; else bad "the hub lists $MACHINE as $(lab_state) after 30 s"; fi
+echo "\$ panescope join <the invite>    # on the member, and nothing else"
+jout=$(mem "panescope join $invite" 2>&1); jrc=$?; tj=$(date +%s%N); echo "$jout"
+[ -n "$invite" ] && [ "$jrc" = 0 ] && grep -qx "Joined the hub $ORIGIN as $MACHINE." <<<"$jout" && ! grep -q '\[member\]' <<<"$jout" \
+  && ok "join: \`panescope hub invite $MACHINE\` gave one string, \`panescope join\` exit 0: \"$(head -1 <<<"$jout")\" (no lines to paste)" \
+  || bad "join: invite [${invite:0:20}], join exit $jrc, printed [$jout]"
+if wait_lab online 30; then
+  dt=$(ms_since "$tj"); pid1=$(mpid); toml1=$(mem 'sha256sum < ~/.config/panescope/panescope.toml')
+  [ "$pid1" = "$pid0" ] && [ "$toml1" = "$toml0" ] \
+    && ok "the member's link is up $dt ms after the join, with no restart (the service's pid $pid0 unchanged) and panescope.toml untouched" \
+    || bad "the link is up, but the service restarted ($pid0 -> $pid1) or panescope.toml changed"
+else bad "the hub lists $MACHINE as $(lab_state) 30 s after the join"; member_log; fi
+dl=$(mem 'panescope doctor' | grep '] Member of a hub:'); echo "$dl"
+[[ $dl == "[ok  ] Member of a hub: $ORIGIN as $MACHINE;"* ]] && ok "doctor on the member: ${dl:0:150}" || bad "doctor on the member: [$dl]"
 memr 'cp -a /home/demo/.local/state/panescope/member /root/member-keys'   # for "the old key is refused" below
 after=$(memr "ss -Hltnu | awk '{print \$1, \$5}' | sort")
 conn=$(memr "ss -Htnp state established '( dst $HUB_IP )'")
@@ -214,23 +221,9 @@ while IFS= read -r l; do
 done < "$out/two.log"
 [ "$n" -gt 0 ] && [ "$rc" = 0 ] || bad "check_two.py exit $rc, $n result lines"
 
-step "after the removal: the keys, the old key refused, invites used, wrong or expired"
+step "after the removal: the keys, invites used, wrong or expired, the old key refused"
 mem 'test -e ~/.local/state/panescope/member/hub.json' && bad "the member still holds its join after the removal" \
   || ok "line 3: the member deleted its keys when the hub removed it"
-memr 'rm -rf /home/demo/.local/state/panescope/member && cp -a /root/member-keys /home/demo/.local/state/panescope/member'
-since=$(hubr 'date "+%Y-%m-%d %H:%M:%S"')
-mem 'systemctl --user reset-failed panescope; systemctl --user restart panescope'
-for _ in $(seq 1 40); do
-  refused=$(hubr "journalctl --no-pager --since '$since' -o cat" | grep -c 'hub: link from .* refused')
-  [ "$refused" -ge 1 ] && break; sleep 1
-done
-st=$(lab_state); kept=$(memr "ss -Htn state established '( dst $HUB_IP )'" | grep -c .)
-[ "$refused" -ge 1 ] && [ "$st" = absent ] \
-  && ok "line 3: the old key, put back on the member, is refused ($refused 'link from … refused' lines in the hub's journal; $MACHINE absent from the list; $kept connections held now)" \
-  || { bad "line 3: the old key: $refused refusals in the hub's journal, $MACHINE $st"; member_log; }
-# The refused old keys left the link client in its growing pause, which a new join does not cut short (up to
-# MAX_PAUSE): the restart starts it afresh, so the last check below times the join alone.
-mem 'panescope leave >/dev/null && systemctl --user reset-failed panescope && systemctl --user restart panescope'
 hub 'panescope hub invite other' >/dev/null   # an open invite, so the join route is open for the refusals below
 wrong=$(python3 - "$invite" <<'EOF'
 import base64, json, secrets, sys
@@ -254,10 +247,52 @@ hub 'panescope hub invite after-jump' >/dev/null
 refusal "has expired (the hub's clock 16 minutes ahead)" "$late"
 hubr 'date -s "-16 minutes" >/dev/null; timedatectl set-ntp true'
 hub 'for n in other late after-jump; do panescope hub remove $n >/dev/null 2>&1; done'   # expired ones are gone already
+# The old keys back, as if the member had been off during the removal: refused at every try, and the link
+# client's pause grows (1, 2, 4, 8 s ...); five refusals leave it in a pause of 12 to 16 s.
+memr 'rm -rf /home/demo/.local/state/panescope/member && cp -a /root/member-keys /home/demo/.local/state/panescope/member'
+since=$(hubr 'date "+%Y-%m-%d %H:%M:%S"')
+mem 'systemctl --user reset-failed panescope; systemctl --user restart panescope'
+for _ in $(seq 1 60); do
+  refused=$(hubr "journalctl --no-pager --since '$since' -o cat" | grep -c 'hub: link from .* refused')
+  [ "$refused" -ge 5 ] && break; sleep 1
+done
+st=$(lab_state); kept=$(memr "ss -Htn state established '( dst $HUB_IP )'" | grep -c .)
+[ "$refused" -ge 5 ] && [ "$st" = absent ] \
+  && ok "line 3: the old key, put back on the member, is refused ($refused 'link from … refused' lines in the hub's journal; $MACHINE absent from the list; $kept connections held now)" \
+  || { bad "line 3: the old key: $refused refusals in the hub's journal, $MACHINE $st"; member_log; }
+
+step "leave and join again while the link client waits out its pause: online at once, no restart"
 fresh=$(hub "panescope hub invite $MACHINE" | sed -n 's/^ *panescope join \(psi1\.[A-Za-z0-9_-]*\)$/\1/p')
-jout=$(mem "panescope join $fresh" 2>&1); jrc=$?; tj=$(date +%s)
-[ "$jrc" = 0 ] && wait_lab online 30 && ok "a new invite joins again with one command, online within $(( $(date +%s) - tj )) s ([member] hub set already: $(tail -1 <<<"$jout"))" \
-  || { bad "a new invite: join exit $jrc [$jout], $MACHINE $(lab_state)"; member_log; }
+pid0=$(mpid)
+echo "\$ panescope leave && panescope join <a new invite>    # on the member"
+jout=$(mem "panescope leave >/dev/null && panescope join $fresh" 2>&1); jrc=$?; tj=$(date +%s%N)
+if [ "$jrc" = 0 ] && wait_lab online 30; then
+  dt=$(ms_since "$tj"); pid1=$(mpid)
+  [ "$dt" -lt 6000 ] && [ "$pid1" = "$pid0" ] \
+    && ok "a new join cuts the pause short: online $dt ms after \`panescope join\` (the pause it was in: 12 to 16 s), the service's pid $pid0 unchanged" \
+    || bad "a new join: online after $dt ms (must be under 6000), service pid $pid0 -> $pid1"
+else bad "a new invite: join exit $jrc [$jout], $MACHINE $(lab_state)"; member_log; fi
+
+step "the pin: [member] hub names another hub"
+echo "\$ printf '\n[member]\nhub = \"https://other.test:8765\"\n' >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope"
+mem "printf '\n[member]\nhub = \"https://other.test:8765\"\n' >> ~/.config/panescope/panescope.toml && systemctl --user reset-failed panescope && systemctl --user restart panescope"
+wait_lab offline 30; st=$(lab_state)
+for _ in $(seq 1 20); do dl=$(mem 'panescope doctor' | grep '] Member of a hub:'); [[ $dl == "[WARN]"* ]] && break; sleep 1; done
+echo "$dl"
+sj=$(mem 'cat ~/.local/state/panescope/member/status.json')
+[ "$st" = offline ] && [[ $dl == "[WARN] Member of a hub: [member] hub in panescope.toml is https://other.test:8765, but this machine joined $ORIGIN: no link runs."* ]] \
+  && grep -q '"state": "pinned"' <<<"$sj" \
+  && ok "pin: with [member] hub naming another hub the member does not link ($MACHINE offline on the hub, the client's state pinned); doctor: ${dl:0:170}" \
+  || bad "pin: $MACHINE $st, doctor [$dl], status [$sj]"
+pinv=$(hub "panescope hub invite pin" | sed -n 's/^ *panescope join \(psi1\.[A-Za-z0-9_-]*\)$/\1/p')
+pj=$(mem "panescope leave >/dev/null && panescope join $pinv" 2>&1); prc=$?
+open=$(hub 'panescope hub list' | grep -c 'pin')
+[ "$prc" = 1 ] && grep -q "but \[member\] hub in panescope.toml is https://other.test:8765: nothing was sent and the invite still works" <<<"$pj" \
+  && ! mem 'test -e ~/.local/state/panescope/member/hub.json' \
+  && ok "pin: \`panescope join\` with an invite for another hub than the pin is refused and stores nothing: ${pj:0:170}" \
+  || bad "pin: join exit $prc [$pj]"
+echo "hub list lines naming the pin invite: $open"
+hub 'panescope hub remove pin >/dev/null 2>&1'
 
 if [ "$keep" != --keep ]; then
   step "teardown: both VMs, their overlays and run directories"

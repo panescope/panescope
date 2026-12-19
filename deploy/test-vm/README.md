@@ -149,12 +149,14 @@ panescope cert new laptop                    # the browser's device certificate
 panescope hub invite lab                     # prints: panescope join psi1.…
 # the member
 pipx install ./panescope-*.whl && panescope init && panescope service install
-panescope join psi1.…                        # prints the [member] lines below
-printf '\n[member]\nhub = "https://hub.test:8765"\n' >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope
+panescope join psi1.…                        # the running service links within a second or two
 ```
 
-Then, each line counted in the summary like `run.sh`'s: the member's listening sockets (`ss -ltnu`) are the same
-before the join and with the link up, and its link is one established connection to the hub's port 8765.
+Then, each line counted in the summary like `run.sh`'s: the join prints no lines to paste; the hub lists `lab`
+online within 30 s (the run prints how many ms), with the member's service not restarted (the same pid) and its
+`panescope.toml` unchanged; `panescope doctor` on the member reports the hub. The member's listening sockets
+(`ss -ltnu`) are the same before the join and with the link up, and its link is one established connection to
+the hub's port 8765.
 `check_two.py`, in headless Chrome with the hub's `.p12` at `https://hub.test:8765`: the picker lists the hub
 and `lab`; `lab`'s Sessions, System, Storage, Files and Projects pages come from `lab` (its own session, files
 and host name; no answer carries the hub's refusal header); a terminal on `lab` takes typing and shows the
@@ -164,11 +166,13 @@ restarted: `lab` reconnects by itself. `lab` on a wheel of another minor version
 of the built wheel that reports 0.2.0): "update needed" in the picker, no link, its page refused (409); back on
 the hub's version: online. With a terminal on `lab` open and a slow download of a sparse 4 GiB file in flight,
 `panescope hub remove lab`: the terminal's socket closes, the download fails and the link is gone, each within
-3 s. Back in `two.sh`: the member deleted its keys; its old keys, put back, are refused (the hub's journal);
-invites that were used, are wrong (another code) or have expired (the hub guest's clock moved 16 minutes
-ahead, then back) are refused and store nothing; after `panescope leave` and a restart of the member (the refused
-keys left its link client in a growing pause, which a new join does not cut short), a new invite joins again
-with `panescope join` alone, since `[member] hub` is set already, and the link is up within 30 s. The base's Python is 3.13, so the run prints the guest's Pythons and runs nothing
+3 s. Back in `two.sh`: the member deleted its keys; invites that were used, are wrong (another code) or have
+expired (the hub guest's clock moved 16 minutes ahead, then back) are refused and store nothing; its old keys,
+put back, are refused five times (the hub's journal), which leaves its link client in a pause of 12 to 16 s;
+`panescope leave && panescope join` with a new invite then links in under 6 s, with no restart. Last, the pin:
+`[member] hub` set to another hub and a restart: the member does not link (offline on the hub, `pinned` in its
+`status.json`) and `doctor` says why; `panescope join` with an invite for another hub than the pin is refused and
+stores nothing. The base's Python is 3.13, so the run prints the guest's Pythons and runs nothing
 under 3.14. Raw output: `OUT_DIR/two.log` and the screenshots; a failed run keeps `serial-hub.log` and
 `serial-member.log`. The run needs no VS Code download and no NFS or memory helper parts.
 
