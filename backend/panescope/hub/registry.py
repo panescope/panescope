@@ -29,6 +29,10 @@ log = logging.getLogger("panescope.hub")
 
 INTERVAL = 1.0
 CLOSE_WAIT = 5.0
+# The close reason of a link whose machine was removed (with code 1001). A member that reads it on its
+# authenticated link deletes its keys (``member/client.py``), so it is used for a real removal only.
+REMOVED = "removed"
+UNREADABLE = "the hub cannot read its machine list"
 _MINOR = re.compile(r"(\d+)\.(\d+)(?![0-9])")
 
 
@@ -88,7 +92,7 @@ class Registry:
         """Make ``link`` the machine's link; ``Gone`` (and the link closed) when it was removed meanwhile."""
         current = await asyncio.to_thread(self.store.get, machine.name)
         if current is None or not hmac.compare_digest(current.key, machine.key):
-            await _close(link, "removed")
+            await _close(link, REMOVED)
             raise Gone(machine.name)
         old = self._online.pop(machine.name, None)
         on = Online(machine.name, machine.key, version, time.time(), link)
@@ -123,20 +127,21 @@ class Registry:
     async def remove(self, name: str) -> bool:
         """Delete the machine and its key, close its link and every stream on it now."""
         removed = await asyncio.to_thread(self.store.remove, name)
-        await self._cut(name, "removed")
+        await self._cut(name, REMOVED)
         return removed
 
     async def sweep(self) -> None:
         """Close every link whose machine is no longer listed with the same key."""
         try:
             listed = {m.name: m.key for m in await asyncio.to_thread(self.store.machines)}
+            why = REMOVED
         except (OSError, StoreError) as e:
             log.error("hub: the machine list cannot be read, closing every link: %s", e)
-            listed = {}
+            listed, why = {}, UNREADABLE          # not "removed": the members keep their keys
         for name, on in list(self._online.items()):
             k = listed.get(name)
             if k is None or not hmac.compare_digest(k, on.key):
-                await self._cut(name, "removed")
+                await self._cut(name, why)
 
     async def watch(self) -> None:
         while True:

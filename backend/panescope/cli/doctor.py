@@ -17,7 +17,9 @@ then the P21 probes worded as the UI's missing-dependency cards (P24, catalog
 ``panescope.deps``; after a working tmux, whether each server's version can be checked), the memory actions
 (off, on but the helper is missing, ready; an installed helper that differs or that someone other than root could
 change), the drives marked as slow and each network mount that is not (only when there is one; from the mount
-table, never touching a drive), then the user unit and linger (``panescope.cli.service``).
+table, never touching a drive), a member's hub (only with ``[member] hub`` or a stored join: which hub,
+whether the config and the join agree, the groups refused, what the link client last saw), then the user
+unit and linger (``panescope.cli.service``).
 
 Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
 certificate or CRL, an address mismatch), else 0, warnings included.
@@ -479,6 +481,47 @@ def _slow_drives_check() -> dict | None:
                           "cmd": f"[storage]\nslow = [{listed}]"}])
 
 
+def _member_check() -> dict | None:
+    """``[member] hub`` and the stored join (``member/state.py``): which hub, whether the two agree, the
+    groups refused, what the running link client last saw. ``None`` when neither is there."""
+    from ..hub.store import StoreError
+    from ..member import store_from_config
+    title = "Member of a hub"
+    hub = config.value("member.hub")
+    store = store_from_config()
+    try:
+        joined = store.load()
+    except (OSError, StoreError) as e:
+        return _check("member", title, "warn", f"the stored join cannot be read ({e}): no link runs",
+                      steps=[{"text": "Leave and join again with a new invite", "cmd": "panescope leave"}])
+    if hub is None and joined is None:
+        return None
+    if joined is None:
+        return _check("member", title, "warn", f"[member] hub is {hub}, but this machine has not joined it: no "
+                      "link runs", steps=[{"text": "On the hub, make an invite; then run here the line it prints",
+                                           "cmd": "panescope hub invite NAME"}])
+    if hub != joined.hub:
+        return _check("member", title, "warn", f"joined {joined.hub} as {joined.name}, but [member] hub is "
+                      f"{hub or 'not set'}: no link runs",
+                      steps=[{"text": "Name that hub in panescope.toml, then restart the panel",
+                              "cmd": f'[member]\nhub = "{joined.hub}"'},
+                             {"text": "Or leave it", "cmd": "panescope leave"}])
+    refuse = config.value("member.refuse")
+    bits = [f"{joined.hub} as {joined.name}",
+            "TLS verified against the hub's own CA" if joined.ca else "TLS verified by the system's trust",
+            "refuses " + ", ".join(refuse) if refuse else "refuses no group"]
+    st = store.status()
+    if st and isinstance(st.get("at"), int):
+        when = dt.datetime.fromtimestamp(st["at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        bits.append(f"the panel's link was last {st.get('state')} ({when}"
+                    + (f": {st['detail']})" if st.get("detail") else ")"))
+    if st and st.get("state") == "offline":
+        return _check("member", title, "warn", "; ".join(bits),
+                      steps=[{"text": "The hub may be down or have removed this machine; the panel keeps trying, "
+                                      "waiting longer each time (at most 5 minutes)"}])
+    return _check("member", title, "ok", "; ".join(bits))
+
+
 def _service_checks() -> list[dict]:
     from .service import doctor_checks  # same code as `panescope service status`
     return doctor_checks()
@@ -497,6 +540,9 @@ def collect() -> dict:
         slow = _slow_drives_check()
         if slow is not None:
             checks.append(slow)
+        member = _member_check()
+        if member is not None:
+            checks.append(member)
     checks += _service_checks()
     path, _ = config.config_path()
     return {"version": __version__, "config": str(path),

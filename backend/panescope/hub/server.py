@@ -15,7 +15,8 @@ fingerprint in the invite and stores it) and the hub's version.
 ``/hub/link`` (websocket): the member's link. After the two-sided handshake (``handshake.py``; a key
 the list does not hold is refused, so a removed machine's old key is refused) the hub keeps the
 ``Link`` in the registry until it closes. Its messages are capped before the handshake
-(``wscap``) and again by the handshake and the frames themselves.
+(``wscap``; a websocket whose scope lacks the cap's mark is refused before accept) and again by the
+handshake and the frames themselves.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.requests import ClientDisconnect
 
-from .. import __version__, config
+from .. import __version__, config, wscap
 from ..security import HUB_JOIN as JOIN_PATH, HUB_LINK as LINK_PATH  # one source for the gate and the routes
 from . import handshake as hs
 from . import invite as inv
@@ -189,6 +190,11 @@ async def link(ws: WebSocket):
     hub = _hub(ws)
     if hub is None:
         await ws.close(code=CLOSE_POLICY)      # before accept: the client sees 403
+        return
+    if not wscap.in_force(ws.scope):
+        log.error("hub: a link refused: the server runs without panescope's websocket message cap "
+                  "(start it with `panescope serve`)")
+        await ws.close(code=CLOSE_POLICY)
         return
     await ws.accept()
     t = StarletteTransport(ws)

@@ -478,6 +478,43 @@ def test_a_frame_claiming_64_mib_is_cut_at_its_header(cls, capped):
     asyncio.run(asyncio.wait_for(go(), 30))
 
 
+@pytest.mark.parametrize("cls", _uncapped(), ids=lambda c: c.__name__)
+def test_the_link_route_refuses_a_server_without_the_cap(app, cls):
+    """``uvicorn panescope.main:app`` (uvicorn's own websocket class, no cap): the link route refuses before
+    accept, so no stranger can make it buffer a message of the server's size; the capped class marks the scope."""
+    key, hub_key = joined(app)
+
+    async def go():
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="critical",
+                                               lifespan="off", ws=cls, ws_max_size=serve.WS_MAX_SIZE))
+        task = asyncio.ensure_future(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.01)
+        try:
+            from websockets.exceptions import InvalidStatus
+            with pytest.raises(InvalidStatus) as e:
+                async with connect(f"ws://127.0.0.1:{port}/hub/link", max_size=MAX_FRAME,
+                                   additional_headers=dict(SECRET_ONLY)):
+                    pass
+            assert e.value.response.status_code == 403
+        finally:
+            server.should_exit = True
+            await task
+        async with Loop(app) as srv:                                  # the capped class: the link works
+            async with connect(srv.url, max_size=MAX_FRAME, additional_headers=dict(SECRET_ONLY)) as conn:
+                await member_handshake(WebsocketsTransport(conn), key=key, hub_key=hub_key, version="0.2.0")
+    asyncio.run(asyncio.wait_for(go(), 30))
+
+
+def test_in_force_reads_only_the_mark():
+    assert wscap.in_force({"path": "/hub/link", "extensions": {wscap.MARK: MAX_FRAME}})
+    assert not wscap.in_force({"path": "/hub/link", "extensions": {}})
+    assert not wscap.in_force({"path": "/hub/link", "extensions": {wscap.MARK: 16 * 1024 * 1024}})
+    assert not wscap.in_force({"path": "/hub/link"})
+    assert not wscap.in_force({"path": "/ws/echo", "extensions": {wscap.MARK: MAX_FRAME}})
+
+
 def test_cap_for_reads_the_request_line_as_uvicorn_does():
     assert wscap.cap_for(b"GET /hub/link HTTP/1.1\r\nHost: x\r\n") == MAX_FRAME
     assert wscap.cap_for(b"GET /hub/%6c%69nk?x HTTP/1.1\r\n") == MAX_FRAME

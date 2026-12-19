@@ -78,6 +78,10 @@ secret in proxy mode, TLS in standalone, a credential that comes along must pass
 (it is never used), no header only a browser sends, JSON for the join. Every other path, method and
 websocket is judged as on an instance without the role (``_open_route``).
 
+A member (``[member] hub``, off by default) also takes requests from its hub over the link it dialled
+out; they enter the app through ``enter_from_link``, never through this gate and never by a header,
+with the hub's name plus the identity the hub checked, after the member's own switches.
+
 Implemented as a pure ASGI middleware so it covers websockets too (Starlette's
 BaseHTTPMiddleware does not see websocket scopes).
 """
@@ -541,6 +545,75 @@ class GateMiddleware:
         if kind == "http":
             audit_log.info("%s %s %s", OPEN_IDENTITY["identity"], scope.get("method"), path)
         await self.app(scope, receive, send)
+
+
+# -- a request that arrives over a member's link ----------------------------------------------
+# A member (``[member] hub``) takes requests from its hub over the one websocket it dialled out
+# (``member/client.py``). They never pass through ``GateMiddleware``: no header and no address can
+# make a request one of these. The link's handshake proved the hub's stored key; the hub checked the
+# browser's login and its Origin. ``member/serve.py`` builds the scope from the stream's OPEN header
+# and hands it here; the app's own stack beneath the gate serves it (``beneath_gate``).
+
+LINK_AUTH = "hub"
+# The identity the hub vouches for: an email (Google) or ``cert:<device>``.
+LINK_IDENTITY_RE = re.compile(r"[A-Za-z0-9._%+@:\-]{1,256}")
+LINK_HUB_RE = re.compile(r"[A-Za-z0-9.\-\[\]:]{1,262}")   # the hub's host[:port], from the stored join
+
+
+def link_identity(hub: str, identity: str) -> str:
+    """How the member records a request from its hub: ``hub:<host[:port]>/<identity>``."""
+    return f"hub:{hub}/{identity}"
+
+
+async def enter_from_link(app, scope: Scope, receive: Receive, send: Send, *, hub: str,
+                          identity: str, refuse) -> None:
+    """Serve one request or websocket from the hub with ``app`` (the application: its stack beneath
+    the gate runs it, ``beneath_gate``). First, before anything of the app runs: the route's group
+    (``member/groups.py``) must be served over the link and not in ``refuse`` (the member's own
+    ``[member] refuse``), whatever the hub sent; else 403 (a websocket is closed before accept).
+    Then the request carries ``link_identity(hub, identity)`` (auth ``hub``, full scope) and a
+    mutation is audited with it, as the gate does for its own requests."""
+    inner = beneath_gate(app)
+    from .member import groups
+    kind = scope["type"]
+    method = "WS" if kind == "websocket" else _method(scope)
+    path = scope.get("path", "")
+    group = groups.classify(method, path)
+    if not (LINK_IDENTITY_RE.fullmatch(identity or "") and LINK_HUB_RE.fullmatch(hub or "")):
+        why = "unreadable identity"
+    elif group is None:
+        why = "no such route"
+    elif group == groups.NEVER:
+        why = "not served over the link: open this machine's own panel"
+    elif group != groups.ALWAYS and group in refuse:
+        why = f"switched off on this machine ({group})"
+    else:
+        why = None
+    who = "hub:?" if why == "unreadable identity" else link_identity(hub, identity)
+    if why is not None:
+        log.warning("reject link %s %s from %s: %s", method, path, who, why)
+        if kind == "http":
+            await _plain(send, 403, why)
+        else:
+            await receive()  # websocket.connect
+            await send({"type": "websocket.close", "code": WS_POLICY_VIOLATION})
+        return
+    scope["state"] = {"identity": who, "auth": LINK_AUTH, "scope": SCOPE_FULL}
+    scope["app"] = app
+    if kind == "http" and _mutating(scope):
+        audit_log.info("%s %s %s", who, scope.get("method"), path)
+    await inner(scope, receive, send)
+
+
+def beneath_gate(app) -> ASGIApp:
+    """The ASGI app ``GateMiddleware`` wraps in ``app``'s built middleware stack (what a request
+    from the link is served by); ``RuntimeError`` when there is none."""
+    node, seen = getattr(app, "middleware_stack", None), 0
+    while node is not None and seen < 32:
+        if isinstance(node, GateMiddleware):
+            return node.app
+        node, seen = getattr(node, "app", None), seen + 1
+    raise RuntimeError("no GateMiddleware in the app's middleware stack")
 
 
 def _method(scope: Scope) -> str:

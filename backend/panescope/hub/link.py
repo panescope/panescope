@@ -79,6 +79,14 @@ class Stream:
         self.local_end = False           # we sent END
         self.remote_end = False          # the peer sent END
         self.error: StreamReset | None = None
+        self._over = asyncio.Event()     # set once reset (by either side, or the link's end)
+
+    async def wait_reset(self) -> StreamReset:
+        """Return once the stream is reset (by the peer, by us or by the link's end). The library
+        never cancels a handler for a reset: a handler that must stop at once waits on this."""
+        await self._over.wait()
+        assert self.error is not None
+        return self.error
 
     # --- reading ---------------------------------------------------------------------
 
@@ -169,6 +177,7 @@ class Stream:
         self._inbox.clear()                  # nothing more reaches the reader after a reset
         self._readable.set()
         self._sendable.set()
+        self._over.set()
 
     def _data(self, payload: bytes) -> None:
         if self.remote_end:

@@ -17,6 +17,7 @@ from .code.proxy import CodeProxy
 from .routers import code as code_routes
 from .routers import decisions as decisions_routes
 from .hub import server as hub_server
+from . import member
 from .routers import core, procs, sessions, storage, term
 from .routers import system as system_routes
 from .routers import files as files_routes
@@ -53,6 +54,7 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     app.include_router(code_routes.api)  # /api/code (D83); its lifespan runs the idle-stop loop (D79)
     app.include_router(decisions_routes.api)  # /api/decisions, no lifespan
     app.include_router(hub_server.api)  # /hub/join, /hub/link (404 without the role); its lifespan runs the removal watcher
+    app.include_router(member.api)  # no routes; with [member] hub its lifespan runs the link client to the hub
     app.state.code_proxy = CodeProxy(get_code_manager(app))
     app.mount("/code", app.state.code_proxy)  # VS Code reverse proxy (D77)
     from .web import make_router, spa_dir

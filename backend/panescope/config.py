@@ -145,6 +145,30 @@ def _folder(v: Any, key: str) -> str | None:
         raise ConfigError(str(e)) from None
 
 
+def _hub_origin(v: Any, key: str) -> str | None:
+    """The hub a member links to: an ``https://`` origin (an invite's form, ``hub/invite.py``)."""
+    s = _str(v, key).rstrip("/")
+    if not s:
+        return None
+    from .hub.invite import ORIGIN_RE
+    m = ORIGIN_RE.fullmatch(s)
+    if m is None or (m.group(2) and not 1 <= int(m.group(2)[1:]) <= 65535):
+        raise ConfigError(f"{key}: must be the hub's https:// address, like https://hub.example.org")
+    return s
+
+
+# The groups a member may refuse over its link (``member/groups.py``, which checks it matches).
+REFUSE_GROUPS = ("sessions", "file-writes", "system-actions", "code")
+
+
+def _refuse(v: Any, key: str) -> list[str]:
+    out = _str_list(v, key)
+    for g in out:
+        if g not in REFUSE_GROUPS:
+            raise ConfigError(f"{key}: unknown group {g!r} (the groups: {', '.join(REFUSE_GROUPS)})")
+    return sorted(set(out))
+
+
 AUTH_MODES = ("proxy", "standalone")
 
 
@@ -240,6 +264,10 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "decisions.max_open_per_machine": (None, _int(1, 10_000), 50),
     # this instance is a hub: other machines join it with an invite and keep a link open (panescope/hub)
     "hub.enabled": (None, _bool, False),
+    # this instance is a member of the hub at this https:// address (joined with `panescope join`)
+    "member.hub": (None, _hub_origin, None),
+    # groups this member refuses over its link, whatever its hub sends (member/groups.py)
+    "member.refuse": (None, _refuse, []),
 }
 
 

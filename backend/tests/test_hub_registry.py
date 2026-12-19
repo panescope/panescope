@@ -148,6 +148,19 @@ def test_the_watcher_closes_everything_when_the_list_breaks(tmp_path):
         (store.root / st.MACHINES).write_text("broken")
         await reg.sweep()
         assert hub.closed and reg.get("labbox") is None
+        assert hub.close_reason == (CLOSE_GONE, rg.UNREADABLE)   # not "removed": the member keeps its keys
+    asyncio.run(go())
+
+
+def test_a_real_removal_says_removed(tmp_path):
+    async def go():
+        store, m = await _setup(tmp_path)
+        reg = rg.Registry(store, "0.2.0")
+        hub, _ = _link()
+        await reg.attach(m, "0.2.0", hub)
+        st.HubStore(store.root).remove("labbox")
+        await reg.sweep()
+        assert hub.close_reason == (CLOSE_GONE, rg.REMOVED) == (CLOSE_GONE, "removed")
     asyncio.run(go())
 
 

@@ -1,6 +1,7 @@
 """The ``panescope`` command (P32, P33): ``version``, ``init``, ``serve``, ``doctor``,
 ``service``, ``cert``, ``code install`` (VS Code from Microsoft), ``decide`` (the decision page), ``memory-helper`` (the root commands of the
-memory helper), ``hub`` (invite, list and remove the machines of a hub).
+memory helper), ``hub`` (invite, list and remove the machines of a hub), ``join`` and ``leave`` (this
+instance as a member of a hub).
 
 argparse only (no new dependency). Each subcommand lives in its own module and is
 imported when it runs, so ``panescope version`` never reads the config.
@@ -72,6 +73,9 @@ def build_parser() -> argparse.ArgumentParser:
     decide.add_arguments(sub.add_parser("decide", help="post questions to the decision page and read the answers"))
     from . import hub  # its options only
     hub.add_arguments(sub.add_parser("hub", help="this instance as a hub: invite, list and remove machines"))
+    p = sub.add_parser("join", help="make this machine a member of a hub, with the invite the hub printed")
+    p.add_argument("invite", help="the invite (one line, from `panescope hub invite NAME` on the hub)")
+    sub.add_parser("leave", help="stop being a member of the hub: delete this machine's link keys")
     return ap
 
 
@@ -98,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "hub":
         from . import hub
         return hub.run(args)
+    if args.cmd in ("join", "leave"):
+        from . import member
+        return member.run_join(args.invite) if args.cmd == "join" else member.run_leave()
     if args.cmd == "memory-helper":
         from . import memory
         return memory.run(remove=args.remove)

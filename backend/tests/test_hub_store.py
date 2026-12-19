@@ -127,6 +127,31 @@ def test_key_is_made_once_with_mode_0600(store):
     assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
 
 
+def test_the_key_file_appears_whole_and_is_never_replaced(store):
+    dfd = st.open_dir(store.root, create=True)
+    try:
+        assert st.create_file(dfd, st.KEY, b"first") is True
+        assert st.create_file(dfd, st.KEY, b"second") is False         # the other process's key stays
+    finally:
+        os.close(dfd)
+    assert (store.root / st.KEY).read_bytes() == b"first"
+    assert stat.S_IMODE((store.root / st.KEY).stat().st_mode) == 0o600
+    assert sorted(os.listdir(store.root)) == [st.KEY]                   # no temp file left behind
+
+
+def test_two_processes_making_the_key_agree(tmp_path):
+    keys, root = [], tmp_path / "hub"
+
+    def make():
+        keys.append(hs.public_raw(st.HubStore(root).key()))
+    threads = [threading.Thread(target=make) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(set(keys)) == 1 and sorted(os.listdir(root)) == [st.KEY]
+
+
 def test_a_folder_others_can_read_is_refused(store):
     store.key()
     os.chmod(store.root, 0o755)
@@ -213,6 +238,30 @@ def test_a_key_joins_once(store):
     with pytest.raises(st.Conflict):
         store.join(code, k, "0.2.0")
     with pytest.raises(st.InviteRefused):                      # the code was spent on the attempt
+        store.join(code, key(), "0.2.0")
+
+
+def test_an_invite_is_spent_by_a_join_that_ends_in_a_name_conflict(store):
+    code = store.invite("labbox")
+    dfd = st.open_dir(store.root, create=False)                         # the name taken meanwhile
+    try:
+        store._save_machines(dfd, [st.Machine("labbox", key(), 1)])
+    finally:
+        os.close(dfd)
+    with pytest.raises(st.Conflict, match="already a machine"):
+        store.join(code, key(), "0.2.0")
+    assert store.invites() == []
+    with pytest.raises(st.InviteRefused):                               # spent on the attempt
+        store.join(code, key(), "0.2.0")
+
+
+def test_an_invite_is_spent_by_a_join_that_finds_the_list_full(store, monkeypatch):
+    monkeypatch.setattr(st, "MAX_MACHINES", 1)
+    store.join(store.invite("one"), key(), "0.2.0")
+    code = store.invite("two")
+    with pytest.raises(st.Conflict, match="machines already"):
+        store.join(code, key(), "0.2.0")
+    with pytest.raises(st.InviteRefused):
         store.join(code, key(), "0.2.0")
 
 

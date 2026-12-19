@@ -2,7 +2,8 @@
 
 Everything lives in ``<state>/hub/`` (``0700``, owned by this user, never a symlink)::
 
-    key.pem        the hub's Ed25519 link key (0600), made the first time it is needed
+    key.pem        the hub's Ed25519 link key (0600), made the first time it is needed: written and
+                   fsync'ed under a temp name, then linked into place unless one is there already
     machines.json  {"v": 1, "machines": [{"name", "key", "added", "last_seen", "version"}]}
     invites.json   {"v": 1, "invites": [{"name", "hash", "expires"}]}
     .lock          flock'ed around every read-modify-write
@@ -119,6 +120,100 @@ def _int(v, what: str) -> int:
     return v
 
 
+# --- a private folder and its files (also the member's store, ``member/state.py``) --------
+
+def open_dir(root: Path, create: bool) -> int | None:
+    """An fd of ``root`` (0700, this user's, never a symlink), or None when it does not exist and
+    ``create`` is false; ``StoreError`` for a folder that cannot be used."""
+    root = Path(root)
+    if create:
+        root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(root, 0o700)
+    try:
+        fd = os.open(root, _DIR_FLAGS)
+    except FileNotFoundError:
+        if create:
+            raise
+        return None
+    except OSError as e:
+        raise StoreError(f"{root} is not a directory (symlinks are refused): {e.strerror}") from None
+    st = os.fstat(fd)
+    if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        os.close(fd)
+        raise StoreError(f"{root} must be owned by this user with mode 0700")
+    return fd
+
+
+def read_file(dfd: int, name: str) -> tuple[tuple, bytes] | None:
+    """((dev, inode, size, mtime), bytes) of a regular file of this user, or None when missing."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise StoreError(f"{name}: {e.strerror} (symlinks are refused)") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise StoreError(f"{name} is not a regular file of this user")
+        data = os.read(fd, MAX_FILE + 1)
+        if len(data) > MAX_FILE:
+            raise StoreError(f"{name} is larger than {MAX_FILE} bytes")
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns), data
+    finally:
+        os.close(fd)
+
+
+def _temp(dfd: int, name: str, data: bytes) -> str:
+    """A temp file beside ``name`` holding ``data`` (0600, fsync'ed); its name."""
+    tmp = f".{name}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=dfd)
+        raise
+    return tmp
+
+
+def write_file(dfd: int, name: str, data: bytes) -> None:
+    """Replace ``name`` atomically: a reader sees the old file or the new one, never part of one."""
+    tmp = _temp(dfd, name, data)
+    try:
+        os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=dfd)
+        raise
+    with contextlib.suppress(OSError):
+        os.fsync(dfd)
+
+
+def create_file(dfd: int, name: str, data: bytes) -> bool:
+    """Put ``name`` in place with ``data`` unless it exists (False then). The data is written and
+    fsync'ed under a temp name and linked into place, so no reader ever sees an empty file."""
+    tmp = _temp(dfd, name, data)
+    try:
+        os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+    except FileExistsError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=dfd)
+    with contextlib.suppress(OSError):
+        os.fsync(dfd)
+    return True
+
+
 class HubStore:
     def __init__(self, root: Path, now: Callable[[], float] = time.time) -> None:
         self.root = Path(root)
@@ -128,64 +223,10 @@ class HubStore:
     # --- the folder and its files ----------------------------------------------------
 
     def _dir(self, create: bool) -> int | None:
-        """An fd of the folder, or None when it does not exist and ``create`` is false."""
-        if create:
-            self.root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(self.root, 0o700)
-        try:
-            fd = os.open(self.root, _DIR_FLAGS)
-        except FileNotFoundError:
-            if create:
-                raise
-            return None
-        except OSError as e:
-            raise StoreError(f"{self.root} is not a directory (symlinks are refused): {e.strerror}") from None
-        st = os.fstat(fd)
-        if st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
-            os.close(fd)
-            raise StoreError(f"{self.root} must be owned by this user with mode 0700")
-        return fd
+        return open_dir(self.root, create)
 
-    @staticmethod
-    def _read(dfd: int, name: str) -> tuple[tuple, bytes] | None:
-        try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
-        except FileNotFoundError:
-            return None
-        except OSError as e:
-            raise StoreError(f"{name}: {e.strerror} (symlinks are refused)") from None
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-                raise StoreError(f"{name} is not a regular file of this user")
-            data = os.read(fd, MAX_FILE + 1)
-            if len(data) > MAX_FILE:
-                raise StoreError(f"{name} is larger than {MAX_FILE} bytes")
-            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns), data
-        finally:
-            os.close(fd)
-
-    @staticmethod
-    def _write(dfd: int, name: str, data: bytes) -> None:
-        tmp = f".{name}.{secrets.token_hex(6)}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
-        try:
-            try:
-                os.fchmod(fd, 0o600)
-                view = memoryview(data)
-                while view:
-                    view = view[os.write(fd, view):]
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=dfd)
-            raise
-        with contextlib.suppress(OSError):
-            os.fsync(dfd)
+    _read = staticmethod(read_file)
+    _write = staticmethod(write_file)
 
     @contextlib.contextmanager
     def _locked(self):
@@ -209,19 +250,9 @@ class HubStore:
             got = self._read(dfd, KEY)
             if got is None:
                 pem = hs.private_pem(hs.generate())
-                try:
-                    fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                 0o600, dir_fd=dfd)
-                except FileExistsError:                   # made by the other process meanwhile
-                    got = self._read(dfd, KEY)
-                else:
-                    try:
-                        os.fchmod(fd, 0o600)
-                        os.write(fd, pem)
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
+                if create_file(dfd, KEY, pem):
                     return hs.load_private(pem)
+                got = self._read(dfd, KEY)                # made by the other process meanwhile
             if got is None:
                 raise StoreError(f"{KEY} vanished")
             try:

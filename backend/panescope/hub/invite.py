@@ -21,7 +21,7 @@ MAX_LEN = 1024
 _CODE = re.compile(r"[A-Za-z0-9_\-]{32,128}")
 _FP = re.compile(r"sha256:[A-Za-z0-9_\-]{43}")
 # an https origin: a host name or IP literal and an optional port, nothing after it
-_ORIGIN = re.compile(r"https://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]{1,253})(:[0-9]{1,5})?")
+ORIGIN_RE = _ORIGIN = re.compile(r"https://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]{1,253})(:[0-9]{1,5})?")
 
 
 @dataclass(frozen=True)

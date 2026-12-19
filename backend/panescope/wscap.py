@@ -10,7 +10,9 @@ buffer's limit when the request is handled, before any message event. A frame wh
 is larger is refused at the header (close 1009), so its body is never buffered. The path is computed
 as uvicorn computes ``scope["path"]`` (``root_path`` + the percent-decoded target), and once the
 scope exists each class checks it again: a capped path without its cap closes the connection (fail
-closed). A request line that cannot be read gets the smallest cap.
+closed). A request line that cannot be read gets the smallest cap. With its cap in force each class
+marks the scope (``MARK``), and the link route refuses a websocket without the mark (``in_force``), so a
+server started without these classes cannot take a link.
 
 ``tls.py`` builds its websocket classes on these; ``serve`` passes ``ws_class()`` in proxy mode on a
 hub (without the role, proxy mode keeps uvicorn's own class). They
@@ -26,6 +28,25 @@ from .hub.frames import MAX_FRAME
 from .security import HUB_LINK as LINK_PATH  # one source for the gate, the route and the cap
 CAPS = {LINK_PATH: MAX_FRAME}
 SMALLEST = min(CAPS.values())
+# Set in the scope's extensions by the classes here, on a capped path once its cap is in force. A route
+# in ``CAPS`` refuses a websocket without it (``in_force``): a server started without these classes
+# (plain ``uvicorn panescope.main:app``) would buffer a whole message of its own size.
+MARK = "panescope.ws_cap"
+
+
+def in_force(scope) -> bool:
+    """Whether this websocket's message cap is the one ``CAPS`` gives its path."""
+    want = CAPS.get(scope.get("path", ""))
+    ext = scope.get("extensions")
+    return want is not None and isinstance(ext, dict) and ext.get(MARK) == want
+
+
+def _mark(proto, cap: int) -> None:
+    scope = proto.scope
+    ext = scope.get("extensions")
+    if not isinstance(ext, dict):
+        ext = scope["extensions"] = {}
+    ext[MARK] = cap
 
 
 def cap_for(first: bytes, root_path: str = "") -> int | None:
@@ -68,6 +89,8 @@ else:
             want = CAPS.get(_scope_path(self) or "")
             if want is not None and self.conn.max_message_size != want:  # pragma: no cover - belt and braces
                 self.transport.close()
+            elif want is not None:
+                _mark(self, want)
 
     CAPPED_SANSIO = CappedSansIOProtocol
 
@@ -82,6 +105,7 @@ else:
             want = CAPS.get(_scope_path(self) or "")
             if want is not None:
                 self.buffer.max_length = want
+                _mark(self, want)
 
     CAPPED_WSPROTO = CappedWSProtocol
 
