@@ -146,7 +146,7 @@ def _folder(v: Any, key: str) -> str | None:
 
 
 def _hub_origin(v: Any, key: str) -> str | None:
-    """The hub a member links to: an ``https://`` origin (an invite's form, ``hub/invite.py``)."""
+    """The one hub a member may link to (a pin): an ``https://`` origin (an invite's form, ``hub/invite.py``)."""
     s = _str(v, key).rstrip("/")
     if not s:
         return None
@@ -264,7 +264,8 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "decisions.max_open_per_machine": (None, _int(1, 10_000), 50),
     # this instance is a hub: other machines join it with an invite and keep a link open (panescope/hub)
     "hub.enabled": (None, _bool, False),
-    # this instance is a member of the hub at this https:// address (joined with `panescope join`)
+    # optional pin: only a join for the hub at this https:// address links (the join made with
+    # `panescope join` is what makes this instance a member; member/__init__.py)
     "member.hub": (None, _hub_origin, None),
     # groups this member refuses over its link, whatever its hub sends (member/groups.py)
     "member.refuse": (None, _refuse, []),

@@ -141,18 +141,33 @@ def cfg(tmp_path, monkeypatch):
 
 def test_the_join_command(cfg, monkeypatch, store):
     real = mj.join
-    monkeypatch.setattr(mj, "join", lambda text, s: real(text, s, transport=hub()))
+    monkeypatch.setattr(mj, "join", lambda text, s, pin: real(text, s, pin=pin, transport=hub()))
     out, err = io.StringIO(), io.StringIO()
     assert cli_member.run_join(invite(), out, err) == 0
     assert "Joined the hub https://hub.example.org as labbox" in out.getvalue()
-    assert '[member]\n    hub = "https://hub.example.org"' in out.getvalue()
+    assert "links to it within a second or two" in out.getvalue() and "no restart" in out.getvalue()
+    assert "[member]" not in out.getvalue() and err.getvalue() == ""         # nothing to paste, nothing to restart
     out, err = io.StringIO(), io.StringIO()
     assert cli_member.run_join(invite(), out, err) == 1 and "run `panescope leave` first" in err.getvalue()
 
 
+def test_the_join_command_refuses_an_invite_for_another_hub_than_the_pin(cfg, monkeypatch, store):
+    cfg('[member]\nhub = "https://other.example.org"\n')
+    seen = []
+    real = mj.join
+    monkeypatch.setattr(mj, "join", lambda text, s, pin: real(text, s, pin=pin, transport=hub(seen=seen)))
+    err = io.StringIO()
+    assert cli_member.run_join(invite(), io.StringIO(), err) == 1
+    assert "this invite is for https://hub.example.org, but [member] hub in panescope.toml is " \
+        "https://other.example.org: nothing was sent and the invite still works" in err.getvalue()
+    assert seen == [] and store.load() is None
+    cfg(f'[member]\nhub = "{HUB}"\n')                                         # a pin that agrees
+    assert cli_member.run_join(invite(), io.StringIO(), io.StringIO()) == 0 and len(seen) == 1
+
+
 def test_the_join_command_with_a_used_invite(cfg, monkeypatch):
     real = mj.join
-    monkeypatch.setattr(mj, "join", lambda text, s: real(text, s, transport=hub(403)))
+    monkeypatch.setattr(mj, "join", lambda text, s, pin: real(text, s, pin=pin, transport=hub(403)))
     err = io.StringIO()
     assert cli_member.run_join(invite(), io.StringIO(), err) == 1
     assert err.getvalue().startswith("panescope join: the hub refused the invite")
@@ -163,6 +178,7 @@ def test_the_leave_command(cfg, store):
     out = io.StringIO()
     assert cli_member.run_leave(out, io.StringIO()) == 0
     assert "the keys are deleted" in out.getvalue() and "panescope hub remove labbox" in out.getvalue()
+    assert "[member] hub" not in out.getvalue()
     err = io.StringIO()
     assert cli_member.run_leave(io.StringIO(), err) == 1 and "not a member" in err.getvalue()
 
@@ -180,15 +196,50 @@ def test_doctor_says_nothing_without_the_role(cfg):
 def test_doctor_lines(cfg, store):
     cfg(f'[member]\nhub = "{HUB}"\n')
     c = doctor._member_check()
-    assert c["status"] == "warn" and "has not joined" in c["detail"]
+    assert c["status"] == "warn" and "has not joined a hub" in c["detail"]
     mj.join(invite(), store, transport=hub())
     c = doctor._member_check()
-    assert c["status"] == "ok" and "as labbox" in c["detail"] and "system's trust" in c["detail"]
+    assert c["status"] == "ok" and "as labbox (pinned by [member] hub)" in c["detail"] \
+        and "system's trust" in c["detail"]
+    cfg()                                                                     # no pin: the join alone
+    c = doctor._member_check()
+    assert c["status"] == "ok" and "as labbox;" in c["detail"] and "pinned" not in c["detail"]
+    store.write_status("pinned", "x")
+    c = doctor._member_check()
+    assert c["status"] == "warn" and "restart" in c["steps"][0]["text"]
+    cfg(f'[member]\nhub = "{HUB}"\n')
     store.write_status("offline", "connect failed: refused")
     c = doctor._member_check()
     assert c["status"] == "warn" and "connect failed" in c["detail"]
     cfg(f'[member]\nhub = "https://other.example.org"\nrefuse = ["sessions"]\n')
     c = doctor._member_check()
-    assert c["status"] == "warn" and "no link runs" in c["detail"]
+    assert c["status"] == "warn" and "(joined as labbox)" in c["detail"]
+    assert "[member] hub in panescope.toml is https://other.example.org, but this machine joined " \
+        "https://hub.example.org: no link runs" in c["detail"] and "Remove [member] hub" in c["steps"][0]["text"]
     cfg(f'[member]\nhub = "{HUB}"\nrefuse = ["sessions", "code"]\n')
     assert "refuses code, sessions" in doctor._member_check()["detail"]
+
+
+def test_leave_notes_a_pin_that_stays(cfg, store):
+    cfg(f'[member]\nhub = "{HUB}"\nrefuse = ["code"]\n')
+    mj.join(invite(), store, transport=hub())
+    out = io.StringIO()
+    assert cli_member.run_leave(out, io.StringIO()) == 0
+    assert "[member] hub in panescope.toml still names https://hub.example.org" in out.getvalue()
+
+
+def test_the_state_folder_is_this_users_alone(store, tmp_path):
+    """A join is stored by this user only: the folder 0700 and this user's, never a symlink; one that others
+    could write is refused, so nobody else can plant or replace a join."""
+    mj.join(invite(), store, transport=hub())
+    mj.leave(store)
+    os.chmod(store.root, 0o770)
+    with pytest.raises(StoreError, match="0700"):
+        mj.join(invite(), store, transport=hub())
+    with pytest.raises(StoreError, match="0700"):
+        store.has_join()
+    os.chmod(store.root, 0o700)
+    os.rename(store.root, tmp_path / "real")
+    os.symlink(tmp_path / "real", store.root)
+    with pytest.raises(StoreError, match="symlink"):
+        mj.join(invite(), store, transport=hub())

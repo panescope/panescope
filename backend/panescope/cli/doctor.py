@@ -17,8 +17,8 @@ then the P21 probes worded as the UI's missing-dependency cards (P24, catalog
 ``panescope.deps``; after a working tmux, whether each server's version can be checked), the memory actions
 (off, on but the helper is missing, ready; an installed helper that differs or that someone other than root could
 change), the drives marked as slow and each network mount that is not (only when there is one; from the mount
-table, never touching a drive), a member's hub (only with ``[member] hub`` or a stored join: which hub,
-whether the config and the join agree, the groups refused, what the link client last saw), then the user
+table, never touching a drive), a member's hub (only with a stored join or ``[member] hub``: which hub,
+whether the optional pin lets the join link, the groups refused, what the link client last saw), then the user
 unit and linger (``panescope.cli.service``).
 
 Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
@@ -482,10 +482,12 @@ def _slow_drives_check() -> dict | None:
 
 
 def _member_check() -> dict | None:
-    """``[member] hub`` and the stored join (``member/state.py``): which hub, whether the two agree, the
-    groups refused, what the running link client last saw. ``None`` when neither is there."""
+    """The stored join (``member/state.py``, what makes this machine a member) and ``[member] hub`` (an
+    optional pin): which hub, whether the pin lets it link, the groups refused, what the running link
+    client last saw. ``None`` when neither is there."""
     from ..hub.store import StoreError
     from ..member import store_from_config
+    from ..member.client import pin_mismatch
     title = "Member of a hub"
     hub = config.value("member.hub")
     store = store_from_config()
@@ -497,17 +499,18 @@ def _member_check() -> dict | None:
     if hub is None and joined is None:
         return None
     if joined is None:
-        return _check("member", title, "warn", f"[member] hub is {hub}, but this machine has not joined it: no "
-                      "link runs", steps=[{"text": "On the hub, make an invite; then run here the line it prints",
-                                           "cmd": "panescope hub invite NAME"}])
-    if hub != joined.hub:
-        return _check("member", title, "warn", f"joined {joined.hub} as {joined.name}, but [member] hub is "
-                      f"{hub or 'not set'}: no link runs",
-                      steps=[{"text": "Name that hub in panescope.toml, then restart the panel",
-                              "cmd": f'[member]\nhub = "{joined.hub}"'},
-                             {"text": "Or leave it", "cmd": "panescope leave"}])
+        return _check("member", title, "warn", f"[member] hub is {hub}, but this machine has not joined a hub: "
+                      "no link runs (the setting only pins which hub a join may be for)",
+                      steps=[{"text": "On that hub, make an invite", "cmd": "panescope hub invite NAME"},
+                             {"text": "Then run here the line it prints", "cmd": "panescope join psi1.…"}])
+    why = pin_mismatch(hub, joined.hub)
+    if why is not None:
+        return _check("member", title, "warn", f"{why} (joined as {joined.name})",
+                      steps=[{"text": "Remove [member] hub from panescope.toml (it is optional) or set it to the "
+                                      "joined hub, then restart the panel", "cmd": f'[member]\nhub = "{joined.hub}"'},
+                             {"text": "Or leave that hub", "cmd": "panescope leave"}])
     refuse = config.value("member.refuse")
-    bits = [f"{joined.hub} as {joined.name}",
+    bits = [f"{joined.hub} as {joined.name}" + (" (pinned by [member] hub)" if hub else ""),
             "TLS verified against the hub's own CA" if joined.ca else "TLS verified by the system's trust",
             "refuses " + ", ".join(refuse) if refuse else "refuses no group"]
     st = store.status()
@@ -519,6 +522,9 @@ def _member_check() -> dict | None:
         return _check("member", title, "warn", "; ".join(bits),
                       steps=[{"text": "The hub may be down or have removed this machine; the panel keeps trying, "
                                       "waiting longer each time (at most 5 minutes)"}])
+    if st and st.get("state") == "pinned":
+        return _check("member", title, "warn", "; ".join(bits),
+                      steps=[{"text": "The running panel read another [member] hub when it started: restart it"}])
     if st and st.get("state") == "removed":
         return _check("member", title, "warn", "; ".join(bits),
                       steps=[{"text": "The hub removed this machine: no link runs. Leave, then join again with a "

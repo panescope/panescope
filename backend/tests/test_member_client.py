@@ -83,7 +83,7 @@ def joined_store(tmp_path, hub_key, hub=HUB):
 
 def a_client(store, fake, app=None, **kw):
     kw = {"min_pause": 0.02, "max_pause": 0.16, "poll": 0.05, "stable": 30.0, **kw}
-    return mc.MemberClient(store, gated(app or Recorder()), hub=HUB, connect=fake.connect, **kw)
+    return mc.MemberClient(store, gated(app or Recorder()), connect=fake.connect, **kw)
 
 
 def run(coro, timeout=30):
@@ -154,12 +154,9 @@ def test_removal_deletes_the_keys_and_stops_the_client(tmp_path):
         task = asyncio.ensure_future(c.run())
         await until(lambda: fake.link is not None)
         await fake.link.close(CLOSE_GONE, REMOVED)
-        await until(lambda: c.state == "removed")
+        await until(lambda: task.done())               # the keys are gone: the client returns, dials no more
+        assert c.state == "removed" and c.attempts == 1
         assert store.load() is None and not (tmp_path / "member" / "key.pem").exists()
-        n = c.attempts
-        await asyncio.sleep(0.3)
-        assert c.attempts == n                          # it dials no more
-        task.cancel()
     run(go())
 
 
@@ -203,11 +200,11 @@ def test_an_unexpected_failure_is_logged_recorded_and_the_client_keeps_trying(tm
         c = a_client(store, fake)
         real = c._once
 
-        async def flaky(joined):
+        async def flaky(joined, stamp):
             calls.append(1)
             if len(calls) == 1:
                 raise RuntimeError("a bug")
-            return await real(joined)
+            return await real(joined, stamp)
 
         c._once = flaky
         task = asyncio.ensure_future(c.run())
@@ -263,23 +260,45 @@ def test_leave_closes_the_link_and_stops_dialling(tmp_path):
         link = fake.link
         assert mj.leave(MemberStore(tmp_path / "member"))[0] is True     # `panescope leave`, another process
         await until(lambda: link.closed, 2)
-        n = c.attempts
-        await asyncio.sleep(0.3)
-        assert c.attempts == n and store.load() is None
-        task.cancel()
+        await until(lambda: task.done(), 2)            # no join left: the client returns
+        assert c.state == "not joined" and store.load() is None and task.result() is None
+        assert not (tmp_path / "member" / "key.pem").exists()
     run(go())
 
 
-def test_a_join_for_another_hub_is_not_used(tmp_path):
+def test_a_join_for_another_hub_than_the_pin_is_not_used(tmp_path):
     fake = FakeHub(set())
     store, key = joined_store(tmp_path, hs.public_raw(fake.key), hub="https://other.example.org")
     fake.known.add(hs.public_raw(key))
 
     async def go():
-        c = a_client(store, fake)
+        c = a_client(store, fake, pin=HUB)
         task = asyncio.ensure_future(c.run())
         await asyncio.sleep(0.3)
-        assert c.attempts == 0 and c.state == "not joined"
+        assert c.attempts == 0 and c.state == "pinned" and fake.urls == []
+        st = store.status()
+        assert st["state"] == "pinned" and "[member] hub in panescope.toml is https://hub.example.org, but this " \
+            "machine joined https://other.example.org: no link runs" in st["detail"], st
+        store.clear()                                  # leave, and join the pinned hub: it links at once
+        key2 = hs.generate()
+        fake.known.add(hs.public_raw(key2))
+        store.save(key2, HUB, "labbox", hs.public_raw(fake.key), None)
+        await until(lambda: c.state == "online", 2)
+        assert fake.urls == ["wss://hub.example.org/hub/link"]
+        task.cancel()
+    run(go())
+
+
+def test_without_a_pin_the_stored_join_alone_says_where_to_link(tmp_path):
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(fake.key), hub="https://other.example.org:8765")
+    fake.known.add(hs.public_raw(key))
+
+    async def go():
+        c = a_client(store, fake)
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: c.state == "online")
+        assert fake.urls == ["wss://other.example.org:8765/hub/link"]
         task.cancel()
     run(go())
 
@@ -353,7 +372,7 @@ def test_join_and_link_over_real_tls(real_hub, tmp_path):
             assert res.joined.hub_key == hub.store.public_key()
             with pytest.raises(mj.JoinError, match="already a member"):
                 await asyncio.to_thread(mj.join, real_hub.invite("other"), store)
-            c = mc.MemberClient(store, gated(app), hub=f"https://localhost:{real_hub.port}", poll=0.05)
+            c = mc.MemberClient(store, gated(app), poll=0.05)
             ct = asyncio.ensure_future(c.run())
             await until(lambda: hub.registry.get("labbox") is not None, 10)
             async with await hub.registry.get("labbox").link.open(header(path="/api/files/list")) as s:
@@ -400,24 +419,192 @@ def test_tls_is_verified_against_the_pinned_ca(real_hub, tmp_path):
     run(go(), 60)
 
 
-def test_the_apps_lifespan_runs_the_client_only_with_the_role(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
+# --- a pause cut short, a join while dialling -----------------------------------------------
+
+def test_a_new_join_cuts_the_pause_short(tmp_path):
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(hs.generate()))   # old keys: the handshake fails
+    fake.known.add(hs.public_raw(key))
+
+    async def go():
+        c = a_client(store, fake, min_pause=30.0, max_pause=300.0)
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: c.pauses)                  # refused, now in a pause of 22.5 to 30 s
+        assert fake.links == [] and c.state == "offline"
+        store.clear()                                  # `panescope leave`, then `panescope join` again
+        key2 = hs.generate()
+        fake.known.add(hs.public_raw(key2))
+        store.save(key2, HUB, "labbox", hs.public_raw(fake.key), None)
+        t0 = time.monotonic()
+        await until(lambda: c.state == "online", 3)
+        assert time.monotonic() - t0 < 1.0 and c.woken == 1 and c.attempts == 2
+        await fake.link.close(1000, "hub restart")     # the next failure starts from the shortest pause
+        await until(lambda: len(c.pauses) == 2)
+        assert c.pauses[-1] <= 30.0
+        task.cancel()
+    run(go())
+
+
+def test_a_leave_during_the_pause_ends_the_client_at_once(tmp_path):
+    fake = FakeHub(set())
+    store, _ = joined_store(tmp_path, hs.public_raw(fake.key))        # the hub does not know this key
+
+    async def go():
+        c = a_client(store, fake, min_pause=30.0)
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: c.pauses)
+        store.clear()
+        await until(lambda: task.done(), 1)
+        assert c.state == "not joined" and c.attempts == 1
+    run(go())
+
+
+def test_a_new_join_while_dialling_drops_that_attempt(tmp_path):
+    fake = FakeHub(set())
+    store, _ = joined_store(tmp_path, hs.public_raw(fake.key), hub="https://gone.example.org")
+    dialled = []
+
+    async def connect(url, ctx):
+        dialled.append(url)
+        if "gone" in url:
+            await asyncio.sleep(3600)                  # a hub that never answers (up to the open timeout)
+        return await fake.connect(url, ctx)
+
+    async def go():
+        c = mc.MemberClient(store, gated(Recorder()), connect=connect, min_pause=0.02, max_pause=0.16, poll=0.05)
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: dialled)
+        store.clear()
+        key2 = hs.generate()
+        fake.known.add(hs.public_raw(key2))
+        store.save(key2, HUB, "labbox", hs.public_raw(fake.key), None)
+        await until(lambda: c.state == "online", 2)
+        assert dialled == ["wss://gone.example.org/hub/link", "wss://hub.example.org/hub/link"]
+        task.cancel()
+    run(go())
+
+
+def test_a_join_is_never_replaced(tmp_path):
+    from panescope.member.state import AlreadyJoined
+    store, key = joined_store(tmp_path, hs.public_raw(hs.generate()))
+    before = (tmp_path / "member" / "key.pem").read_bytes(), (tmp_path / "member" / "hub.json").read_bytes()
+    with pytest.raises(AlreadyJoined):
+        store.save(hs.generate(), "https://other.example.org", "x", hs.public_raw(hs.generate()), None)
+    assert ((tmp_path / "member" / "key.pem").read_bytes(), (tmp_path / "member" / "hub.json").read_bytes()) == before
+
+
+def test_only_the_join_command_stores_a_join():
+    """Nothing the link serves or the client runs writes a join: ``MemberStore.save`` is called from
+    ``member/join.py`` alone (the ``panescope join`` command), and the stream handler never touches the store."""
+    import ast
+    import pathlib
+    import panescope
+    root = pathlib.Path(panescope.__file__).parent
+    callers = set()
+    for f in root.rglob("*.py"):
+        if "web" in f.relative_to(root).parts:
+            continue
+        for node in ast.walk(ast.parse(f.read_text())):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "save" \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "store":
+                callers.add(str(f.relative_to(root)))
+    assert callers == {"member/join.py"}, callers
+    assert "state" not in (root / "member" / "serve.py").read_text().split("import", 1)[1].split("\n\n", 1)[0]
+
+
+# --- the app's lifespan: a stored join turns the role on --------------------------------------
+
+def _app(tmp_path, monkeypatch, extra=""):
     from panescope.main import create_app
     cfg = tmp_path / "panescope.toml"
-    cfg.write_text(f'[member]\nhub = "{HUB}"\nrefuse = ["code"]\n[paths]\nstate_dir = "{tmp_path / "s"}"\n')
+    cfg.write_text(f'{extra}[paths]\nstate_dir = "{tmp_path / "s"}"\n')
     monkeypatch.setenv("PANESCOPE_CONFIG", str(cfg))
     config.reload()
+    return create_app(Settings(SECRET, ORIGIN))
+
+
+def _wait(cond, timeout=5.0):
+    t0 = time.monotonic()
+    while not cond():
+        assert time.monotonic() - t0 < timeout, "condition not met in time"
+        time.sleep(0.02)
+
+
+HEADERS = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "a@example.org"}
+
+
+def test_without_a_join_the_lifespan_starts_no_client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from panescope.member import MemberWatch
+    dialled = []
+
+    async def connect(url, ctx):
+        dialled.append(url)
+        raise OSError("no network in this test")
+    monkeypatch.setattr(mc, "ws_connect", connect)
     try:
-        app = create_app(Settings(SECRET, ORIGIN))
+        app = _app(tmp_path, monkeypatch, '[member]\nrefuse = ["code"]\n')
         with TestClient(app) as tc:
-            c = app.state.member
-            assert isinstance(c, mc.MemberClient) and c.app is app and c.refuse == {"code"}
-            assert c.store.root == tmp_path / "s" / "member"
+            w = app.state.member_watch
+            assert isinstance(w, MemberWatch) and w.app is app and w.pin is None and w.refuse == ["code"]
+            assert w.store.root == tmp_path / "s" / "member"
+            time.sleep(1.5)                                                   # a poll or two
+            assert w.client is None and w.runs == 0 and dialled == []
+            assert not (tmp_path / "s" / "member").exists()                   # looked at, never created
+            assert tc.get("/api/health", headers=HEADERS).status_code == 200  # the panel itself as before
+    finally:
+        config.reload()
+
+
+def test_a_join_stored_while_the_panel_runs_links_without_a_restart(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    fake = FakeHub(set())
+    monkeypatch.setattr(mc, "ws_connect", lambda url, ctx: fake.connect(url, ctx))
+    try:
+        app = _app(tmp_path, monkeypatch, '[member]\nrefuse = ["code"]\n')    # no [member] hub
+        with TestClient(app):
+            w = app.state.member_watch
+            store = MemberStore(tmp_path / "s" / "member")                  # `panescope join`, another process
+            key = hs.generate()
+            fake.known.add(hs.public_raw(key))
             t0 = time.monotonic()
-            while c.state != "not joined" and time.monotonic() - t0 < 5:
-                time.sleep(0.02)
-            assert c.state == "not joined" and c.attempts == 0
-            r = tc.get("/api/health", headers={"X-Panescope-Secret": SECRET, "X-Auth-Email": "a@example.org"})
-            assert r.status_code == 200                                     # the panel itself as before
+            store.save(key, HUB, "labbox", hs.public_raw(fake.key), None)
+            _wait(lambda: w.client is not None and w.client.state == "online")
+            assert time.monotonic() - t0 < 3.0, time.monotonic() - t0
+            assert w.client.refuse == {"code"} and w.client.app is app and fake.urls == [
+                "wss://hub.example.org/hub/link"]
+            link = fake.link
+            assert mj.leave(store)[0] is True                               # `panescope leave`
+            _wait(lambda: link.closed and w.client is None)
+            assert not (tmp_path / "s" / "member" / "key.pem").exists() and w.runs == 1
+            key2 = hs.generate()                                            # and a new join, still no restart
+            fake.known.add(hs.public_raw(key2))
+            store.save(key2, HUB, "labbox", hs.public_raw(fake.key), None)
+            _wait(lambda: w.client is not None and w.client.state == "online")
+            assert w.runs == 2 and len(fake.links) == 2
+    finally:
+        config.reload()
+
+
+def test_a_panel_started_with_a_join_links_and_the_pin_is_kept(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    fake = FakeHub(set())
+    monkeypatch.setattr(mc, "ws_connect", lambda url, ctx: fake.connect(url, ctx))
+    store = MemberStore(tmp_path / "s" / "member")
+    key = hs.generate()
+    fake.known.add(hs.public_raw(key))
+    store.save(key, HUB, "labbox", hs.public_raw(fake.key), None)
+    try:
+        app = _app(tmp_path, monkeypatch, f'[member]\nhub = "{HUB}"\n')       # a pin that agrees
+        with TestClient(app):
+            w = app.state.member_watch
+            _wait(lambda: w.client is not None and w.client.state == "online")
+        app = _app(tmp_path, monkeypatch, '[member]\nhub = "https://other.example.org"\n')
+        with TestClient(app):
+            w = app.state.member_watch
+            _wait(lambda: w.client is not None and w.client.state == "pinned")
+            time.sleep(0.5)
+            assert len(fake.urls) == 1 and w.client.attempts == 0
+            assert "but this machine joined https://hub.example.org: no link runs" in store.status()["detail"]
     finally:
         config.reload()

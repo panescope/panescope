@@ -5,7 +5,11 @@ hub's TLS chain by its fingerprint (``net.fetch_ca``); make a new key; send ``{"
 "version"}`` to ``POST /hub/join`` over TLS verified against that CA or the system's trust, with no
 browser header; check that the hub's key in the answer has the invite's fingerprint; store the key,
 the hub's key, the CA and the name the hub gave (``state.py``). Nothing is stored unless every check
-passed. A machine that is already joined must leave first.
+passed. A machine that is already joined must leave first: a join never replaces another (two joins
+at once: one is stored, the other refused). With ``pin`` (``[member] hub``) an invite for another hub
+is refused before anything is sent, and the invite stays good.
+
+The stored join is what turns the member role on: a running panel links within about a second.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ from ..hub import invite as inv
 from ..hub.registry import same_minor
 from ..hub.store import NAME_RE, StoreError
 from . import net
-from .state import Joined, MemberStore
+from .state import AlreadyJoined, Joined, MemberStore
 
 TIMEOUT = 15.0
 MAX_ANSWER = 4096
@@ -77,9 +81,10 @@ def _detail(r) -> str:
     return str(d)[:200] if d else (r.text[:200] or "no detail")
 
 
-def join(text: str, store: MemberStore, *, version: str = __version__, timeout: float = TIMEOUT,
-         transport=None, fetch_ca=net.fetch_ca) -> Result:
-    """``JoinError`` (or ``StoreError``) on any failure; ``transport``: an httpx transport (tests)."""
+def join(text: str, store: MemberStore, *, pin: str | None = None, version: str = __version__,
+         timeout: float = TIMEOUT, transport=None, fetch_ca=net.fetch_ca) -> Result:
+    """``JoinError`` (or ``StoreError``) on any failure; ``pin``: ``[member] hub``; ``transport``: an
+    httpx transport (tests)."""
     import httpx
     try:
         i = inv.parse(text)
@@ -89,6 +94,10 @@ def join(text: str, store: MemberStore, *, version: str = __version__, timeout: 
     if current is not None:
         raise JoinError(f"this machine is already a member of {current.hub} (as {current.name}); "
                         "run `panescope leave` first")
+    if pin is not None and pin != i.hub:
+        raise JoinError(f"this invite is for {i.hub}, but [member] hub in panescope.toml is {pin}: nothing "
+                        f"was sent and the invite still works. Remove [member] hub (it is optional) or set it "
+                        f"to {i.hub}, then run the join again")
     ca = None
     if i.ca is not None:
         try:
@@ -108,6 +117,10 @@ def join(text: str, store: MemberStore, *, version: str = __version__, timeout: 
     name, hub_key, hub_version = _answer(r, i)
     try:
         joined = store.save(key, i.hub, name, hub_key, ca)
+    except AlreadyJoined:
+        raise JoinError(f"another join finished first on this machine; this one was not stored. The hub "
+                        f"{i.hub} may now list this machine as {name!r}: remove it there "
+                        f"(panescope hub remove {name})") from None
     except (OSError, StoreError) as e:
         raise JoinError(f"joined, but the keys cannot be stored ({e}): remove {name!r} on the hub "
                         f"(panescope hub remove {name}) and join again") from None

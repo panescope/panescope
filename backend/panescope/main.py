@@ -55,7 +55,7 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     app.include_router(code_routes.api)  # /api/code (D83); its lifespan runs the idle-stop loop (D79)
     app.include_router(decisions_routes.api)  # /api/decisions, no lifespan
     app.include_router(hub_server.api)  # /hub/join, /hub/link (404 without the role); its lifespan runs the removal watcher
-    app.include_router(member.api)  # no routes; with [member] hub its lifespan runs the link client to the hub
+    app.include_router(member.api)  # no routes; its lifespan runs the link client while a join is stored
     app.include_router(passthrough.api)  # GET /api/machines: the SPA's machine picker (this instance alone without the role)
     if app.state.hub is not None:  # /m/<name>/api/…, /m/<name>/ws/…: a hub only, so /m/… answers as before elsewhere
         passthrough.install(app.router)

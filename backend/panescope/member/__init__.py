@@ -1,12 +1,20 @@
-"""This instance as a member of a hub (``[member] hub``, off by default).
+"""This instance as a member of a hub: a stored join turns the role on; none is stored by default.
 
 ``panescope join INVITE`` (``join.py``) makes the member's key, sends its public half to the hub with
 the invite's one-time code over verified TLS, checks the hub's key against the fingerprint in the
-invite and stores both (``state.py``). With ``[member] hub`` set to that hub, the app's lifespan runs
-the link client (``client.py``): one outbound websocket, reconnected by itself. A stream the hub opens
-on it is served by the member's own app (``serve.py``) through ``security.enter_from_link``, after the
-member's switches (``[member] refuse``, ``groups.py``). ``panescope leave`` deletes the keys; the
-running client stops within a second.
+invite and stores both (``state.py``). Only that command, run by this user, stores a join. The app's
+lifespan runs a ``MemberWatch``: it looks every ``POLL`` seconds whether a join is stored (one look at
+``<state>/member``, nothing else while there is none) and, once one is, runs the link client
+(``client.py``) for as long as it stays: one outbound websocket, reconnected by itself. So a join
+links within about a second in a panel that is running, and at the start of one started later, with no
+setting and no restart. A stream the hub opens on the link is served by the member's own app
+(``serve.py``) through ``security.enter_from_link``, after the member's switches (``[member] refuse``,
+``groups.py``). ``panescope leave`` deletes the keys; the running client closes its link within about
+a second and the watch goes back to looking.
+
+``[member] hub`` is optional: a pin. When set, only a join for that hub links (``client.pin_mismatch``
+says why not); ``join`` refuses an invite for another hub before it sends anything. ``[member] refuse``
+works with or without it.
 """
 from __future__ import annotations
 
@@ -22,8 +30,11 @@ from .. import config
 
 log = logging.getLogger("panescope.member")
 
+POLL = 1.0
 
-def configured_hub() -> str | None:
+
+def pinned_hub() -> str | None:
+    """``[member] hub``: the one hub this machine may link to, or None (any hub it joined)."""
     return config.value("member.hub")
 
 
@@ -32,24 +43,61 @@ def store_from_config():
     return MemberStore(Path(config.state_dir()) / "member")
 
 
-def client_for(app):
-    """The link client for ``app``, or None without the role."""
-    hub = configured_hub()
-    if not hub:
-        return None
+class MemberWatch:
+    """Runs the link client while a join is stored, and nothing but a look at the folder while none is."""
+
+    def __init__(self, store, app, *, pin: str | None = None, refuse=(), poll: float = POLL, **client) -> None:
+        self.store, self.app, self.pin, self.refuse, self.poll = store, app, pin, list(refuse), poll
+        self.client_kw = client              # tests: connect=, min_pause=, ...
+        self.client = None                   # the running MemberClient, None without a join
+        self.runs = 0                        # clients started (tests)
+
+    def _joined(self) -> bool:
+        from ..hub.store import StoreError
+        try:
+            return self.store.has_join()
+        except (OSError, StoreError):
+            return True                      # the client reads it, says why and waits until it changes
+
+    async def run(self) -> None:
+        from .client import MemberClient
+        while True:
+            if await asyncio.to_thread(self._joined):
+                self.client = MemberClient(self.store, self.app, pin=self.pin, refuse=self.refuse,
+                                           **self.client_kw)
+                self.runs += 1
+                try:
+                    await self.client.run()          # returns once no join is stored
+                finally:
+                    client, self.client = self.client, None
+                    await client.close()
+                continue
+            await asyncio.sleep(self.poll)
+
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.close()
+
+
+def watch_for(app) -> MemberWatch | None:
+    """The watch for ``app``; None when the app has no gate (``security.beneath_gate``): such an app
+    never links, and refuses to start with a join stored."""
     from .. import security
-    from .client import MemberClient
-    security.beneath_gate(app)                 # no gate in the stack: no link (RuntimeError)
-    return MemberClient(store_from_config(), app, hub=hub,
-                        refuse=config.value("member.refuse"))
+    store = store_from_config()
+    try:
+        security.beneath_gate(app)
+    except RuntimeError:
+        if store.has_join():
+            raise
+        return None
+    return MemberWatch(store, app, pin=pinned_hub(), refuse=config.value("member.refuse"))
 
 
 @asynccontextmanager
 async def _lifespan(app):
-    client = client_for(app)
-    task = asyncio.ensure_future(client.run()) if client is not None else None
-    if client is not None:
-        app.state.member = client
+    watch = watch_for(app)
+    task = asyncio.ensure_future(watch.run()) if watch is not None else None
+    app.state.member_watch = watch
     try:
         yield
     finally:
@@ -57,7 +105,6 @@ async def _lifespan(app):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-            await client.close()
 
 
 api = APIRouter(lifespan=_lifespan)    # no routes: the member listens on nothing new

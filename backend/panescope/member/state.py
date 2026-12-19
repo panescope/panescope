@@ -10,16 +10,25 @@ Everything lives in ``<state>/member/`` (``0700``, this user's, never a symlink;
                  pinned one (else null: the system's trust), when it joined
     status.json  what the running link client last saw, for ``panescope doctor``
 
+A stored join is what makes this instance a member: a running panel links to the hub it names
+within about a second (``member/__init__.py``), with no setting and no restart. So only ``panescope
+join``, run by this user, writes a join (``save``); nothing that arrives over the network or the link
+can (the link client only deletes one, on a removal its hub announced). The folder is this user's,
+``0700`` and never a symlink, the files ``0600`` and this user's.
+
 Writes go to a temp file (0600, fsync) renamed into place. ``key.pem`` is written before
 ``hub.json``, and ``hub.json`` is removed before ``key.pem``: a member is joined exactly while both
-files read in full. A file that cannot be read fails closed (no link). ``clear`` (``panescope leave``,
-and a removal the hub announced) deletes all three.
+files read in full. ``save``, ``clear`` and ``write_status`` hold an exclusive lock on the folder, and
+``save`` never replaces a join: of two joins at once one is stored and the other refused, and a join
+and a leave at once never leave half a join. A file that cannot be read fails closed (no link).
+``clear`` (``panescope leave``, and a removal the hub announced) deletes all three.
 """
 from __future__ import annotations
 
 import base64
 import binascii
 import contextlib
+import fcntl
 import json
 import os
 import time
@@ -30,7 +39,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ..hub import handshake as hs
 from ..hub.invite import ORIGIN_RE
-from ..hub.store import NAME_RE, StoreError, open_dir, read_file, write_file
+from ..hub.store import NAME_RE, StoreError, create_file, open_dir, read_file, write_file
 
 KEY = "key.pem"
 HUB = "hub.json"
@@ -87,6 +96,14 @@ def _parse(data: bytes) -> dict:
     return doc
 
 
+class AlreadyJoined(StoreError):
+    """``save`` found a join in place (another ``panescope join`` stored it meanwhile): nothing written."""
+
+
+def _lock(dfd: int) -> None:
+    fcntl.flock(dfd, fcntl.LOCK_EX)              # released when ``dfd`` is closed
+
+
 class MemberStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -114,15 +131,22 @@ class MemberStore:
         return Joined(doc["hub"], doc["name"], doc["hub_key"], doc["ca"], doc["joined"], key)
 
     def stamp(self) -> tuple | None:
-        """What changes when the join changes (``leave``, a new join): the two files' identities."""
+        """What changes when the join changes (``leave``, a new join, half a join): the identities of
+        ``hub.json`` and ``key.pem`` (each None when missing), or None without the folder. Cheap: no
+        parsing. ``StoreError`` for a folder or file that cannot be used."""
         dfd = open_dir(self.root, create=False)
         if dfd is None:
             return None
         try:
             a, b = read_file(dfd, HUB), read_file(dfd, KEY)
-            return None if a is None or b is None else (a[0], b[0])
+            return (a and a[0], b and b[0])
         finally:
             os.close(dfd)
+
+    def has_join(self) -> bool:
+        """Whether a join is stored (``hub.json`` is there, readable or not)."""
+        st = self.stamp()
+        return st is not None and st[0] is not None
 
     def save(self, key: Ed25519PrivateKey, hub: str, name: str, hub_key: bytes, ca: str | None) -> Joined:
         body = {"v": FORMAT, "hub": hub, "name": name, "hub_key": hs.b64e(hub_key), "ca": ca,
@@ -131,8 +155,13 @@ class MemberStore:
         _parse(data)                                   # refuse to write what load would refuse
         dfd = open_dir(self.root, create=True)
         try:
+            _lock(dfd)
+            got = read_file(dfd, HUB)
+            if got is not None:
+                raise AlreadyJoined("this machine joined a hub meanwhile; nothing was stored")
             write_file(dfd, KEY, hs.private_pem(key))
-            write_file(dfd, HUB, data)
+            if not create_file(dfd, HUB, data):        # never reached under the lock; never replace a join
+                raise AlreadyJoined("this machine joined a hub meanwhile; nothing was stored")
         finally:
             os.close(dfd)
         return Joined(hub, name, hub_key, ca, body["joined"], key)
@@ -143,6 +172,7 @@ class MemberStore:
         if dfd is None:
             return False
         try:
+            _lock(dfd)
             had = read_file(dfd, HUB) is not None
             for name in (HUB, KEY, STATUS):            # hub.json first: no half join is ever read
                 with contextlib.suppress(FileNotFoundError):
@@ -158,6 +188,7 @@ class MemberStore:
         if dfd is None:
             return
         try:
+            _lock(dfd)
             if read_file(dfd, HUB) is None:            # never after a leave
                 return
             write_file(dfd, STATUS, json.dumps({"state": state, "detail": detail[:300],
