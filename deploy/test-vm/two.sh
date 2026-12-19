@@ -95,6 +95,12 @@ member_log() {  # on a failure: what the member's service said, and its member s
   memr "journalctl --no-pager --since '-3min' -o short-precise | grep -E 'member|panescope' | tail -25"
   mem 'systemctl --user is-active panescope; ls -l ~/.local/state/panescope/member; cat ~/.local/state/panescope/member/status.json'
 }
+no_join() {  # true only when the member holds no join: `test -e` said 1. An ssh failure (255) is never "no join".
+  local rc; mem 'test -e ~/.local/state/panescope/member/hub.json'; rc=$?
+  [ "$rc" = 1 ] && return 0
+  [ "$rc" = 0 ] || echo "(the member's join could not be looked at: exit $rc)" >&2
+  return 1
+}
 
 step "two VMs from fresh overlays of the prepared base, on a wire of their own"
 need_libvirtd_kvm
@@ -222,8 +228,8 @@ done < "$out/two.log"
 [ "$n" -gt 0 ] && [ "$rc" = 0 ] || bad "check_two.py exit $rc, $n result lines"
 
 step "after the removal: the keys, invites used, wrong or expired, the old key refused"
-mem 'test -e ~/.local/state/panescope/member/hub.json' && bad "the member still holds its join after the removal" \
-  || ok "line 3: the member deleted its keys when the hub removed it"
+no_join && ok "line 3: the member deleted its keys when the hub removed it" \
+  || bad "the member still holds its join after the removal, or its folder could not be looked at"
 hub 'panescope hub invite other' >/dev/null   # an open invite, so the join route is open for the refusals below
 wrong=$(python3 - "$invite" <<'EOF'
 import base64, json, secrets, sys
@@ -234,7 +240,7 @@ EOF
 )
 refusal() {  # WHAT INVITE: the join must fail and store nothing
   local o rc; o=$(mem "panescope join $2" 2>&1); rc=$?
-  if [ "$rc" = 1 ] && ! mem 'test -e ~/.local/state/panescope/member/hub.json'; then ok "line 3: an invite that $1 is refused: ${o:0:150}"
+  if [ "$rc" = 1 ] && no_join; then ok "line 3: an invite that $1 is refused: ${o:0:150}"
   else bad "line 3: an invite that $1: join exit $rc, [${o:0:150}]"; fi
 }
 refusal "was used" "$invite"
@@ -288,7 +294,7 @@ pinv=$(hub "panescope hub invite pin" | sed -n 's/^ *panescope join \(psi1\.[A-Z
 pj=$(mem "panescope leave >/dev/null && panescope join $pinv" 2>&1); prc=$?
 open=$(hub 'panescope hub list' | grep -c 'pin')
 [ "$prc" = 1 ] && grep -q "but \[member\] hub in panescope.toml is https://other.test:8765: nothing was sent and the invite still works" <<<"$pj" \
-  && ! mem 'test -e ~/.local/state/panescope/member/hub.json' \
+  && no_join \
   && ok "pin: \`panescope join\` with an invite for another hub than the pin is refused and stores nothing: ${pj:0:170}" \
   || bad "pin: join exit $prc [$pj]"
 echo "hub list lines naming the pin invite: $open"

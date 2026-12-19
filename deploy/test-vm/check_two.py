@@ -128,6 +128,18 @@ async def open_terminal(pg, sockets: list) -> bool:
     await pg.locator(TERM + " .xterm").first.wait_for(timeout=10000)
     for _ in range(40):
         if any(f"/m/{M}/ws/term/" in s[0] for s in sockets):
+            break
+        await asyncio.sleep(0.25)
+    else:
+        return False
+    # A socket made is not a socket open, and the terminal drops keys until it is: type only once its badge
+    # says "live" and the pane's prompt is in its rows.
+    try:
+        await pg.locator(TERM).get_by_text("live", exact=True).first.wait_for(state="attached", timeout=20000)
+    except PwError:
+        return False
+    for _ in range(80):
+        if "$" in await pg.locator(TERM + " .xterm-rows").first.inner_text():
             return True
         await asyncio.sleep(0.25)
     return False
