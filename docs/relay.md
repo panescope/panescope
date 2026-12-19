@@ -230,6 +230,9 @@ To accept both a certificate and Google, set `ssl_verify_client optional`, let a
 (`$ssl_client_verify = SUCCESS`) answer the `auth_request` itself, and send the certificate subject only in that
 case. Test such a combined gate carefully: every path must still refuse a client that has neither.
 
+A hub (several machines under one console, experimental) behind this site needs two more locations and
+`ssl_verify_client optional`: [README](../README.md#a-hub-behind-a-reverse-proxy).
+
 ## 4. Check it
 
 - From a browser without a certificate (or a Google session): refused.

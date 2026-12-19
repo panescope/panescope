@@ -309,13 +309,16 @@ to start and names the key. The sections:
 | `[netdata]` | `url` (default `http://127.0.0.1:19999`); `interfaces`: more network interfaces to chart (below) |
 | `[recorder]` | `enabled`, `cap_bytes` (the process history) |
 | `[system]` | `memory_actions`: the "Clear RAM cache" action, default `false` (above) |
+| `[hub]` | `enabled`: this instance is a hub that other machines join, default `false`; experimental ([README](../README.md#several-machines-under-one-console)) |
+| `[member]` | `hub`: pin the one hub (its `https://` address) a join may be for; `refuse`: groups this machine refuses over its link (`sessions`, `file-writes`, `system-actions`, `code`); both optional, read at start; experimental (same place) |
 | `[vscode]` | `enabled` |
 | `[files]` | `text_max`, `upload_max` |
 | `[paths]` | `state_dir` (default `~/.local/state/panescope`) |
 | `[web]` | `spa`, `static_dir` |
 
 The full list with defaults is `SCHEMA` in `backend/panescope/config.py`. Many keys can also be set by an
-environment variable named there (`PANESCOPE_…`); the environment wins over the file.
+environment variable named there (`PANESCOPE_…`); the environment wins over the file. `[hub]` and `[member]` have
+none.
 
 **Network charts.** The System view charts every network interface that Netdata labels `real` (the machine's
 own network cards, such as `eno1`, `enp3s0` or `wlan0`). Interfaces Netdata labels `virtual` (bridges, `veth`
@@ -365,7 +368,8 @@ network mount is probed for 10 seconds before each scan and skipped when it does
 reports no progress for 10 minutes is given up as stalled, and no new scan of a drive starts while an
 earlier scanner of it is still alive. A scan does not touch another drive that was mounted inside the one it scans when the scan started.
 
-State (the process history, storage scans, project settings, decisions) lives under `[paths] state_dir`.
+State (the process history, storage scans, project settings, decisions, and a hub's or member's link keys in
+`hub/` and `member/`) lives under `[paths] state_dir`.
 
 ## Upgrade and remove
 

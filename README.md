@@ -21,6 +21,8 @@ Nothing is hosted by anyone else.
 - **Decisions.** A page where scripts and agents post a question with options, and you answer from any device
   ([below](#the-decision-page)).
 - **Phone.** The same views work in a phone browser.
+- **Several machines (experimental).** One Panescope can be the hub for others and show each machine's pages
+  under one console ([below](#several-machines-under-one-console)).
 
 A view whose optional dependency is missing stays visible and says what is missing and how to install it.
 
@@ -340,6 +342,182 @@ Each decision is filed under the folder it was posted from, and `list` shows tho
 folders around it; folders, and a skill file that teaches your agent to use the page:
 [`docs/decision-page.md`](docs/decision-page.md).
 
+## Several machines under one console
+
+> **Experimental.** This is in the source on GitHub but in no PyPI release yet; to try it, build and install
+> the same version on every machine ([Build from source](#build-from-source)). Names and behaviour may still
+> change. The hub and its members must run the same minor version (`0.1.x` with `0.1.y`).
+
+Every machine runs the normal Panescope. One of them is the **hub**: it shows its own pages as before, and a
+picker in the header opens the others, the **members**. A member connects out to the hub with one outbound
+connection and opens no new port. Each machine keeps its own data: its terminals, files and history stay on it,
+and a page of a member is that member's own data, passed through the hub. The hub itself keeps only its link key,
+the list of machines (name, public key, when it was last seen, version) and the open invites (a hash of each
+code). Both roles are off by default.
+
+### Set up a hub
+
+Install Panescope on the hub as above. The invite carries the hub's address, `[server] origin`, so give `init` an
+address the members can reach (in proxy mode `origin` is your proxy's public address, `https://…`). Then turn the
+role on and restart:
+
+```bash
+panescope init --address hub.example.org
+panescope service install
+```
+
+```toml
+# ~/.config/panescope/panescope.toml
+[hub]
+enabled = true
+```
+
+```bash
+systemctl --user restart panescope
+```
+
+### Invite and join
+
+On the hub, make an invite for a machine and name it (lower case letters, digits and dashes, at most 40; the
+names of the panel's own routes and pages, and the hub's own name, are refused):
+
+```bash
+panescope hub invite lab
+```
+
+It prints one line to run on that machine. The invite is one opaque string, valid 15 minutes and usable once; a
+new invite for the same name replaces the open one. Treat it like a password until it is used or has expired:
+whoever uses it first becomes that machine.
+
+On the machine, with Panescope installed and running as usual, run that line and nothing else:
+
+```bash
+panescope join psi1.…
+```
+
+There is nothing to put in `panescope.toml` and no restart: the running panel links to the hub within a second or
+two, and a panel started later links when it starts. A machine that is a member already must `panescope leave`
+first. `panescope hub list` shows the machines and the open invites, and `panescope doctor` on a member says
+which hub it joined, how it checks the hub's TLS certificate and what the link last did.
+
+### What you see
+
+On a hub with at least one machine, a picker in the header lists "this hub" first, then each machine as
+"online", "offline, last seen …" or "update needed (runs …)". Only an online machine of the hub's minor version opens.
+Picking one loads the page afresh at `/m/<name>/…` (for example `/m/lab/files`): Sessions, System, Storage,
+Files and Projects then show that machine, and what a page keeps in your browser is kept per machine. The
+machine is in the address bar, so a link or a second tab can point at another machine. A page of an offline or
+update-needed machine shows a banner with "Retry now" and "Back to the hub", checks again by itself and carries
+on when the machine is back. A member of another minor version stays linked, but the hub passes nothing to it
+until both match.
+
+### Remove and leave
+
+- **On the hub: `panescope hub remove lab`.** It deletes the machine's key (and any open invite for that name).
+  A running hub notices within about a second (the command and the server are two processes, and the server looks
+  at the list once a second), and then closes the link and every stream on it: open terminals end and downloads
+  stop. The old key is refused from then on. A member that is linked at that moment deletes its own keys; one
+  that was off keeps them, is refused when it dials (at most every 5 minutes) and needs `panescope leave`;
+  `panescope doctor` says the hub may have removed it.
+- **On the member: `panescope leave`.** It deletes the member's keys; a running panel closes its link within
+  a second or two. The hub keeps listing the machine, offline, until you remove it there.
+
+### The member's options
+
+Both keys are optional and are read when the service starts:
+
+```toml
+[member]
+refuse = ["sessions", "file-writes"]
+hub = "https://hub.example.org"
+```
+
+`refuse` switches groups of routes off on this machine, whatever the hub sends; the hub cannot change it. An
+unknown value stops the panel from starting. The groups:
+
+| Value | What it switches off |
+|---|---|
+| `sessions` | every tmux session, pane and window route, reads included (the session list, a pane's screen, the live events) and the terminals |
+| `file-writes` | saving a text file, new folder, rename, delete and upload. Reading, listing, downloading and viewing files stay on |
+| `system-actions` | muting and unmuting alarms, "Clear RAM cache", starting and cancelling storage scans, the project override, and posting, withdrawing, answering or objecting to decisions on this machine |
+| `code` | the VS Code status and stop routes (the editor itself is never passed through) |
+
+Everything else that only reads (the System and Storage views, the process list, projects, files, decisions)
+is always served to the hub and cannot be refused; with all four groups refused a member is read-only, not
+private.
+
+`hub` pins the one hub this machine may link to, written as the hub's `https://` address as in its invite. With it
+set, `panescope join` refuses an invite for any other hub before it sends anything, and a machine that joined
+another hub does not link.
+
+### A hub behind a reverse proxy
+
+In proxy mode the proxy must let exactly two requests through without your login, with the secret
+(`X-Panescope-Secret`) and with the identity headers overwritten as empty: `POST /hub/join` and the websocket
+`/hub/link`. Panescope checks the invite code and the member's key itself. Everything else, `/m/<name>/…`
+included, keeps the login. Starting from the nginx site in [`docs/relay.md`](docs/relay.md), make the client
+certificate optional, put the check back into the locations that need it, and add the two routes:
+
+```nginx
+    ssl_verify_client      optional;      # was "on": a member has no browser certificate
+
+    location = /hub/join {
+        proxy_pass http://127.0.0.1:9180;
+        include /etc/nginx/snippets/panescope-secret.conf;
+        proxy_set_header X-Auth-Cert-Subject "";     # overwrite: no identity on this route
+        proxy_set_header X-Auth-Email        "";
+        proxy_set_header Host                $host;
+        proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto   $scheme;
+    }
+
+    location = /hub/link {
+        proxy_pass http://127.0.0.1:9180;
+        include /etc/nginx/snippets/panescope-secret.conf;
+        proxy_set_header X-Auth-Cert-Subject "";
+        proxy_set_header X-Auth-Email        "";
+        proxy_set_header Host                $host;
+        proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto   $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $panescope_connection;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+
+    location / {                                     # and the same line first in `location ^~ /code/`
+        if ($ssl_client_verify != SUCCESS) { return 403; }
+        # ... the rest of this location as in docs/relay.md
+    }
+```
+
+With oauth2-proxy instead of certificates, the two new locations carry `auth_request off;` and the others keep
+their `auth_request`. The member checks the proxy's certificate against its system's trust, so use one it
+trusts, such as Let's Encrypt. The project has not run a hub behind nginx end to end; the nginx lines above are
+untested.
+
+In proxy mode Panescope has no watcher on open connections, as for the hub's own terminals: after a logout or a
+revoked certificate, a terminal open on a member ends only when the proxy drops the browser's connection (for a
+client certificate, restart nginx, [`docs/relay.md`](docs/relay.md)). In standalone mode (client certificate or
+Google login) it ends within about two seconds, as for the hub's own.
+
+### What is not passed through
+
+VS Code, the working-HTML Run tab and "Open original" for PDFs are not passed through a hub: where they would be,
+the page says "open this machine's own panel". A PDF's page view works. The pages themselves are the hub's own.
+
+### What the hub can do to a member
+
+Whoever has full access to the hub can open terminals and files on every member that is online, as that member's
+user, unless the member refuses those groups. That is every device certificate that is not limited to decisions,
+every Google account on the hub's allow-list, and in proxy mode whoever your proxy lets in. A terminal is a shell
+with all of that user's rights. Every change and every terminal opened or closed through the hub is in the member's
+audit log, in the service's journal, as `hub:<hub host>/<identity>`, for example
+`hub:hub.example.org/cert:laptop`. Reading a file's text, listing a folder or downloading a file is not logged.
+[`SECURITY.md`](SECURITY.md#several-machines-under-one-console) has the model and its limits.
+
 ## Security in short
 
 Panescope is a remote shell with the rights of the user who runs it: anyone who gets past its login owns that
@@ -353,8 +531,8 @@ account. So:
   close and a response still being sent to it (a download, a VS Code page) is cut off.
 - Every change it makes on your behalf is written to an audit log with who did it; typed terminal input is not.
 - **No telemetry.** Panescope sends nothing to its authors or anyone else. It connects only to what you set up:
-  your Netdata, Google when you turn on Google login, and Microsoft's update service when you run `panescope code
-  install`. The VS Code server is Microsoft's own program and makes its own connections.
+  your Netdata, Google when you turn on Google login, the hub you joined (when you join one), and Microsoft's
+  update service when you run `panescope code install`. The VS Code server is Microsoft's own program and makes its own connections.
 
 Details, the threat model and how to report a vulnerability: [`SECURITY.md`](SECURITY.md). Problems with
 certificates and browsers: [`docs/troubleshooting.md`](docs/troubleshooting.md).
