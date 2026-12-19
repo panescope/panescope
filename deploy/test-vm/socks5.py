@@ -9,6 +9,10 @@ forwards it to the host's 127.0.0.1 only, on the run's own relay port. check.py 
 it (loopback not bypassed). The relay only connects to the guest's 127.0.0.1:8765, asked for as
 127.0.0.1 or localhost; anything else is refused. No auth, no UDP, no BIND.
 Stdlib only (the guest's python3). One line per connection on stdout.
+
+The two-machine run (two.sh) starts it on the hub with `--name hub.test --target 192.168.77.1`: then
+it also takes hub.test:8765 and connects every request to that address's port 8765 (the hub binds its
+own address, not loopback); still nothing else.
 """
 import argparse
 import asyncio
@@ -72,7 +76,14 @@ async def handle(cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
 async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--listen-port", type=int, default=1080)
+    ap.add_argument("--name", help="one more host name taken on port 8765 (two.sh: hub.test)")
+    ap.add_argument("--target", help="the address connected to, port 8765 (default 127.0.0.1)")
     a = ap.parse_args()
+    global TARGET
+    if a.name:
+        NAMES.add((a.name, 8765))
+    if a.target:
+        TARGET = (str(ipaddress.ip_address(a.target)), 8765)
     # 0.0.0.0 inside the guest; the VM forwards only the host's 127.0.0.1:<the run's relay port> to it.
     srv = await asyncio.start_server(handle, "0.0.0.0", a.listen_port)
     async with srv:
