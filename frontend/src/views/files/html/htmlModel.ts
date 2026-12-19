@@ -5,6 +5,7 @@
 // empty sandbox forbids, so a click goes nowhere), and a CSP of its own put first in the head; the
 // frame's empty sandbox runs nothing that is left either way.
 import { urlRoot } from "../../../lib/roots";
+import { addr } from "../../../api/address";
 
 /** What the preview's frame may load: pictures, fonts and sounds written into the file itself. */
 export const PREVIEW_CSP =
@@ -37,8 +38,8 @@ const q = (params: Record<string, string>) => {
 };
 
 /** The run tab's address: the file's scripts on, the network open only with `net`. */
-export const runHref = (rel: string, net: boolean) => "/api/files/html/run" + q({ path: rel, net: net ? "1" : "0" });
-export const hostsPath = (rel: string) => "/api/files/html/hosts" + q({ path: rel });
+export const runHref = (rel: string, net: boolean) => addr("/api/files/html/run") + q({ path: rel, net: net ? "1" : "0" });
+export const hostsPath = (rel: string) => addr("/api/files/html/hosts") + q({ path: rel });
 
 /** The line the hosts answer puts first when the file makes peer connections (files/html.py WEBRTC). */
 export const WEBRTC = "WebRTC (peer connections)";

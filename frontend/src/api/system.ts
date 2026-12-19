@@ -2,6 +2,7 @@
 // The types mirror the backend's responses; change both together.
 import { getJson, postJson } from "./client";
 import { fetchAlarms } from "./alarms";
+import { addr } from "./address";
 
 export type Catalog = {
   ts: number;
@@ -209,10 +210,10 @@ export function qs(params: Record<string, string | number | undefined | null>): 
 export type DataParams = { after: number; before: number; points: number; group?: "average" | "max" };
 
 export const systemApi = {
-  catalog: () => getJson<Catalog>("/api/system/catalog"),
+  catalog: () => getJson<Catalog>(addr("/api/system/catalog")),
   data: (charts: string[], p: DataParams) =>
     getJson<DataResult>(
-      "/api/system/data" +
+      addr("/api/system/data") +
         qs({
           charts: charts.slice(0, MAX_CHARTS_PER_REQUEST).join(","),
           after: Math.round(p.after),
@@ -223,16 +224,16 @@ export const systemApi = {
     ),
   alarms: fetchAlarms,
   processes: (p: { sort?: ProcSort; limit?: number; user?: string }) =>
-    getJson<LiveProcs>("/api/system/processes" + qs({ sort: p.sort, limit: p.limit, user: p.user })),
-  swap: () => getJson<SwapInfo>("/api/system/swap"),
-  dropCaches: () => postJson<DropCachesResult>("/api/system/memory/drop-caches", {}),
-  search: (p: HistQuery) => getJson<{ total: number; procs: HistProc[] }>("/api/system/history/search" + qs(p)),
+    getJson<LiveProcs>(addr("/api/system/processes") + qs({ sort: p.sort, limit: p.limit, user: p.user })),
+  swap: () => getJson<SwapInfo>(addr("/api/system/swap")),
+  dropCaches: () => postJson<DropCachesResult>(addr("/api/system/memory/drop-caches"), {}),
+  search: (p: HistQuery) => getJson<{ total: number; procs: HistProc[] }>(addr("/api/system/history/search") + qs(p)),
   proc: (id: number, p: { after?: number; before?: number }) =>
-    getJson<{ proc: HistProc; series: Series }>(`/api/system/history/proc/${Math.trunc(id)}` + qs(p)),
+    getJson<{ proc: HistProc; series: Series }>(addr(`/api/system/history/proc/${Math.trunc(id)}`) + qs(p)),
   runs: (p: { cmd_key: string; after?: number; before?: number; limit?: number }) =>
-    getJson<{ runs: HistProc[] }>("/api/system/history/runs" + qs(p)),
-  facets: (p: { after?: number; before?: number }) => getJson<Facets>("/api/system/history/facets" + qs(p)),
-  recorder: () => getJson<RecorderStatus>("/api/system/recorder"),
+    getJson<{ runs: HistProc[] }>(addr("/api/system/history/runs") + qs(p)),
+  facets: (p: { after?: number; before?: number }) => getJson<Facets>(addr("/api/system/history/facets") + qs(p)),
+  recorder: () => getJson<RecorderStatus>(addr("/api/system/recorder")),
 };
 
 /** Split chart ids into request-sized batches (D32: ≤ 40 per request). */

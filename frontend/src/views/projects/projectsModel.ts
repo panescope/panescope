@@ -5,6 +5,7 @@ import { rootParam, urlRoot } from "../../lib/roots";
 import { idNum } from "../../api/types";
 import { formatAge } from "../../lib/format";
 import { stickyQuery, withQuery } from "../../router";
+import { page } from "../../api/address";
 
 export function gitOk(g: GitSummary | null | undefined): g is GitOk {
   return !!g && !("error" in g);
@@ -115,14 +116,14 @@ export function overrideChoices(e: ProjectEntry, child: boolean): OverrideChoice
 
 /** The full-terminal link for a pane: /sessions#term-N, or #term-<server>/N on another tmux server (mock mode survives). */
 export function paneHref(search: string, paneId: string, server?: string | null): string {
-  return `/sessions${stickyQuery(search)}#term-${server ? `${server}/` : ""}${idNum(paneId)}`;
+  return `${page("/sessions")}${stickyQuery(search)}#term-${server ? `${server}/` : ""}${idNum(paneId)}`;
 }
 
 /** The list (rel null: every root) or a project page; ``root`` = the entry's root name
  * (undefined: keep the current URL's), the default root is left out (P19). */
 export function projectHref(search: string, rel: string | null, hidden = false, root?: string | null): string {
   const r = rel === null ? null : root === undefined ? urlRoot(search) : rootParam(root);
-  return "/projects" + withQuery(stickyQuery(search), { p: rel, root: r, hidden: hidden ? 1 : null });
+  return page("/projects") + withQuery(stickyQuery(search), { p: rel, root: r, hidden: hidden ? 1 : null });
 }
 
 /** Panes grouped by status for a compact summary ("2 waiting · 1 working"). */

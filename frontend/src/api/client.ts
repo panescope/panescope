@@ -1,6 +1,8 @@
 import { transport } from "./transport";
 import type { Health, NamedKey, Preset, Session, Snapshot } from "./types";
 import { idNum, serverQuery } from "./types";
+import { addr } from "./address";
+import { refusalOf, refusalText, type MachineRefusal } from "./machines";
 
 export const SIGN_IN_URL = "/oauth2/start?rd=/";
 
@@ -14,10 +16,23 @@ export class ApiError extends Error {
     readonly code: string | null = null,
     /** The drive (marked as slow) that did not answer: a 503 ``{"why": "no-answer", "drive": …}``. */
     readonly drive: string | null = null,
+    /** The hub's answer about the machine shown (offline, update needed, …), header X-Panescope-Machine. */
+    readonly machine: MachineRefusal | null = null,
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+export const MACHINE_HEADER = "x-panescope-machine";
+
+/** The hub refused a request to the machine shown: an ApiError in plain words, else null. */
+async function machineError(r: Response): Promise<ApiError | null> {
+  const state = r.headers.get(MACHINE_HEADER);
+  if (!state) return null;
+  const body: unknown = await r.clone().json().catch(() => null);
+  const m = refusalOf(state, body)!;
+  return new ApiError(refusalText(m), r.status, r.status >= 502 ? "unreachable" : "http", null, null, m);
 }
 
 /** The drive of a "the drive does not answer" error, else null. */
@@ -74,6 +89,8 @@ async function backendDetail(r: Response): Promise<ApiError | null> {
 
 /** Classify a failed/odd response; returns null if it is a JSON success. */
 export async function readJson<T>(r: Response): Promise<T> {
+  const refused = r.ok ? null : await machineError(r);
+  if (refused) throw refused;
   if (r.status === 502 || r.status === 503 || r.status === 504) {
     // A 503 with a JSON detail comes from the backend itself (a feature is off:
     // tmux too old, Netdata down, …); anything else is the proxy: backend or tunnel down.
@@ -134,31 +151,31 @@ export function putJson<T>(path: string, body: unknown): Promise<T> {
 const srv = (server: string | null | undefined) => (server ? `?server=${encodeURIComponent(server)}` : "");
 
 export const api = {
-  health: () => call<Health>("GET", "/api/health"),
+  health: () => call<Health>("GET", addr("/api/health")),
   /** One server's sessions (null: the default one). */
-  sessions: (server: string | null = null) => call<Snapshot>("GET", `/api/sessions${srv(server)}`),
+  sessions: (server: string | null = null) => call<Snapshot>("GET", addr(`/api/sessions${srv(server)}`)),
   capture: (paneId: string, lines = 200) =>
     call<{ pane: string; data: string; width: number; height: number; cursor: { x: number; y: number } }>(
       "GET",
-      `/api/panes/${idNum(paneId)}/capture?lines=${lines}${serverQuery(paneId, "&")}`,
+      addr(`/api/panes/${idNum(paneId)}/capture?lines=${lines}${serverQuery(paneId, "&")}`),
     ),
   sendText: (paneId: string, text: string, enter: boolean) =>
-    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`, { text, enter }),
+    call<{ ok: true }>("POST", addr(`/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`), { text, enter }),
   sendKeys: (paneId: string, keys: NamedKey[]) =>
-    call<{ ok: true }>("POST", `/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`, { keys }),
+    call<{ ok: true }>("POST", addr(`/api/panes/${idNum(paneId)}/keys${serverQuery(paneId)}`), { keys }),
   /** ``server`` null: the default server (no parameter, as before). */
   newSession: (name: string, cwd: string, preset: Preset, server: string | null = null) =>
     // pane: the new session's first pane ("%7"); absent from older backends
-    call<{ session: Session; pane?: string | null }>("POST", `/api/sessions${srv(server)}`, { name, cwd, preset }),
+    call<{ session: Session; pane?: string | null }>("POST", addr(`/api/sessions${srv(server)}`), { name, cwd, preset }),
   /** The folders under a typed directory that a new session would accept (``[]`` for anything else). */
-  sessionDirs: (path: string) => call<{ dirs: string[] }>("GET", `/api/sessions/dirs?path=${encodeURIComponent(path)}`),
+  sessionDirs: (path: string) => call<{ dirs: string[] }>("GET", addr(`/api/sessions/dirs?path=${encodeURIComponent(path)}`)),
   renameSession: (sessionId: string, name: string) =>
-    call<{ ok: true }>("PATCH", `/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`, { name }),
+    call<{ ok: true }>("PATCH", addr(`/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`), { name }),
   renameWindow: (windowId: string, name: string) =>
-    call<{ ok: true }>("PATCH", `/api/windows/${idNum(windowId)}${serverQuery(windowId)}`, { name }),
-  killSession: (sessionId: string) => call<{ ok: true }>("DELETE", `/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`),
-  killWindow: (windowId: string) => call<{ ok: true }>("DELETE", `/api/windows/${idNum(windowId)}${serverQuery(windowId)}`),
-  killPane: (paneId: string) => call<{ ok: true }>("DELETE", `/api/panes/${idNum(paneId)}${serverQuery(paneId)}`),
+    call<{ ok: true }>("PATCH", addr(`/api/windows/${idNum(windowId)}${serverQuery(windowId)}`), { name }),
+  killSession: (sessionId: string) => call<{ ok: true }>("DELETE", addr(`/api/sessions/${idNum(sessionId)}${serverQuery(sessionId)}`)),
+  killWindow: (windowId: string) => call<{ ok: true }>("DELETE", addr(`/api/windows/${idNum(windowId)}${serverQuery(windowId)}`)),
+  killPane: (paneId: string) => call<{ ok: true }>("DELETE", addr(`/api/panes/${idNum(paneId)}${serverQuery(paneId)}`)),
 };
 
 export function errorText(e: unknown): string {

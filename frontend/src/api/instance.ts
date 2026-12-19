@@ -1,6 +1,7 @@
 // GET /api/instance (P21): who and where this instance is, and which optional
 // dependencies work (P11). Types mirror backend/panescope/instance.py.
 import { getJson } from "./client";
+import { addr } from "./address";
 
 export type Feature = { ok: boolean; detail?: string | null; [k: string]: unknown };
 export type TmuxFeature = Feature & { version: string | null; need: string; bin: string; active: boolean };
@@ -44,5 +45,5 @@ export type MemoryActions = { state: "off" | "missing" | "ready"; detail: string
 export type InstanceWarning = { id: string; text: string; cmd: string | null };
 
 export const instanceApi = {
-  get: (recheck = false) => getJson<Instance>(recheck ? "/api/instance?recheck=1" : "/api/instance"),
+  get: (recheck = false) => getJson<Instance>(recheck ? addr("/api/instance?recheck=1") : addr("/api/instance")),
 };

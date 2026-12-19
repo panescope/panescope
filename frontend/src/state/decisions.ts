@@ -3,6 +3,7 @@
 // view calls refreshDecisions() after an answer so the count drops at once.
 import { useSyncExternalStore } from "react";
 import { navigate } from "../router";
+import { page } from "../api/address";
 import { decisionsApi, type DecisionStatus, type DecisionSummary, type FlagStatus } from "../api/decisions";
 
 export const DECISIONS_POLL_MS = 30_000;
@@ -94,7 +95,7 @@ function notify(fresh: DecisionSummary[]) {
       if (mock !== null) qs.set("mock", mock);
       if (n.id) qs.set("id", n.id);
       const s = qs.toString();
-      navigate("/decisions" + (s ? `?${s}` : ""));
+      navigate(page("/decisions") + (s ? `?${s}` : ""));
       note.close();
     };
   } catch {

@@ -12,6 +12,8 @@ import { fileErrorText } from "../../../api/files";
 import { readJson } from "../../../api/client";
 import { transport } from "../../../api/transport";
 import { Modal } from "../../../components/Modal";
+import { NotPassed } from "../../../components/Machines";
+import { pageMachine } from "../../../api/address";
 import { formatBytes } from "../../../lib/format";
 import { Info } from "../CannotShow";
 import { hostsPath, previewDoc, readHosts, RUN_MAX, runHref, type Hosts } from "./htmlModel";
@@ -35,9 +37,10 @@ export default function HtmlViewer({ rel, name, text, why, size, download }: Pro
   const [warn, setWarn] = useState(false);
   const mock = transport().mock;
   const tooLarge = size != null && size > RUN_MAX;
+  const remote = pageMachine() !== null; // Run needs its own isolated origin: not passed through a hub
 
   useEffect(() => {
-    if (mock || tooLarge) return;
+    if (mock || tooLarge || remote) return;
     let stop = false;
     setCheck({ s: "checking" });
     transport()
@@ -53,7 +56,7 @@ export default function HtmlViewer({ rel, name, text, why, size, download }: Pro
     return () => {
       stop = true;
     };
-  }, [rel, mock, tooLarge]);
+  }, [rel, mock, tooLarge, remote]);
 
   const doc = useMemo(() => (text == null ? null : previewDoc(text)), [text]);
   const hosts = check.s === "ready" ? check.h : null;
@@ -63,7 +66,9 @@ export default function HtmlViewer({ rel, name, text, why, size, download }: Pro
     </a>
   );
 
-  const run = mock ? null : tooLarge ? (
+  const run = mock ? null : remote ? (
+    <NotPassed what="Run" />
+  ) : tooLarge ? (
     <span className="text-xs text-slate-500">Run: files up to {formatBytes(RUN_MAX)}</span>
   ) : check.s === "checking" ? (
     <button className={LINK} disabled>

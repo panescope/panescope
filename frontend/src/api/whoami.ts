@@ -1,6 +1,8 @@
 // GET /api/whoami (D71, P37/P43): who the backend authenticated, how, and in which mode.
 // Logout exists only for a built-in Google session (standalone): POST /auth/logout, which the
 // backend checks against [server] origin (the browser sends Origin on a same-origin POST).
+// Always the hub's own: on a machine's pages the login is still the hub's.
+import { hubAddr } from "./address";
 import { getJson, SIGN_IN_URL } from "./client";
 import { transport } from "./transport";
 
@@ -11,7 +13,7 @@ export type WhoAmI = { email: string; via: AuthVia; mode?: AuthMode };
 export const LOGIN_URL = "/auth/login";
 export const LOGOUT_URL = "/auth/logout";
 
-export const whoamiApi = { get: () => getJson<WhoAmI>("/api/whoami") };
+export const whoamiApi = { get: () => getJson<WhoAmI>(hubAddr("/api/whoami")) };
 
 /** Short display name: the device for a certificate ("cert:laptop" → "laptop"), else the email. */
 export function identityName(w: WhoAmI): string {

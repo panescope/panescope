@@ -2,12 +2,14 @@
 // No library: pushState/replaceState + one "panescope:navigate" event, and a
 // useSyncExternalStore subscription to it and to popstate.
 import { useCallback, useSyncExternalStore } from "react";
+import { pagePath } from "./api/address";
 
 export type View = "sessions" | "system" | "storage" | "projects" | "files" | "decisions";
 
-/** Path → view. Unknown paths fall back to Sessions (the web server serves index.html for every path). */
+/** Path → view (a machine's prefix /m/<name> aside). Unknown paths fall back to Sessions (the web
+ * server serves index.html for every path). */
 export function viewOf(pathname: string): View {
-  const p = pathname.replace(/\/+$/, "") || "/";
+  const p = pagePath(pathname).replace(/\/+$/, "") || "/";
   if (p === "/system" || p.startsWith("/system/")) return "system";
   if (p === "/storage" || p.startsWith("/storage/")) return "storage";
   if (p === "/projects" || p.startsWith("/projects/")) return "projects";

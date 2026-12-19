@@ -2,6 +2,7 @@
 // The types mirror the backend's responses; change both together.
 import { getJson, postJson } from "./client";
 import { qs } from "./system";
+import { addr } from "./address";
 
 export type ScanState =
   | { state: "idle" }
@@ -108,14 +109,14 @@ export type TreeQuery = {
 };
 
 export const storageApi = {
-  mounts: () => getJson<MountsResponse>("/api/storage/mounts"),
+  mounts: () => getJson<MountsResponse>(addr("/api/storage/mounts")),
   tree: (q: TreeQuery) =>
     getJson<TreeResponse>(
-      "/api/storage/tree" + qs({ mount: q.mount, path: q.path, scan: q.scan, compare: q.compare === "none" ? undefined : q.compare, depth: q.depth }),
+      addr("/api/storage/tree") + qs({ mount: q.mount, path: q.path, scan: q.scan, compare: q.compare === "none" ? undefined : q.compare, depth: q.depth }),
     ),
   trend: (q: { mount: string; path: string; after?: number; before?: number }) =>
-    getJson<TrendResponse>("/api/storage/trend" + qs({ mount: q.mount, path: q.path, after: q.after, before: q.before })),
-  scans: (q: { mount: string; limit?: number }) => getJson<{ scans: Scan[] }>("/api/storage/scans" + qs({ mount: q.mount, limit: q.limit })),
-  scan: (mount: string) => postJson<{ queued: true; position: number }>("/api/storage/scan", { mount }),
-  cancel: (mount: string) => postJson<{ cancelled: true }>("/api/storage/scan/cancel", { mount }),
+    getJson<TrendResponse>(addr("/api/storage/trend") + qs({ mount: q.mount, path: q.path, after: q.after, before: q.before })),
+  scans: (q: { mount: string; limit?: number }) => getJson<{ scans: Scan[] }>(addr("/api/storage/scans") + qs({ mount: q.mount, limit: q.limit })),
+  scan: (mount: string) => postJson<{ queued: true; position: number }>(addr("/api/storage/scan"), { mount }),
+  cancel: (mount: string) => postJson<{ cancelled: true }>(addr("/api/storage/scan/cancel"), { mount }),
 };

@@ -3,7 +3,7 @@
 // before first paint). The Sessions view's useLayout mirrors this value into its
 // layout state, so its own (debounced) saves never revert a toggle made here.
 import { useSyncExternalStore } from "react";
-import { storageGet, storageSet } from "../lib/storage";
+import { sharedGet as storageGet, sharedSet as storageSet } from "../lib/storage"; // the theme is one per browser, every machine
 import type { Theme } from "./layout";
 
 const KEY = "panescope.layout.v1";

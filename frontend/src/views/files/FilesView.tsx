@@ -10,6 +10,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useTicker } from "../../hooks/useTabVisible";
 import { storageGet, storageSet } from "../../lib/storage";
 import { navigate, qget, setNavigationGuard, useSearch } from "../../router";
+import { page } from "../../api/address";
 import { useShell } from "../../shell";
 import { usePolled } from "../projects/useProjects";
 import { Breadcrumbs } from "../storage/Breadcrumbs";
@@ -89,7 +90,7 @@ export default function FilesView() {
     setNavigationGuard((url) => {
       if (!dirty.current) return true;
       const u = new URL(url, window.location.href);
-      if (u.pathname === "/files" && u.searchParams.get("file") === file) return true; // same file stays open
+      if (u.pathname === page("/files") && u.searchParams.get("file") === file) return true; // same file stays open
       return window.confirm(`Discard unsaved changes to ${baseName(file)}?`);
     });
     return () => {

@@ -12,6 +12,7 @@
 import type MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
 import { fileHref, filesHref, resolveRelative } from "../views/files/filesModel";
+import { addr, page } from "../api/address";
 
 export type MdContext = {
   /** Folder of the markdown file, relative to the projects root ("" = the root). */
@@ -69,8 +70,10 @@ export function imageTarget(src: string, baseDir: string): ImageTarget {
   return rel ? { kind: "raw", rel } : null;
 }
 
-export const RAW_PREFIX = "/api/files/raw?path=";
-export const rawSrc = (rel: string) => RAW_PREFIX + encodeURIComponent(rel);
+/** Images of the machine shown (its prefix on a hub); links go to its own file browser. */
+const rawPrefix = () => addr("/api/files/raw?path=");
+const filesPrefix = () => page("/files?");
+export const rawSrc = (rel: string) => rawPrefix() + encodeURIComponent(rel);
 
 // ------------------------------------------------------------------ sanitiser
 
@@ -92,11 +95,13 @@ export function safeHref(v: string): boolean {
   const s = v.trim();
   if (/^(https?:\/\/[^/\s]|mailto:[^\s])/i.test(s)) return true;
   if (/^#[^\s]+$/.test(s)) return true;
-  return /^\/files\?[^\s]*$/.test(s);
+  const p = filesPrefix();
+  return s.startsWith(p) && /^[^\s]*$/.test(s.slice(p.length));
 }
 
 export function safeSrc(v: string): boolean {
-  return v.startsWith(RAW_PREFIX) && /^[A-Za-z0-9%._~!$&'()*+,;=:@/?-]*$/.test(v.slice(RAW_PREFIX.length));
+  const p = rawPrefix();
+  return v.startsWith(p) && /^[A-Za-z0-9%._~!$&'()*+,;=:@/?-]*$/.test(v.slice(p.length));
 }
 
 function cleanAttrs(el: Element, tag: string): void {
@@ -123,7 +128,7 @@ function cleanAttrs(el: Element, tag: string): void {
     } else {
       el.removeAttribute("target");
       el.removeAttribute("rel");
-      if (!href.startsWith("/files?")) el.removeAttribute("data-panescope-nav");
+      if (!href.startsWith(filesPrefix())) el.removeAttribute("data-panescope-nav");
     }
   }
   if (tag === "img" && !el.hasAttribute("src")) el.remove();

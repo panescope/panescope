@@ -15,6 +15,7 @@ import { COMMENT_MAX, decisionsApi, isFlag, machineAnswer, type Decision, type D
 import { errorText } from "../../api/client";
 import { useTicker } from "../../hooks/useTabVisible";
 import { linkClick, qget, stickyQuery, useSearch, withQuery } from "../../router";
+import { page } from "../../api/address";
 import { useShell } from "../../shell";
 import { commentError, expiresText, FLAG_STATUS_TEXT, formatWhen, notifyPermission, refreshDecisions, STATUS_TEXT, useDecisionCount } from "../../state/decisions";
 import { useInstance } from "../../state/instance";
@@ -49,7 +50,7 @@ function RiskMark({ kind }: { kind?: string }) {
   );
 }
 
-const hrefOf = (search: string, id: string | null) => "/decisions" + withQuery(stickyQuery(search), { id });
+const hrefOf = (search: string, id: string | null) => page("/decisions") + withQuery(stickyQuery(search), { id });
 
 /** The machine a post came from, beside its folder; nothing for this server's own posts. */
 function MachineName({ machine }: { machine?: string | null }) {

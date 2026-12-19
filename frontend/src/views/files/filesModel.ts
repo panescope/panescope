@@ -5,6 +5,7 @@ import type { Entry } from "../../api/files";
 import { formatBytes } from "../../lib/format";
 import { rootParam, urlRoot } from "../../lib/roots";
 import { stickyQuery, withQuery } from "../../router";
+import { page } from "../../api/address";
 import type { Fail } from "./raster/rasterModel";
 
 const enc = new TextEncoder();
@@ -306,7 +307,7 @@ export function lineEnding(text: string): LineEnding {
 /** The browser URL of a folder / file in the Files view (mock mode survives). */
 export function filesHref(search: string, path: string, file?: string | null, edit?: boolean, root?: string | null): string {
   const r = root === undefined ? urlRoot(search) : rootParam(root);
-  return "/files" + withQuery(stickyQuery(search), { root: r, path: path || null, file: file ?? null, edit: edit ? 1 : null });
+  return page("/files") + withQuery(stickyQuery(search), { root: r, path: path || null, file: file ?? null, edit: edit ? 1 : null });
 }
 
 /** The URL of a file in its folder (used by markdown links and "Edit source"). */

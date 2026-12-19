@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
+import type { MachineRefusal } from "../api/machines";
 
 export type HealthState = "unknown" | "ok" | "unreachable" | "auth";
-export type HealthInfo = { state: HealthState; host: string | null; error: string | null; checkedAt: number };
+/** machine: the hub's answer when the machine shown is offline, needs an update, … (null otherwise). */
+export type HealthInfo = { state: HealthState; host: string | null; error: string | null; checkedAt: number; machine?: MachineRefusal | null };
 
 const OK_MS = 10_000;
 const FAIL_MS = 3_000;
@@ -22,7 +24,7 @@ export function useHealth(): HealthInfo & { recheck: () => void } {
     } catch (e) {
       const ae = e instanceof ApiError ? e : null;
       const state: HealthState = ae?.kind === "auth" || ae?.status === 403 ? "auth" : "unreachable";
-      next = { state, host: null, error: ae?.message ?? String(e), checkedAt: Date.now() };
+      next = { state, host: null, error: ae?.message ?? String(e), checkedAt: Date.now(), machine: ae?.machine ?? null };
     }
     if (!alive.current) return;
     setInfo((prev) => ({ ...next, host: next.host ?? prev.host }));

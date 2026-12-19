@@ -3,6 +3,7 @@
 // (a flag: the objection), which is final. An answer given with a decisions certificate carries `scope: "decisions"`:
 // a machine's answer, never the user's.
 import { getJson, postJson } from "./client";
+import { addr } from "./address";
 
 export type DecisionStatus = "open" | "answered" | "unverified";
 /** A risk is a decision with three more fields; a flag says what an agent chose and why. */
@@ -88,13 +89,13 @@ export const decisionsApi = {
    * when it is named, else of this server; with `machine` alone, all of that machine's. */
   list: (folder?: string | null, machine?: string | null) => {
     const q = [machine ? `machine=${enc(machine)}` : "", folder ? `folder=${enc(folder)}` : ""].filter(Boolean).join("&");
-    return getJson<DecisionList>(q ? `/api/decisions?${q}` : "/api/decisions");
+    return getJson<DecisionList>(q ? addr(`/api/decisions?${q}`) : addr("/api/decisions"));
   },
-  get: (id: string) => getJson<Decision | Flag>(`/api/decisions/${enc(id)}`),
+  get: (id: string) => getJson<Decision | Flag>(addr(`/api/decisions/${enc(id)}`)),
   answer: (id: string, option: string, comment: string, sha256?: string) =>
-    postJson<Decision>(`/api/decisions/${enc(id)}/answer`, sha256 ? { option, comment, sha256 } : { option, comment }),
+    postJson<Decision>(addr(`/api/decisions/${enc(id)}/answer`), sha256 ? { option, comment, sha256 } : { option, comment }),
   object: (id: string, comment: string, sha256?: string) =>
-    postJson<Flag>(`/api/decisions/${enc(id)}/object`, sha256 ? { comment, sha256 } : { comment }),
+    postJson<Flag>(addr(`/api/decisions/${enc(id)}/object`), sha256 ? { comment, sha256 } : { comment }),
 };
 
 export const isFlag = (d: Decision | Flag): d is Flag => d.kind === "flag";

@@ -18,6 +18,7 @@ import {
   browserCodecs, clock, endedEarly, lacks, newStreamId, parsePlan, RESUME_AFTER_MS, startParam, STREAMS_BUSY, videoFailText,
   type VideoPlan, type VideoWhy,
 } from "./videoModel";
+import { addr } from "../../../api/address";
 
 type Refusal = { ok: false; why: VideoWhy; detail: string; missing?: "bwrap" | "ffmpeg" };
 
@@ -29,7 +30,7 @@ const query = (params: Record<string, string>) => {
 async function getPlan(rel: string, start: string, can: string, signal: AbortSignal): Promise<{ ok: true; plan: VideoPlan } | Refusal> {
   let r: Response;
   try {
-    r = await transport().fetch("/api/files/video" + query({ path: rel, start, can }), { signal });
+    r = await transport().fetch(addr("/api/files/video") + query({ path: rel, start, can }), { signal });
   } catch (e) {
     if (signal.aborted) throw e;
     throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
@@ -54,7 +55,7 @@ async function getPlan(rel: string, start: string, can: string, signal: AbortSig
 }
 
 function streamPath(rel: string, id: string, start: number, can: string): string {
-  return "/api/files/video/stream" + query({ path: rel, id, start: String(start), can });
+  return addr("/api/files/video/stream") + query({ path: rel, id, start: String(start), can });
 }
 
 function streamUrl(rel: string, id: string, start: number, can: string): string {

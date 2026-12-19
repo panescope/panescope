@@ -4,6 +4,8 @@ import type { Instance } from "../../api/instance";
 import { useInstance } from "../../state/instance";
 import { Box, Check, Code2, Folder, FolderGit2, FolderOpen, FolderTree, GitBranch, Library, MoreVertical, TerminalSquare } from "lucide-react";
 import { codeHref } from "../../api/code";
+import { pageMachine } from "../../api/address";
+import { NotPassed } from "../../components/Machines";
 import type { ContainerLink, GitSummary, OverrideKind, PaneLink, ProcSummary, ProjectEntry } from "../../api/projects";
 import type { PaneStatus } from "../../api/types";
 import { Menu, MenuItem, MenuSep } from "../../components/Menu";
@@ -162,7 +164,11 @@ export function EntryMenu({
           <MenuItem icon={<TerminalSquare size={15} />} onClick={() => (close(), onNewSession(e.path, e.root))}>
             New tmux session here
           </MenuItem>
-          {noCode ? (
+          {pageMachine() ? (
+            <div role="menuitem" aria-disabled className="hidden w-full px-3 py-2 md:block">
+              <NotPassed what="VS Code" />
+            </div>
+          ) : noCode ? (
             <div role="menuitem" aria-disabled className="hidden w-full cursor-not-allowed items-center gap-2 px-3 py-2 text-left opacity-50 md:flex" title={`VS Code is not available: ${noCode}`}>
               <span className="inline-flex w-4 justify-center opacity-80">
                 <Code2 size={15} />
@@ -172,7 +178,7 @@ export function EntryMenu({
           ) : root && (
             <a
               role="menuitem"
-              href={codeHref(absPath(root, e.path))}
+              href={codeHref(absPath(root, e.path))!}
               target="_blank"
               rel="noopener"
               onClick={close}

@@ -3,9 +3,10 @@
 // same-origin fetches (the browser sends Origin) with a JSON body (D24); the
 // upload is an XHR with application/octet-stream for progress (D54). A 409 is a
 // typed result, not an exception string.
-import { ApiError, errorText, getJson, looksLikeSignIn, noAnswerDrive, postJson, readJson } from "./client";
+import { ApiError, errorText, getJson, looksLikeSignIn, MACHINE_HEADER, noAnswerDrive, postJson, readJson } from "./client";
 import { urlRoot } from "../lib/roots";
 import { transport } from "./transport";
+import { addr } from "./address";
 
 export type EntryType = "file" | "dir" | "symlink" | "other";
 export type Entry = {
@@ -57,7 +58,7 @@ async function sendJson(method: string, path: string, body: unknown): Promise<{ 
   } catch (e) {
     throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
   }
-  if (r.status === 409 && (r.headers.get("content-type") ?? "").includes("json")) {
+  if (r.status === 409 && !r.headers.get(MACHINE_HEADER) && (r.headers.get("content-type") ?? "").includes("json")) {
     const b = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     return { conflict: true, body: b && typeof b === "object" ? b : {} };
   }
@@ -70,13 +71,13 @@ function fileUrl(path: string): string {
 }
 
 export const filesApi = {
-  list: (path: string) => getJson<ListResult>("/api/files/list" + q({ path })),
-  stat: (path: string) => getJson<Entry & { path: string }>("/api/files/stat" + q({ path })),
-  text: (path: string) => getJson<TextFile>("/api/files/text" + q({ path })),
-  rawUrl: (path: string) => fileUrl("/api/files/raw" + q({ path })),
-  downloadUrl: (path: string) => fileUrl("/api/files/download" + q({ path })),
+  list: (path: string) => getJson<ListResult>(addr("/api/files/list") + q({ path })),
+  stat: (path: string) => getJson<Entry & { path: string }>(addr("/api/files/stat") + q({ path })),
+  text: (path: string) => getJson<TextFile>(addr("/api/files/text") + q({ path })),
+  rawUrl: (path: string) => fileUrl(addr("/api/files/raw") + q({ path })),
+  downloadUrl: (path: string) => fileUrl(addr("/api/files/download") + q({ path })),
   /** A PDF itself, inline, for the browser's own viewer in a tab of its own. */
-  pdfOpenUrl: (path: string) => fileUrl("/api/files/pdf/open" + q({ path })),
+  pdfOpenUrl: (path: string) => fileUrl(addr("/api/files/pdf/open") + q({ path })),
   /**
    * At most the first `limit` bytes of a file (a Range request on /download; the table reads a
    * file too large for the text route this way), and the file's
@@ -85,7 +86,7 @@ export const filesApi = {
   async head(path: string, limit: number, signal?: AbortSignal): Promise<{ bytes: ArrayBuffer; total: number }> {
     let r: Response;
     try {
-      r = await transport().fetch("/api/files/download" + q({ path }), { signal, headers: { Range: `bytes=0-${limit - 1}` } });
+      r = await transport().fetch(addr("/api/files/download") + q({ path }), { signal, headers: { Range: `bytes=0-${limit - 1}` } });
     } catch (e) {
       throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
     }
@@ -103,7 +104,7 @@ export const filesApi = {
   async convert(path: string, limit: number, signal?: AbortSignal): Promise<ConvertResult> {
     let r: Response;
     try {
-      r = await transport().fetch("/api/files/convert" + q({ path }), { signal });
+      r = await transport().fetch(addr("/api/files/convert") + q({ path }), { signal });
     } catch (e) {
       throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
     }
@@ -130,20 +131,20 @@ export const filesApi = {
 
   /** Save with edit safety (D52): base = the loaded version, null = must not exist; force skips the check. */
   async save(path: string, content: string, base: string | null, force = false): Promise<SaveResult> {
-    const r = await sendJson("PUT", mu("/api/files/text"), force ? { path, content, base, force: true } : { path, content, base });
+    const r = await sendJson("PUT", mu(addr("/api/files/text")), force ? { path, content, base, force: true } : { path, content, base });
     if (r.conflict) return { ok: false, conflict: true, current: (r.body.current as FileVersion | null | undefined) ?? null };
     return { ok: true, version: r.body as FileVersion };
   },
-  mkdir: (path: string) => postJson<{ path: string }>(mu("/api/files/mkdir"), { path }),
-  rename: (from: string, to: string) => postJson<{ path: string }>(mu("/api/files/rename"), { from, to }),
-  delete: (path: string, confirm: string) => postJson<{ deleted: string; entries: number }>(mu("/api/files/delete"), { path, confirm }),
+  mkdir: (path: string) => postJson<{ path: string }>(mu(addr("/api/files/mkdir")), { path }),
+  rename: (from: string, to: string) => postJson<{ path: string }>(mu(addr("/api/files/rename")), { from, to }),
+  delete: (path: string, confirm: string) => postJson<{ deleted: string; entries: number }>(mu(addr("/api/files/delete")), { path, confirm }),
 
   /** One file per request, streamed body (D54); 409 (name exists) → {conflict}. */
   upload(dir: string, name: string, body: Blob, opts: { overwrite?: boolean; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal } = {}): Promise<UploadResult> {
-    const url = "/api/files/upload" + q({ dir, name, overwrite: opts.overwrite ? "1" : "0" });
+    const url = addr("/api/files/upload") + q({ dir, name, overwrite: opts.overwrite ? "1" : "0" });
     const progress = opts.onProgress ?? (() => undefined);
     const finish = async (r: Response): Promise<UploadResult> => {
-      if (r.status === 409) {
+      if (r.status === 409 && !r.headers.get(MACHINE_HEADER)) {
         const b = (await r.json().catch(() => ({}))) as { detail?: unknown };
         return { ok: false, conflict: true, detail: typeof b.detail === "string" ? b.detail : "exists" };
       }
@@ -157,9 +158,13 @@ export const filesApi = {
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
       xhr.upload.onprogress = (e) => progress(e.loaded, e.lengthComputable ? e.total : body.size);
       xhr.onload = () => {
-        const ct = xhr.getResponseHeader("content-type") ?? "";
+        const headers: Record<string, string> = {};
+        for (const h of ["content-type", MACHINE_HEADER]) {
+          const v = xhr.getResponseHeader(h);
+          if (v) headers[h] = v;
+        }
         // Response() refuses 1xx/0; anything the server answered is ≥ 200.
-        resolve(new Response(xhr.status === 204 ? null : xhr.responseText, { status: xhr.status, headers: ct ? { "content-type": ct } : {} }));
+        resolve(new Response(xhr.status === 204 ? null : xhr.responseText, { status: xhr.status, headers }));
       };
       xhr.onerror = () => reject(new ApiError("Network error during upload", 0, "network"));
       xhr.onabort = () => reject(new ApiError("Upload cancelled", 0, "network"));

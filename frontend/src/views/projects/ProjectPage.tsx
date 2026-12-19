@@ -7,6 +7,8 @@ import { MissingDep } from "../../components/MissingDep";
 import { useInstance } from "../../state/instance";
 import { ArrowLeft, Code2, FileText, FolderOpen, Pencil, RefreshCw, TerminalSquare } from "lucide-react";
 import { codeHref } from "../../api/code";
+import { pageMachine } from "../../api/address";
+import { NotPassed } from "../../components/Machines";
 import { filesApi, fileErrorText, type TextFile } from "../../api/files";
 import type { ProjectDetail } from "../../api/projects";
 import { formatBytes, formatCpu, tildify } from "../../lib/format";
@@ -73,13 +75,15 @@ export default function ProjectPage({ rel, rootName }: { rel: string; rootName: 
         <button className="btn h-9" onClick={() => onNewSession(rel, rootName ?? "")}>
           <TerminalSquare size={16} /> New <span className="hidden sm:inline">tmux</span> session<span className="hidden sm:inline"> here</span>
         </button>
-        {noCode ? (
+        {pageMachine() ? (
+          <NotPassed what="VS Code" className="hidden md:inline" />
+        ) : noCode ? (
           <span className="btn hidden h-9 cursor-not-allowed opacity-50 md:inline-flex" title={`VS Code is not available: ${noCode}`}>
             <Code2 size={16} /> Open in VS Code
           </span>
         ) : root && (
           // D83: desktop only; the backend starts the editor on demand.
-          <a className="btn hidden h-9 md:inline-flex" href={codeHref(absPath(root, rel))} target="_blank" rel="noopener" title="Open this folder in VS Code in a new tab">
+          <a className="btn hidden h-9 md:inline-flex" href={codeHref(absPath(root, rel))!} target="_blank" rel="noopener" title="Open this folder in VS Code in a new tab">
             <Code2 size={16} /> Open in VS Code
           </a>
         )}

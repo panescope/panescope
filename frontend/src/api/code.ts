@@ -1,5 +1,6 @@
 // VS Code in the browser (D77/D83).
 import { getJson, postJson } from "./client";
+import { addr, pageMachine } from "./address";
 
 export type CodeStatus = {
   running: boolean;
@@ -13,11 +14,13 @@ export type CodeStatus = {
 };
 
 export const codeApi = {
-  status: () => getJson<CodeStatus>("/api/code/status"),
-  stop: () => postJson<{ stopped: boolean }>("/api/code/stop", {}),
+  status: () => getJson<CodeStatus>(addr("/api/code/status")),
+  stop: () => postJson<{ stopped: boolean }>(addr("/api/code/stop"), {}),
 };
 
-/** The editor for an absolute folder (opens in a new tab; the backend starts the server on demand). */
-export function codeHref(absFolder: string): string {
+/** The editor for an absolute folder (opens in a new tab; the backend starts the server on demand).
+ * Null on a machine shown through its hub: VS Code is not passed through, only its own panel has it. */
+export function codeHref(absFolder: string): string | null {
+  if (pageMachine()) return null;
   return "/code/?" + new URLSearchParams({ folder: absFolder }).toString();
 }

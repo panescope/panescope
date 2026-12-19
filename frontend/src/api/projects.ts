@@ -1,6 +1,7 @@
 // Typed client for the project routes (backend/panescope/routers/projects.py).
 import { getJson, putJson } from "./client";
 import type { LiveProc } from "./system";
+import { addr } from "./address";
 
 export type ProjectKind = "project" | "collection" | "folder";
 export type LastCommit = { sha: string; ts: number; author: string; subject: string };
@@ -57,9 +58,9 @@ export type ProjectDetail = ProjectEntry & {
 };
 
 export const projectsApi = {
-  list: (hidden = false) => getJson<ProjectsList>(`/api/projects?hidden=${hidden ? 1 : 0}`),
+  list: (hidden = false) => getJson<ProjectsList>(addr(`/api/projects?hidden=${hidden ? 1 : 0}`)),
   detail: (path: string, root?: string | null) =>
-    getJson<ProjectDetail>("/api/projects/detail?" + new URLSearchParams(root ? { path, root } : { path }).toString()),
+    getJson<ProjectDetail>(addr("/api/projects/detail?") + new URLSearchParams(root ? { path, root } : { path }).toString()),
   override: (path: string, kind: OverrideKind | "auto", root?: string | null) =>
-    putJson<ProjectsList>("/api/projects/override", root ? { root, path, kind } : { path, kind }),
+    putJson<ProjectsList>(addr("/api/projects/override"), root ? { root, path, kind } : { path, kind }),
 };

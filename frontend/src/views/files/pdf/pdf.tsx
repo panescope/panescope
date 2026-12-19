@@ -22,11 +22,15 @@ import {
   clampWidth, currentPage, fitWidth, Layout, Limiter, PAD, PDF_MAX, pageFailText, parsePage, pdfFailText,
   pictureSize, slotAspect, zoomPercent, zoomStep, type PdfInfo, type PdfWhy,
 } from "./pdfModel";
+import { addr, pageMachine } from "../../../api/address";
+import { NotPassed } from "../../../components/Machines";
 
 const OPEN_TITLE = "Open the original PDF in a new tab, in the browser's own viewer (a browser without one downloads it)";
 
 /** The PDF itself in a new tab, for the browser's own viewer: no opener, no referrer. */
 function OpenOriginal({ rel, short }: { rel: string; short?: boolean }) {
+  // Through a hub the PDF comes with the hub's sandbox policy, which stops the browser's viewer.
+  if (pageMachine()) return <NotPassed what="Open original" className={short ? "hidden sm:inline" : ""} />;
   return (
     <a
       className={"btn px-2 text-xs " + (short ? "h-7" : "h-8")}
@@ -85,7 +89,7 @@ async function refusal(r: Response): Promise<Refusal> {
 }
 
 async function getInfo(rel: string, signal: AbortSignal): Promise<{ ok: true; info: PdfInfo } | Refusal> {
-  const r = await get("/api/files/pdf" + query({ path: rel }), signal);
+  const r = await get(addr("/api/files/pdf") + query({ path: rel }), signal);
   if (!r.ok || looksLikeSignIn(r)) return refusal(r);
   const b = await readJson<Partial<PdfInfo>>(r);
   const pages = Number(b.pages);
@@ -94,7 +98,7 @@ async function getInfo(rel: string, signal: AbortSignal): Promise<{ ok: true; in
 }
 
 async function getPage(rel: string, n: number, size: number, signal: AbortSignal): Promise<{ ok: true; blob: Blob } | Refusal> {
-  const r = await get("/api/files/pdf/page" + query({ path: rel, page: String(n), size: String(size) }), signal, "default");
+  const r = await get(addr("/api/files/pdf/page") + query({ path: rel, page: String(n), size: String(size) }), signal, "default");
   if (!r.ok || looksLikeSignIn(r)) return refusal(r);
   if (!(r.headers.get("content-type") ?? "").startsWith("image/png")) return { ok: false, why: "broken", detail: "not a picture" };
   return { ok: true, blob: await r.blob() };

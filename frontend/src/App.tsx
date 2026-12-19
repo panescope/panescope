@@ -4,7 +4,9 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Activity, FolderGit2, HardDrive, Monitor, Moon, Scale, Sun, TerminalSquare } from "lucide-react";
+import { machineOf, page, pageMachine } from "./api/address";
 import { transport } from "./api/transport";
+import { MachineBanner, MachinePicker, useMachines } from "./components/Machines";
 import { AlarmBadge, CriticalBanner } from "./components/Alarms";
 import { AuthBanner, ExpiryBanner, UnreachableBanner } from "./components/Banners";
 import { IdentityMenu } from "./components/Identity";
@@ -55,6 +57,11 @@ export function App() {
   const healthy = health.state === "ok";
   useEffect(() => (healthy ? startDecisionsPoll() : undefined), [healthy]);
   const openDecisions = useDecisionCount().open ?? 0;
+  const machines = useMachines(true);
+  // Back or Forward to another machine's page: load it afresh, so nothing of one machine stays.
+  useEffect(() => {
+    if (machineOf(path) !== pageMachine()) window.location.reload();
+  }, [path]);
 
   const ctx: ShellCtx = useMemo(() => ({ dark, health, slots: { actions, toolbar }, narrow }), [dark, health, actions, toolbar, narrow]);
 
@@ -71,9 +78,10 @@ export function App() {
               {health.host && <span className="hidden truncate font-mono text-xs text-slate-500 md:inline">{health.host}</span>}
               {mock && <span className="rounded bg-fuchsia-600 px-1.5 text-[10px] font-bold text-white">MOCK</span>}
             </div>
+            <MachinePicker machines={machines} path={VIEW_PATH[view]} />
             <nav className="flex shrink-0 items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/70" aria-label="Views">
               {TABS.map(({ view: v, label, Icon }) => {
-                const url = VIEW_PATH[v] + stickyQuery(search);
+                const url = page(VIEW_PATH[v]) + stickyQuery(search);
                 const on = v === TAB_OF[view];
                 const badge = v === "decisions" && openDecisions > 0 ? openDecisions : 0;
                 return (
@@ -120,7 +128,8 @@ export function App() {
           <div ref={setToolbar} />
         </header>
         {health.state === "auth" && <AuthBanner />}
-        {health.state === "unreachable" && <UnreachableBanner name={machineName(instance, true)} error={health.error} onRetry={health.recheck} />}
+        {health.state === "unreachable" && health.machine && <MachineBanner refusal={health.machine} path={VIEW_PATH[view]} onRetry={health.recheck} />}
+        {health.state === "unreachable" && !health.machine && <UnreachableBanner name={machineName(instance, true)} error={health.error} onRetry={health.recheck} />}
         <CriticalBanner alarms={alarms.alarms} />
         {healthy && instance?.warnings && <ExpiryBanner warnings={instance.warnings} />}
         <ErrorBoundary label={VIEW_LABEL[view]} resetKey={view}>

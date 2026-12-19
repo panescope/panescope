@@ -7,6 +7,7 @@ import { NewSessionDialog, type CreatedPane } from "../../components/Dialogs";
 import { Modal } from "../../components/Modal";
 import { tildify } from "../../lib/format";
 import { linkClick, stickyQuery, useSearch } from "../../router";
+import { page } from "../../api/address";
 import { absPath, baseName, proposeSessionName } from "./filesModel";
 
 export type ToastLink = { label: string; href: string };
@@ -101,7 +102,7 @@ export function NewSessionHere({ rel, root, onClose, onCreated }: { rel: string;
 /** The toast's links after a session was created: the Sessions view, and the new session's terminal
  * when the backend named its pane (the hash of paneHref: #term-N, or #term-<server>/N). */
 export function sessionLinks(search: string, made: CreatedPane | null): ToastLink[] {
-  const sessions = "/sessions" + stickyQuery(search);
+  const sessions = page("/sessions") + stickyQuery(search);
   const links = [{ label: "Open Sessions", href: sessions }];
   if (made) links.push({ label: "Open terminal", href: `${sessions}#term-${made.server ? `${made.server}/` : ""}${made.pane.replace(/^%/, "")}` });
   return links;

@@ -4,6 +4,7 @@ import { transport, WS_OPEN, type SocketLike } from "../api/transport";
 import type { EventMsg } from "../api/types";
 import { defaultOf, parseEvent } from "./model";
 import type { PaneStreams } from "./streams";
+import { addr } from "../api/address";
 
 export type SocketState = "connecting" | "open" | "closed";
 
@@ -128,7 +129,7 @@ export class EventsConnection {
     this.setState("connecting");
     let ws: SocketLike;
     try {
-      ws = transport().socket("/ws/events");
+      ws = transport().socket(addr("/ws/events"));
     } catch {
       this.scheduleRetry();
       return;

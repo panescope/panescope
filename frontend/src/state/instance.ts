@@ -4,13 +4,14 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { instanceApi, type Instance } from "../api/instance";
 import { setHome } from "../lib/format";
+import { scopedKey } from "../api/address";
 
 export const INSTANCE_KEY = "panescope.instance.v1";
 const REFRESH_MS = 5 * 60_000;
 
 function stored(): Instance | null {
   try {
-    const raw = localStorage.getItem(INSTANCE_KEY);
+    const raw = localStorage.getItem(scopedKey(INSTANCE_KEY));
     const v = raw ? (JSON.parse(raw) as Instance) : null;
     return v && typeof v.name === "string" && v.features ? v : null;
   } catch {
@@ -27,7 +28,7 @@ export function setInstance(v: Instance): void {
   current = v;
   setHome(v.home);
   try {
-    localStorage.setItem(INSTANCE_KEY, JSON.stringify(v));
+    localStorage.setItem(scopedKey(INSTANCE_KEY), JSON.stringify(v));
   } catch {
     /* private mode: memory only */
   }

@@ -15,6 +15,8 @@ export type { TermMode };
 import { QuickInput } from "./QuickInput";
 import { TermStatusBar } from "./TermStatusBar";
 import { StatusChip } from "./StatusChip";
+import { addr } from "../api/address";
+import { machineCloseText } from "../api/machines";
 
 type ConnState =
   | { s: "connecting" }
@@ -22,6 +24,8 @@ type ConnState =
   | { s: "closed"; message: string; code: number };
 
 export function closeMessage(code: number, reason: string | null, who: WhoAmI | null = lastWhoAmI()): string {
+  const viaHub = machineCloseText(code, reason); // a machine shown through its hub: offline, update needed, …
+  if (viaHub) return viaHub;
   switch (code) {
     case 1000:
       return reason || "Terminal closed.";
@@ -378,7 +382,7 @@ export function FullTerminal({ pane, paneGeo, mode, panFont, onMode, onPanFont, 
         follow();
       }, 250);
     };
-    const ws = transport().socket(`/ws/term/${idNum(pane.id)}?cols=${term.cols}&rows=${term.rows}${serverQuery(pane.id, "&")}`);
+    const ws = transport().socket(addr(`/ws/term/${idNum(pane.id)}?cols=${term.cols}&rows=${term.rows}${serverQuery(pane.id, "&")}`));
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
     let closedByUs = false;
