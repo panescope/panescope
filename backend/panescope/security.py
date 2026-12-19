@@ -85,7 +85,7 @@ applies there; a certificate that is not of full scope gets nothing under ``/m/`
 certificate included, on every path). The audit line keeps the whole path. Without the role a path
 under ``/m/`` is judged as it always was (a page of the SPA).
 
-A member (``[member] hub``, off by default) also takes requests from its hub over the link it dialled
+A member (a stored join, ``panescope join``; none by default) also takes requests from its hub over the link it dialled
 out; they enter the app through ``enter_from_link``, never through this gate and never by a header,
 with the hub's name plus the identity the hub checked, after the member's own switches.
 
@@ -577,7 +577,7 @@ class GateMiddleware:
 
 
 # -- a request that arrives over a member's link ----------------------------------------------
-# A member (``[member] hub``) takes requests from its hub over the one websocket it dialled out
+# A member (a stored join) takes requests from its hub over the one websocket it dialled out
 # (``member/client.py``). They never pass through ``GateMiddleware``: no header and no address can
 # make a request one of these. The link's handshake proved the hub's stored key; the hub checked the
 # browser's login and its Origin. ``member/serve.py`` builds the scope from the stream's OPEN header

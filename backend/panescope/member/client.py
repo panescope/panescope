@@ -24,7 +24,8 @@ identities) every ``POLL`` seconds the whole time: while dialling, while linked 
 After ``panescope leave`` (another process) or a new join it drops the attempt or closes the link,
 reads the join again, and links to the new hub or, with no join left, returns. When the hub closes the
 authenticated link as removed (code 1001, ``registry.REMOVED``), the client deletes the stored keys and
-returns.
+returns; only those keys: a join stored since (a leave and a new join before the client noticed) stays
+(``MemberStore.clear`` checks under the folder's lock).
 
 **Failures.** A removal whose keys cannot be deleted is recorded (``status.json``: ``removed``, with
 why) and those keys are never dialled with again; ``panescope doctor`` reports it. A stored join that
@@ -160,7 +161,7 @@ class MemberClient:
                 outcome = await self._once(joined, stamp)
                 if outcome == REMOVED:
                     try:
-                        await asyncio.to_thread(self.store.clear)
+                        deleted = await asyncio.to_thread(self.store.clear, stamp)   # that join, never a newer one
                     except (OSError, StoreError) as e:
                         log.error("member: the hub %s removed this machine, but its keys could not be deleted: %s",
                                   joined.hub, e)
@@ -168,8 +169,12 @@ class MemberClient:
                                                 f"({e}); run `panescope leave`")
                         stuck = stamp
                     else:
-                        log.warning("member: the hub %s removed this machine; its keys are deleted", joined.hub)
-                        self.state = "removed"
+                        if deleted:
+                            log.warning("member: the hub %s removed this machine; its keys are deleted", joined.hub)
+                            self.state = "removed"
+                        else:
+                            log.warning("member: the hub %s removed this machine, but the join stored now is not the "
+                                        "one it removed: that one stays", joined.hub)
                     continue
                 if outcome == LEFT:
                     pause = self.min_pause

@@ -2,6 +2,7 @@
 reconnects with a growing, capped pause, stops after ``leave`` or a removal (and the keys are gone),
 and, over real TLS against a real hub, the join and the link end to end."""
 import asyncio
+import contextlib
 import io
 import json
 import socket
@@ -165,7 +166,7 @@ def test_a_removal_whose_keys_cannot_be_deleted_is_recorded_and_never_dials_agai
     store, key = joined_store(tmp_path, hs.public_raw(fake.key))
     fake.known.add(hs.public_raw(key))
 
-    def broken():
+    def broken(*_):
         raise OSError("read-only file system")
 
     async def go():
@@ -608,3 +609,161 @@ def test_a_panel_started_with_a_join_links_and_the_pin_is_kept(tmp_path, monkeyp
             assert "but this machine joined https://hub.example.org: no link runs" in store.status()["detail"]
     finally:
         config.reload()
+
+
+# --- a removal deletes the join it was announced for, never a newer one -------------------------
+
+def test_clear_with_a_stamp_deletes_only_that_join(tmp_path):
+    hub_key = hs.public_raw(hs.generate())
+    store, _ = joined_store(tmp_path, hub_key)
+    old = store.stamp()
+    assert store.clear() is True                                       # `panescope leave`
+    key_b = hs.generate()
+    store.save(key_b, "https://b.example.org", "labbox", hub_key, None)  # `panescope join <hub B>`
+    assert store.clear(old) is False                                   # the removal of the first join
+    assert store.load().hub == "https://b.example.org"                 # B's join is still there
+    assert store.clear(("unreadable",)) is False and store.load() is not None
+    assert store.clear(store.stamp()) is True and store.load() is None
+    assert store.clear(old) is False                                   # nothing stored: nothing to do
+
+
+def test_a_removal_arriving_after_a_leave_and_a_new_join_keeps_the_new_join(tmp_path):
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(fake.key))
+    fake.known.add(hs.public_raw(key))
+
+    async def go():
+        c = a_client(store, fake, poll=30.0)           # the client does not notice the change before the removal
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: fake.link is not None)
+        link = fake.link
+        assert mj.leave(MemberStore(tmp_path / "member"))[0] is True     # `panescope leave`, another process
+        key_b = hs.generate()
+        fake.known.add(hs.public_raw(key_b))
+        MemberStore(tmp_path / "member").save(key_b, HUB, "labbox", hs.public_raw(fake.key), None)   # a new join
+        await link.close(CLOSE_GONE, REMOVED)          # the old link's removal, arriving now
+        await until(lambda: len(fake.links) == 2 and c.state == "online")   # links again, with the new key
+        got = store.load()
+        assert got is not None and hs.public_raw(got.key) == hs.public_raw(key_b)
+        assert not task.done()
+        task.cancel()
+    run(go())
+
+
+# --- an odd member folder: no spin, logged once, doctor says why --------------------------------
+
+def _watch(store, seconds=0.6, poll=0.05, connect=None):
+    """Run a MemberWatch for ``seconds``; the watch (``runs``: clients started)."""
+    from panescope.member import MemberWatch
+    dialled = []
+
+    async def refuse(url, ctx):
+        dialled.append(url)
+        raise OSError("no network in this test")
+
+    async def go():
+        w = MemberWatch(store, gated(Recorder()), poll=poll, connect=connect or refuse,
+                        min_pause=0.02, max_pause=0.16)
+        task = asyncio.ensure_future(w.run())
+        await asyncio.sleep(seconds)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        w.dialled = dialled
+        return w
+    return run(go())
+
+
+def _folder(tmp_path):
+    d = tmp_path / "member"
+    d.mkdir(mode=0o700)
+    return d
+
+
+@pytest.mark.parametrize("form", ["empty", "key.pem a symlink", "key.pem a folder", "key.pem too large"])
+def test_without_hub_json_no_client_starts_whatever_key_pem_is(tmp_path, form):
+    from panescope.hub.store import MAX_FILE
+    d = _folder(tmp_path)
+    if form == "key.pem a symlink":
+        (d / "key.pem").symlink_to("/etc/passwd")
+    elif form == "key.pem a folder":
+        (d / "key.pem").mkdir()
+    elif form == "key.pem too large":
+        (d / "key.pem").write_bytes(b"x" * (MAX_FILE + 1))
+        (d / "key.pem").chmod(0o600)
+    store = MemberStore(d)
+    assert store.has_join() is False
+    w = _watch(store)
+    assert w.runs == 0 and w.dialled == [], w.runs
+
+
+@pytest.mark.parametrize("form", ["mode 0755", "a symlink"])
+def test_a_folder_that_cannot_be_used_is_no_join_and_is_logged_once(tmp_path, form, caplog):
+    hub_key = hs.public_raw(hs.generate())
+    real, _ = joined_store(tmp_path / "real", hub_key)            # a whole join inside, still not used
+    if form == "mode 0755":
+        real.root.chmod(0o755)
+        store = real
+    else:
+        (tmp_path / "member").symlink_to(real.root)
+        store = MemberStore(tmp_path / "member")
+    with caplog.at_level("ERROR", logger="panescope.member"):
+        w = _watch(store)
+    said = [r for r in caplog.records if "cannot be used, no link runs" in r.getMessage()]
+    assert w.runs == 0 and w.dialled == [] and len(said) == 1, (w.runs, len(said))
+
+
+@pytest.mark.parametrize("form", ["hub.json a folder", "hub.json a symlink"])
+def test_a_hub_json_that_cannot_be_read_starts_one_client_that_waits(tmp_path, form, caplog):
+    hub_key = hs.public_raw(hs.generate())
+    elsewhere, _ = joined_store(tmp_path / "other", hub_key)
+    d = _folder(tmp_path)
+    if form == "hub.json a folder":
+        (d / "hub.json").mkdir()
+    else:
+        (d / "hub.json").symlink_to(elsewhere.root / "hub.json")
+    with caplog.at_level("ERROR", logger="panescope.member"):
+        w = _watch(MemberStore(d))
+    said = [r for r in caplog.records if "cannot be read" in r.getMessage()]
+    assert w.runs == 1 and w.dialled == [] and len(said) == 1, (w.runs, len(said))
+
+
+def test_a_status_json_that_cannot_be_written_does_not_stop_the_link(tmp_path, monkeypatch):
+    from panescope.cli import doctor
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(fake.key))
+    fake.known.add(hs.public_raw(key))
+    (tmp_path / "member" / "status.json").mkdir()
+    w = _watch(store, seconds=0.8, connect=fake.connect)
+    assert w.runs == 1 and len(fake.links) == 1, (w.runs, len(fake.links))
+    monkeypatch.setattr("panescope.member.store_from_config", lambda: store)
+    monkeypatch.setattr(config, "value", lambda k, *a, **kw: [] if k == "member.refuse" else None)
+    check = doctor._member_check()
+    assert check["status"] == "warn" and "status.json" in check["detail"], check
+
+
+def test_doctor_names_a_key_left_in_a_form_that_cannot_be_used(tmp_path, monkeypatch):
+    from panescope.cli import doctor
+    d = _folder(tmp_path)
+    (d / "key.pem").mkdir()
+    monkeypatch.setattr("panescope.member.store_from_config", lambda: MemberStore(d))
+    monkeypatch.setattr(config, "value", lambda k, *a, **kw: [] if k == "member.refuse" else None)
+    check = doctor._member_check()
+    assert check["status"] == "warn" and "no join is stored" in check["detail"] and "key.pem" in check["detail"], check
+    (d / "key.pem").rmdir()
+    assert doctor._member_check() is None                              # an empty folder: nothing to say
+
+
+@pytest.mark.parametrize("how", ["returns", "raises"])
+def test_the_watch_waits_a_poll_before_it_starts_a_client_again(tmp_path, monkeypatch, how, caplog):
+    store, _ = joined_store(tmp_path, hs.public_raw(hs.generate()))
+
+    async def at_once(self):
+        if how == "raises":
+            raise RuntimeError("a bug")
+    monkeypatch.setattr(mc.MemberClient, "run", at_once)
+    with caplog.at_level("ERROR", logger="panescope.member"):
+        w = _watch(store, seconds=0.6, poll=0.05)
+    assert 1 <= w.runs <= 14, w.runs                                    # about 0.6 s / 0.05 s, never thousands
+    if how == "raises":
+        assert sum("the link client failed" in r.getMessage() for r in caplog.records) == 1

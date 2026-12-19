@@ -4,8 +4,10 @@
 the invite's one-time code over verified TLS, checks the hub's key against the fingerprint in the
 invite and stores both (``state.py``). Only that command, run by this user, stores a join. The app's
 lifespan runs a ``MemberWatch``: it looks every ``POLL`` seconds whether a join is stored (one look at
-``<state>/member``, nothing else while there is none) and, once one is, runs the link client
-(``client.py``) for as long as it stays: one outbound websocket, reconnected by itself. So a join
+``<state>/member/hub.json``, nothing else while there is none) and, once one is, runs the link client
+(``client.py``) for as long as it stays: one outbound websocket, reconnected by itself. A folder that
+cannot be used is no join (logged once; ``panescope doctor`` says why), and after a client ends, for
+whatever reason, the watch waits a full ``POLL`` before it looks again: it never spins. So a join
 links within about a second in a panel that is running, and at the start of one started later, with no
 setting and no restart. A stream the hub opens on the link is served by the member's own app
 (``serve.py``) through ``security.enter_from_link``, after the member's switches (``[member] refuse``,
@@ -51,13 +53,25 @@ class MemberWatch:
         self.client_kw = client              # tests: connect=, min_pause=, ...
         self.client = None                   # the running MemberClient, None without a join
         self.runs = 0                        # clients started (tests)
+        self.said: str | None = None         # the folder trouble logged last, so each is logged once
+        self.failed: str | None = None       # the client failure logged last
+
+    def _say(self, why: str | None) -> None:
+        """Log ``why`` once: again only after it changed (None: all is well again)."""
+        if why is not None and why != self.said:
+            log.error("member: %s", why)
+        self.said = why
 
     def _joined(self) -> bool:
         from ..hub.store import StoreError
         try:
-            return self.store.has_join()
-        except (OSError, StoreError):
-            return True                      # the client reads it, says why and waits until it changes
+            got = self.store.has_join()
+        except (OSError, StoreError) as e:
+            # Fail closed: no link while the folder cannot be used; logged once, ``panescope doctor`` says why.
+            self._say(f"the member's folder {self.store.root} cannot be used, no link runs: {e}")
+            return False
+        self._say(None)
+        return got
 
     async def run(self) -> None:
         from .client import MemberClient
@@ -68,10 +82,19 @@ class MemberWatch:
                 self.runs += 1
                 try:
                     await self.client.run()          # returns once no join is stored
+                    self.failed = None
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - the watch outlives a client that failed
+                    why = f"{type(e).__name__}: {e}"
+                    if why != self.failed:           # logged once, again only when it changes
+                        log.exception("member: the link client failed; the watch starts it again")
+                    self.failed = why
                 finally:
                     client, self.client = self.client, None
                     await client.close()
-                continue
+            # Whatever the client returned, a full poll before the next look: a state the client gives up on
+            # at once (one that reads as joined, then as no join) costs one look a poll, never a spin.
             await asyncio.sleep(self.poll)
 
     async def close(self) -> None:

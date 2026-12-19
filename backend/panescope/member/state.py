@@ -21,7 +21,8 @@ Writes go to a temp file (0600, fsync) renamed into place. ``key.pem`` is writte
 files read in full. ``save``, ``clear`` and ``write_status`` hold an exclusive lock on the folder, and
 ``save`` never replaces a join: of two joins at once one is stored and the other refused, and a join
 and a leave at once never leave half a join. A file that cannot be read fails closed (no link).
-``clear`` (``panescope leave``, and a removal the hub announced) deletes all three.
+``clear`` (``panescope leave``, and a removal the hub announced) deletes all three; for a removal only
+while the join stored is still the one the link was made with (``expect``).
 """
 from __future__ import annotations
 
@@ -144,9 +145,21 @@ class MemberStore:
             os.close(dfd)
 
     def has_join(self) -> bool:
-        """Whether a join is stored (``hub.json`` is there, readable or not)."""
-        st = self.stamp()
-        return st is not None and st[0] is not None
+        """Whether a join is stored: ``hub.json`` is there, in whatever form (the link client says when it
+        cannot be read). Looks at that one name alone, never at ``key.pem``: a missing ``hub.json`` is no
+        join whatever else the folder holds. ``StoreError`` when the folder cannot be used (it cannot say)."""
+        dfd = open_dir(self.root, create=False)
+        if dfd is None:
+            return False
+        try:
+            os.stat(HUB, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            raise StoreError(f"{HUB}: {e.strerror}") from None
+        finally:
+            os.close(dfd)
+        return True
 
     def save(self, key: Ed25519PrivateKey, hub: str, name: str, hub_key: bytes, ca: str | None) -> Joined:
         body = {"v": FORMAT, "hub": hub, "name": name, "hub_key": hs.b64e(hub_key), "ca": ca,
@@ -166,14 +179,22 @@ class MemberStore:
             os.close(dfd)
         return Joined(hub, name, hub_key, ca, body["joined"], key)
 
-    def clear(self) -> bool:
-        """Delete the join and the key; True when there was a join."""
+    def clear(self, expect: tuple | None = None) -> bool:
+        """Delete the join and the key; True when there was a join. With ``expect`` (a ``stamp``), only
+        that join: when the join stored now is another one (a leave and a new join meanwhile) or none,
+        nothing is deleted and the answer is False. The check and the deletion hold the folder's lock,
+        so a join stored meanwhile is never deleted."""
         dfd = open_dir(self.root, create=False)
         if dfd is None:
             return False
         try:
             _lock(dfd)
-            had = read_file(dfd, HUB) is not None
+            got = read_file(dfd, HUB)
+            if expect is not None:
+                key = read_file(dfd, KEY)
+                if got is None or (got[0], key and key[0]) != tuple(expect):
+                    return False
+            had = got is not None
             for name in (HUB, KEY, STATUS):            # hub.json first: no half join is ever read
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(name, dir_fd=dfd)

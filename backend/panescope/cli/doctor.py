@@ -496,6 +496,13 @@ def _member_check() -> dict | None:
     except (OSError, StoreError) as e:
         return _check("member", title, "warn", f"the stored join cannot be read ({e}): no link runs",
                       steps=[{"text": "Leave and join again with a new invite", "cmd": "panescope leave"}])
+    if joined is None:
+        try:
+            store.stamp()                    # a key left without a join, in a form that cannot be used
+        except (OSError, StoreError) as e:
+            return _check("member", title, "warn", f"no join is stored, but the member's folder holds a file that "
+                          f"cannot be used ({e}); the panel ignores it", steps=[
+                              {"text": f"Remove that file from {store.root} (the panel never writes it in that form)"}])
     if hub is None and joined is None:
         return None
     if joined is None:
@@ -513,7 +520,12 @@ def _member_check() -> dict | None:
     bits = [f"{joined.hub} as {joined.name}" + (" (pinned by [member] hub)" if hub else ""),
             "TLS verified against the hub's own CA" if joined.ca else "TLS verified by the system's trust",
             "refuses " + ", ".join(refuse) if refuse else "refuses no group"]
-    st = store.status()
+    try:
+        st = store.status()
+    except (OSError, StoreError) as e:
+        bits.append(f"what the panel's link saw cannot be read ({e})")
+        return _check("member", title, "warn", "; ".join(bits),
+                      steps=[{"text": f"Remove status.json from {store.root}: the panel writes it again as a file"}])
     if st and isinstance(st.get("at"), int):
         when = dt.datetime.fromtimestamp(st["at"]).astimezone().strftime("%Y-%m-%d %H:%M")
         bits.append(f"the panel's link was last {st.get('state')} ({when}"
