@@ -16,6 +16,7 @@ from .code.manager import get_manager as get_code_manager
 from .code.proxy import CodeProxy
 from .routers import code as code_routes
 from .routers import decisions as decisions_routes
+from .hub import passthrough
 from .hub import server as hub_server
 from . import member
 from .routers import core, procs, sessions, storage, term
@@ -55,6 +56,9 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
     app.include_router(decisions_routes.api)  # /api/decisions, no lifespan
     app.include_router(hub_server.api)  # /hub/join, /hub/link (404 without the role); its lifespan runs the removal watcher
     app.include_router(member.api)  # no routes; with [member] hub its lifespan runs the link client to the hub
+    app.include_router(passthrough.api)  # GET /api/machines: the SPA's machine picker (this instance alone without the role)
+    if app.state.hub is not None:  # /m/<name>/api/…, /m/<name>/ws/…: a hub only, so /m/… answers as before elsewhere
+        passthrough.install(app.router)
     app.state.code_proxy = CodeProxy(get_code_manager(app))
     app.mount("/code", app.state.code_proxy)  # VS Code reverse proxy (D77)
     from .web import make_router, spa_dir

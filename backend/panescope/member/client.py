@@ -18,6 +18,11 @@ every ``POLL`` seconds while linked: after ``panescope leave`` (another process)
 closes the link and stops dialling. When the hub closes the authenticated link as removed (code 1001,
 ``registry.REMOVED``), the client deletes the stored keys and stops. A join made for another hub than
 ``[member] hub`` is not used.
+
+**Failures.** A removal whose keys cannot be deleted is recorded (``status.json``: ``removed``, with
+why) and those keys are never dialled with again; ``panescope doctor`` reports it. Any other failure
+of one attempt is logged, recorded as ``offline`` with its reason, and the client tries again after
+its pause: it never ends silently while ``status.json`` says online.
 """
 from __future__ import annotations
 
@@ -91,22 +96,44 @@ class MemberClient:
 
     async def run(self) -> None:
         pause = self.min_pause
+        stuck = None                         # the join's stamp when the hub removed it but it could not be deleted
         while True:
-            joined = await asyncio.to_thread(self._load)
-            if joined is None:
-                self.state = "removed" if self.state == "removed" else "not joined"
-                pause = self.min_pause
-                await asyncio.sleep(self.poll)
-                continue
             t0 = time.monotonic()
-            outcome = await self._once(joined)
-            if outcome == REMOVED:
-                log.warning("member: the hub %s removed this machine; its keys are deleted", joined.hub)
-                await asyncio.to_thread(self.store.clear)
-                self.state = "removed"
-                continue
-            if outcome == LEFT:
-                continue
+            try:
+                joined = await asyncio.to_thread(self._load)
+                if joined is not None and stuck is not None:
+                    if await asyncio.to_thread(self.store.stamp) == stuck:
+                        await asyncio.sleep(self.poll)   # removed: never dial with those keys again
+                        continue
+                    stuck = None                         # a new join (or a leave) replaced it
+                if joined is None:
+                    self.state = "removed" if self.state == "removed" else "not joined"
+                    pause = self.min_pause
+                    await asyncio.sleep(self.poll)
+                    continue
+                outcome = await self._once(joined)
+                if outcome == REMOVED:
+                    stamp = None
+                    try:
+                        stamp = await asyncio.to_thread(self.store.stamp)
+                        await asyncio.to_thread(self.store.clear)
+                    except (OSError, StoreError) as e:
+                        log.error("member: the hub %s removed this machine, but its keys could not be deleted: %s",
+                                  joined.hub, e)
+                        self._status("removed", f"the hub removed this machine, but its keys could not be deleted "
+                                                f"({e}); run `panescope leave`")
+                        stuck = stamp
+                    else:
+                        log.warning("member: the hub %s removed this machine; its keys are deleted", joined.hub)
+                        self.state = "removed"
+                    continue
+                if outcome == LEFT:
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - the client must outlive one bad attempt
+                log.exception("member: the link client failed; it tries again")
+                outcome = f"the link client failed: {type(e).__name__}: {e}"[:300]
             self._status("offline", outcome)
             if time.monotonic() - t0 >= self.stable:
                 pause = self.min_pause

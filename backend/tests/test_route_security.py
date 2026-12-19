@@ -133,6 +133,7 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "DELETE /api/decisions/{did}": [("DELETE", "/api/decisions/20261124-120000-abcdef")],  # withdraw
     "POST /api/decisions/{did}/answer": [("POST", "/api/decisions/20261124-120000-abcdef/answer")],
     "POST /api/decisions/{did}/object": [("POST", "/api/decisions/20261124-120000-abcdef/object")],  # a flag's objection
+    "GET /api/machines": None,  # the SPA's machine picker (hub/passthrough.py)
     "POST /hub/join": None,  # open without a login on a hub only (test_hub_routes.py); here a route like any other
     "WS /hub/link": None,
     "MOUNT /code": [("GET", "/code/"), ("POST", "/code/stable-x/upload"), ("WS", "/code/stable-x")],  # D78
@@ -1307,10 +1308,16 @@ def hub_world(world, tmp_path_factory):
     yield World(world.pki, apps, probes, world.google, world.fake, world.pems)
 
 
+# A hub adds the machine addresses (hub/passthrough.py), and nothing else.
+HUB_ONLY = {f"{m} /m/{{name}}/api/{{rest:path}}" for m in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")} \
+    | {"WS /m/{name}/ws/{rest:path}"}
+
+
 def test_the_hub_has_the_same_routes(world, hub_world):
     for mode, app in hub_world.apps.items():
-        assert missing_from_table(app) == (set(), set()), mode
+        assert missing_from_table(app) == (HUB_ONLY, set()), mode
         assert world.apps[mode].state.hub is None                # the role is off by default
+        assert not (set(walk(world.apps[mode].routes)) & HUB_ONLY)
 
 
 def _case_request(w: World, mode: str, method: str, path: str, case: str) -> Result:
@@ -1471,3 +1478,126 @@ def test_the_join_takes_json_only(hub_world, mode, ctype, ok):
         headers = {**headers, "Content-Type": ctype}
     r = call(hub_world, mode, "POST", "/hub/join", headers, tls_ext)
     assert r.reached is ok and r.status == (200 if ok else 415), (ctype, r)
+
+
+# ------------------------------------------------------------------ a hub: a machine's address, judged by its inner path
+# The probe stands where the pass-through would answer: reaching it means the gate let the request
+# through. Every API route and websocket of the app, under /m/box, must be judged exactly as the same
+# route on an instance without the role, case for case (test_route_refuses, the cross-site cases);
+# a certificate of any other scope gets nothing under /m/.
+
+MACHINE = "/m/box"
+M_API = [(key, method, MACHINE + path) for key, method, path in API_TARGETS]
+M_PAGES = [("GET", MACHINE), ("GET", MACHINE + "/"), ("GET", MACHINE + "/sessions"), ("HEAD", MACHINE + "/files"),
+           ("GET", MACHINE + "/code/"), ("GET", MACHINE + "/assets/index.js")]
+
+
+def _inner(path: str) -> str:
+    return path[len(MACHINE):] if path.startswith(MACHINE + "/") else path
+
+
+def _machine_request(w: World, mode: str, method: str, path: str, case: str, *, inner_ctype: bool) -> Result:
+    """``_case_request`` with the content type of the inner path (or of the whole path, to compare)."""
+    if case.startswith("origin_"):
+        headers, tls_ext = creds(w, mode, "control")
+        if ORIGINS[case] is not None:
+            headers["Origin"] = ORIGINS[case]
+    else:
+        headers, tls_ext = creds(w, mode, case)
+        headers["Origin"] = ORIGIN
+    headers.update(_ctype(method, _inner(path) if inner_ctype else path))
+    headers.setdefault("Accept", "text/html,application/json,*/*")
+    return call(w, mode, method, path, headers, tls_ext)
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_a_machine_address_is_judged_by_its_inner_path(world, hub_world, mode):
+    n = 0
+    for p in _cases():
+        m, method, path, case = p.values
+        if m != mode or not path.startswith(("/api/", "/ws/")):
+            continue
+        a = _machine_request(world, mode, method, path, case, inner_ctype=True)
+        b = _machine_request(hub_world, mode, method, MACHINE + path, case, inner_ctype=True)
+        assert (a.status, a.reached, a.body) == (b.status, b.reached, b.body), (method, path, case, a, b)
+        if method != "WS":
+            assert_p55(mode, path, b.headers, LOGIN_OWN if mode == "google" and b.status == 401 else None)
+        if b.reached:
+            got = hub_world.probes[mode].reached[-1]
+            assert got[2] == MACHINE + path.split("?")[0] and got[3]["scope"] == "full", got
+        n += 1
+    assert n > 500
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_the_content_type_rule_reads_the_inner_path(hub_world, mode):
+    """The upload exception holds for /m/<name>/api/files/upload and nowhere else; JSON elsewhere."""
+    headers, tls_ext = creds(hub_world, mode, "control")
+    for path, ctype, ok in [(MACHINE + "/api/files/upload", "application/octet-stream", True),
+                            (MACHINE + "/api/files/upload", "application/json", False),
+                            (MACHINE + "/api/files/mkdir", "application/octet-stream", False),
+                            (MACHINE + "/api/files/mkdir", "application/json", True),
+                            ("/m/other/api/files/upload", "application/octet-stream", True),
+                            (MACHINE + "/code/x/upload", "multipart/form-data", False),     # no /code exemption
+                            (MACHINE + "/api/files/upload/", "application/octet-stream", False)]:
+        r = call(hub_world, mode, "POST", path, {**headers, "Origin": ORIGIN, "Content-Type": ctype}, tls_ext)
+        assert r.reached is ok and (ok or r.status == 415), (path, ctype, r)
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_a_machine_address_refuses_another_site(hub_world, mode):
+    for key, method, path in M_API:
+        for case, extra in FOREIGN.items():
+            for control in CONTROLS[mode]:
+                headers, tls_ext = creds(hub_world, mode, control)
+                headers.update({**_ctype(method, _inner(path)), **extra})
+                r = call(hub_world, mode, method, path, headers, tls_ext)
+                assert not r.reached and r.status == ("close" if method == "WS" else 403), (case, path, r)
+        headers, tls_ext = creds(hub_world, mode, "control")
+        headers.update({**_ctype(method, _inner(path)), "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"})
+        assert call(hub_world, mode, method, path, headers, tls_ext).reached, path
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_nothing_under_a_machine_address_for_another_scope(world, hub_world, mode):
+    """A decisions certificate (the decision routes included) and an unreadable subject: refused on
+    every API route, websocket and page under /m/."""
+    targets = [(m, p) for _, m, p in M_API] + M_PAGES + [("GET", MACHINE + "/api/decisions"),
+                                                         ("POST", f"{MACHINE}/api/decisions/{DID}/answer")]
+    cases = SCOPED[mode] + (list(BAD_DNS) if mode == "proxy" else list(BAD_SUBJECTS))
+    n = 0
+    for method, path in targets:
+        for case in cases:
+            for headers, tls_ext in scoped_creds(hub_world, mode, case):
+                h = {**headers, "Origin": ORIGIN, "Accept": "application/json", **_ctype(method, _inner(path))}
+                r = call(hub_world, mode, method, path, h, tls_ext)
+                assert not r.reached and r.status in (401, 403, "close"), (case, method, path, r)
+                n += 1
+    assert n > 100
+
+
+@pytest.mark.parametrize("mode", list(CONTROLS))
+def test_a_machine_page_is_judged_as_a_page(world, hub_world, mode):
+    """Pages under /m/ need the login as any page (a navigation without one gets the login page or the
+    readable refusal) and take a navigation from another site; with a login they reach the app."""
+    for method, path in M_PAGES:
+        for case in CRED_CASES[mode] + CONTROLS[mode]:
+            a = _machine_request(world, mode, method, "/projects/demo", case, inner_ctype=False)
+            b = _machine_request(hub_world, mode, method, path, case, inner_ctype=False)
+            if method == "GET":
+                assert (a.status, a.reached) == (b.status, b.reached), (path, case, a, b)
+            else:
+                assert b.reached is case.startswith("control"), (path, case, b)
+        headers, tls_ext = creds(hub_world, mode, "control")
+        r = call(hub_world, mode, method, path, {**headers, "Sec-Fetch-Site": "cross-site"}, tls_ext)
+        assert r.reached, (path, r)
+
+
+def test_without_the_role_a_machine_address_is_a_page_as_before(world):
+    """No pass-through, no prefix taken off: /m/… is judged as the SPA's pages always were."""
+    headers, tls_ext = creds(world, "proxy", "control")
+    for method, path in [("GET", MACHINE + "/api/sessions"), ("GET", MACHINE + "/sessions")]:
+        r = call(world, "proxy", method, path, {**headers, "Sec-Fetch-Site": "cross-site"}, tls_ext)
+        assert r.reached, (path, r)                                   # the cross-site rule is /api's only
+    (dh, dt), = scoped_creds(world, "proxy", "decisions")
+    assert not call(world, "proxy", "GET", MACHINE + "/api/decisions", dh, dt).reached

@@ -78,6 +78,13 @@ secret in proxy mode, TLS in standalone, a credential that comes along must pass
 (it is never used), no header only a browser sends, JSON for the join. Every other path, method and
 websocket is judged as on an instance without the role (``_open_route``).
 
+On a hub, a machine's address ``/m/<name>/…`` (``machine_path``) is judged by the path behind the
+prefix: the cross-site rule, the Origin rule, the content-type rule with its upload exception and
+the login page apply to ``/m/<name>/api/…`` exactly as to ``/api/…``; the ``/code/`` exemption never
+applies there; a certificate that is not of full scope gets nothing under ``/m/`` (a decisions
+certificate included, on every path). The audit line keeps the whole path. Without the role a path
+under ``/m/`` is judged as it always was (a page of the SPA).
+
 A member (``[member] hub``, off by default) also takes requests from its hub over the link it dialled
 out; they enter the app through ``enter_from_link``, never through this gate and never by a header,
 with the hub's name plus the identity the hub checked, after the member's own switches.
@@ -297,6 +304,21 @@ def open_route(kind: str, method: str | None, path: str) -> bool:
     return (kind == "http" and method == "POST" and path == HUB_JOIN) or (kind == "websocket" and path == HUB_LINK)
 
 
+# -- a machine's addresses on a hub -----------------------------------------------------------
+# ``/m/<name>/…``: its API and sockets are passed down that machine's link (``hub/passthrough.py``),
+# its pages are the hub's own SPA. The gate judges the path behind the prefix.
+
+_MACHINE = re.compile(r"/m/([^/]*)(/.*)?", re.S)
+
+
+def machine_path(path: str) -> tuple[str, str] | None:
+    """(name, the path behind the prefix, at least ``/``) for a decoded path under ``/m/``, else None.
+    The name is not checked here: every rule still runs on the inner path, and an unknown name is
+    the pass-through's answer."""
+    m = _MACHINE.fullmatch(path)
+    return (m.group(1), m.group(2) or "/") if m else None
+
+
 _FROM_CONFIG = object()
 
 
@@ -423,15 +445,22 @@ class GateMiddleware:
         if self._hub and open_route(kind, scope.get("method"), path):
             await self._open_route(scope, receive, send, kind, path, client)
             return
+        # On a hub, a machine's address is judged by the path behind ``/m/<name>`` (``rule``, and the
+        # scope seen as having it, ``view``): the cross-site, Origin, content-type and login-page rules
+        # hold there as on the hub's own routes. The /code exemption never applies under /m/.
+        machine = machine_path(path) if self._hub else None
+        rule = machine[1] if machine is not None else path
+        view = {**scope, "path": rule} if machine is not None else scope
         try:
             identity, method, sid, reach = self._authenticate(scope)
             refused = None
         except _Refused as r:
             refused = r
         # A decisions certificate reaches the decision routes only: every other path, every
-        # websocket and /code/ are refused here, so a new route is closed to it by default.
+        # websocket, /code/ and everything under a machine's address are refused here, so a new
+        # route is closed to it by default.
         outside = (refused is None and reach != SCOPE_FULL
-                   and (reach != SCOPE_DECISIONS or kind != "http"
+                   and (machine is not None or reach != SCOPE_DECISIONS or kind != "http"
                         or not decision_route(str(scope.get("method") or ""), path)))  # exact case
 
         if kind == "http" and outside:
@@ -443,7 +472,7 @@ class GateMiddleware:
             if refused is not None:
                 log.warning("reject http %s %s from %s: %s", scope.get("method"), path, client[0], refused.reason)
                 tls = self._tls(scope) if self._mode == "standalone" else None
-                if tls is not None and refused.status == 403 and _wants_login_page(scope):
+                if tls is not None and refused.status == 403 and _wants_login_page(view):
                     if self._google is not None:
                         from .oidc import login_page_response
                         await login_page_response(send)
@@ -454,7 +483,7 @@ class GateMiddleware:
                     return
                 await _plain(send, refused.status, "unauthorized" if refused.status == 401 else "forbidden")
                 return
-            if (why := cross_site(scope)) is not None:
+            if (why := cross_site(view)) is not None:
                 log.warning("reject http %s %s from %s: %s", scope.get("method"), path, client[0], why)
                 await _plain(send, 403, "forbidden origin" if why == "origin null" else "cross-site request refused")
                 return
@@ -470,7 +499,7 @@ class GateMiddleware:
                     pass  # D78
                 elif _has_body(scope) or _method(scope) != "DELETE":
                     ctype = (_header(scope, b"content-type") or "").split(";")[0].strip().lower()
-                    allowed = _allowed_ctype(_method(scope), path)
+                    allowed = _allowed_ctype(_method(scope), rule)
                     if ctype != allowed:
                         log.warning("reject http %s %s from %s: content-type %r", scope.get("method"),
                                     path, client[0], ctype)
@@ -478,7 +507,7 @@ class GateMiddleware:
                         return
         else:  # websocket
             origin = (_header(scope, b"origin") or "").rstrip("/")
-            reason = refused.reason if refused is not None else cross_site(scope)
+            reason = refused.reason if refused is not None else cross_site(view)
             if reason is None and outside:
                 reason = f"{reach} certificate {identity}"
             if reason is None and not hmac.compare_digest(origin.encode("latin-1"), self._origin.encode("latin-1")):

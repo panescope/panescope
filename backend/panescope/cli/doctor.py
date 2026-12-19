@@ -519,6 +519,10 @@ def _member_check() -> dict | None:
         return _check("member", title, "warn", "; ".join(bits),
                       steps=[{"text": "The hub may be down or have removed this machine; the panel keeps trying, "
                                       "waiting longer each time (at most 5 minutes)"}])
+    if st and st.get("state") == "removed":
+        return _check("member", title, "warn", "; ".join(bits),
+                      steps=[{"text": "The hub removed this machine: no link runs. Leave, then join again with a "
+                                      "new invite if it should come back", "cmd": "panescope leave"}])
     return _check("member", title, "ok", "; ".join(bits))
 
 

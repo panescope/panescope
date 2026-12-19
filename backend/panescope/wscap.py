@@ -14,6 +14,10 @@ closed). A request line that cannot be read gets the smallest cap. With its cap 
 marks the scope (``MARK``), and the link route refuses a websocket without the mark (``in_force``), so a
 server started without these classes cannot take a link.
 
+A machine's sockets on a hub (``/m/<name>/ws/…``, ``MACHINE_WS``) get the cap a member puts on a
+message from its hub (``member/serve.py``'s ``MAX_MESSAGE``), so a browser's message the member would
+refuse is never buffered whole; they carry no mark requirement (the pass-through checks the size too).
+
 ``tls.py`` builds its websocket classes on these; ``serve`` passes ``ws_class()`` in proxy mode on a
 hub (without the role, proxy mode keeps uvicorn's own class). They
 depend on uvicorn internals (``self.conn``, ``self.buffer``, ``self.root_path``, ``self.scope``);
@@ -25,9 +29,22 @@ from urllib.parse import unquote
 
 from .hub.frames import MAX_FRAME
 
+import re
+
+from .member.serve import MAX_MESSAGE
 from .security import HUB_LINK as LINK_PATH  # one source for the gate, the route and the cap
 CAPS = {LINK_PATH: MAX_FRAME}
+# A machine's sockets on a hub (``/m/<name>/ws/…``): a browser's message is passed down the link,
+# and a member takes none larger than ``MAX_MESSAGE``; the server never buffers a larger one.
+MACHINE_WS = re.compile(r"/m/[^/]+/ws/.*", re.S)
 SMALLEST = min(CAPS.values())
+
+
+def cap_of(path: str) -> int | None:
+    """The cap for a decoded websocket path, or None for the server's own."""
+    if path in CAPS:
+        return CAPS[path]
+    return MAX_MESSAGE if MACHINE_WS.fullmatch(path) else None
 # Set in the scope's extensions by the classes here, on a capped path once its cap is in force. A route
 # in ``CAPS`` refuses a websocket without it (``in_force``): a server started without these classes
 # (plain ``uvicorn panescope.main:app``) would buffer a whole message of its own size.
@@ -59,7 +76,7 @@ def cap_for(first: bytes, root_path: str = "") -> int | None:
         target = parts[1].decode("ascii")
     except UnicodeDecodeError:
         return SMALLEST
-    return CAPS.get(root_path + unquote(target.partition("?")[0]))
+    return cap_of(root_path + unquote(target.partition("?")[0]))
 
 
 def _scope_path(proto) -> str | None:
@@ -86,7 +103,7 @@ else:
 
         def handle_connect(self, event) -> None:
             super().handle_connect(event)
-            want = CAPS.get(_scope_path(self) or "")
+            want = cap_of(_scope_path(self) or "")
             if want is not None and self.conn.max_message_size != want:  # pragma: no cover - belt and braces
                 self.transport.close()
             elif want is not None:
@@ -102,7 +119,7 @@ else:
     class CappedWSProtocol(WSProtocol):  # type: ignore[misc, valid-type]
         def handle_connect(self, event) -> None:
             super().handle_connect(event)
-            want = CAPS.get(_scope_path(self) or "")
+            want = cap_of(_scope_path(self) or "")
             if want is not None:
                 self.buffer.max_length = want
                 _mark(self, want)

@@ -27,21 +27,47 @@ def walk(routes, prefix: str = "") -> list[str]:
     return out
 
 
-def test_every_route_is_sorted(tmp_path, monkeypatch):
-    # an app with the packaged pages on, so the pages' routes are walked too
+def _apps(tmp_path, monkeypatch):
+    """An app with the packaged pages on, so the pages' routes are walked too; and the same on a hub."""
     (tmp_path / "web").mkdir()
     (tmp_path / "web" / "index.html").write_text("<!doctype html>")
     cfg = tmp_path / "panescope.toml"
-    cfg.write_text(f'[web]\nstatic_dir = "{tmp_path / "web"}"\n')
+    plain = f'[web]\nstatic_dir = "{tmp_path / "web"}"\n'
     monkeypatch.setenv("PANESCOPE_CONFIG", str(cfg))
-    config.reload()
+    apps = []
     try:
-        app = create_app(Settings(SECRET, ORIGIN))
+        for extra in ("", f'[hub]\nenabled = true\n[paths]\nstate_dir = "{tmp_path / "state"}"\n'):
+            cfg.write_text(plain + extra)
+            config.reload()
+            apps.append(create_app(Settings(SECRET, ORIGIN)))
     finally:
         config.reload()
-    walked = set(walk(app.routes))
+    return apps
+
+
+def test_every_route_is_sorted(tmp_path, monkeypatch):
+    plain, hub = _apps(tmp_path, monkeypatch)
+    walked = set(walk(plain.routes)) | set(walk(hub.routes))
     assert walked - set(groups.ROUTES) == set(), "routes without a group: add them to member/groups.py"
     assert set(groups.ROUTES) - walked == set(), "groups.ROUTES names routes the app does not have"
+
+
+def test_nothing_that_writes_or_acts_is_always_served(tmp_path, monkeypatch):
+    """A member that refuses every group is read-only: every route that is not a GET or HEAD, and every
+    websocket but the echo, is in a group it can refuse (or never served)."""
+    plain, hub = _apps(tmp_path, monkeypatch)
+    for key in set(walk(plain.routes)) | set(walk(hub.routes)):
+        method, _ = key.split(" ", 1)
+        if method in ("GET", "HEAD") or key == "WS /ws/echo":
+            continue
+        assert groups.ROUTES[key] != groups.ALWAYS, f"{key} writes or acts, but a member cannot refuse it"
+    assert groups.ROUTES["WS /ws/term/{n}"] == groups.SESSIONS and groups.ROUTES["WS /ws/events"] == groups.SESSIONS
+
+
+def test_the_read_only_check_catches_a_write_sorted_as_always(tmp_path, monkeypatch):
+    monkeypatch.setitem(groups.ROUTES, "POST /api/files/delete", groups.ALWAYS)
+    with pytest.raises(AssertionError, match="POST /api/files/delete"):
+        test_nothing_that_writes_or_acts_is_always_served(tmp_path, monkeypatch)
 
 
 def test_the_guard_catches_a_new_route():

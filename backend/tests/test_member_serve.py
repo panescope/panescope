@@ -279,6 +279,58 @@ def test_a_body_longer_than_its_length_is_refused():
     run(go())
 
 
+class BodyRecorder:
+    """Records every body byte that reaches the app, then answers whatever it got."""
+
+    def __init__(self):
+        self.got = bytearray()
+        self.events = []
+
+    async def __call__(self, scope, receive, send):
+        while True:
+            m = await receive()
+            self.events.append(m["type"])
+            if m["type"] == "http.disconnect":
+                return
+            self.got += m.get("body", b"")
+            if not m.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+
+@pytest.mark.parametrize("parts", [[b"123", b"45"], [b"12", b"3", b"4"], [b"1", b"2345"], [b"12345"]])
+def test_no_byte_beyond_the_content_length_reaches_the_app(parts):
+    app = BodyRecorder()
+
+    async def go():
+        async with World(app) as w:
+            s = await w.hub.open(header(method="POST", path="/api/files/mkdir", headers=[("content-length", "3")]))
+            for p in parts:
+                await s.send(p)
+                await asyncio.sleep(0.01)                 # each its own chunk where the app reads in between
+            await s.end()
+            with pytest.raises(StreamReset):
+                await read_head(s)
+            assert len(app.got) <= 3 and bytes(app.got) == b"123"[:len(app.got)], bytes(app.got)
+            assert app.events[-1] == "http.disconnect"
+    run(go())
+
+
+def test_a_body_shorter_than_its_length_is_a_disconnect():
+    app = BodyRecorder()
+
+    async def go():
+        async with World(app) as w:
+            s = await w.hub.open(header(method="POST", path="/api/files/mkdir", headers=[("content-length", "5")]))
+            await s.send(b"123")
+            await s.end()
+            with pytest.raises(StreamReset):
+                await read_head(s)
+            assert bytes(app.got) == b"123" and app.events[-1] == "http.disconnect"
+    run(go())
+
+
 def test_a_flood_of_streams_is_bounded_by_the_link():
     gate = asyncio.Event()
     running = []

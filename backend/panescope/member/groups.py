@@ -2,7 +2,7 @@
 
 A route is in one of the groups a member may refuse (``[member] refuse``: ``sessions``,
 ``file-writes``, ``system-actions``, ``code``), or ``ALWAYS`` (served unless the hub is refused
-altogether), or ``NEVER`` (not served over the link at all: the hub's own pages, the hub routes,
+altogether; routes that only read: nothing that writes or acts is here), or ``NEVER`` (not served over the link at all: the hub's own pages, the hub routes,
 VS Code under ``/code`` and the working-HTML run tab, whose isolated origin a hub cannot give).
 
 ``classify(method, path)`` matches the decoded path against the route templates the app itself
@@ -82,21 +82,30 @@ ROUTES: dict[str, str] = {
     "POST /api/files/rename": FILE_WRITES,
     "POST /api/files/delete": FILE_WRITES,
     "POST /api/files/upload": FILE_WRITES,
-    # projects (the override is the panel's own state, not a file of the user's)
+    # projects (the override is the panel's own state, not a file of the user's: still a write)
     "GET /api/projects": ALWAYS,
     "GET /api/projects/detail": ALWAYS,
-    "PUT /api/projects/override": ALWAYS,
+    "PUT /api/projects/override": SYSTEM_ACTIONS,
     # VS Code: its controls are a group; the editor itself (/code) is never passed through
     "GET /api/code/status": CODE,
     "POST /api/code/stop": CODE,
     "MOUNT /code": NEVER,
-    # decisions
+    # decisions: reading is always on; posting, withdrawing and answering act on the machine
     "GET /api/decisions": ALWAYS,
-    "POST /api/decisions": ALWAYS,
+    "POST /api/decisions": SYSTEM_ACTIONS,
     "GET /api/decisions/{did}": ALWAYS,
-    "DELETE /api/decisions/{did}": ALWAYS,
-    "POST /api/decisions/{did}/answer": ALWAYS,
-    "POST /api/decisions/{did}/object": ALWAYS,
+    "DELETE /api/decisions/{did}": SYSTEM_ACTIONS,
+    "POST /api/decisions/{did}/answer": SYSTEM_ACTIONS,
+    "POST /api/decisions/{did}/object": SYSTEM_ACTIONS,
+    # a hub's machine list and its machine addresses (the latter on a hub only): never passed on again
+    "GET /api/machines": NEVER,
+    "GET /m/{name}/api/{rest:path}": NEVER,
+    "HEAD /m/{name}/api/{rest:path}": NEVER,
+    "POST /m/{name}/api/{rest:path}": NEVER,
+    "PUT /m/{name}/api/{rest:path}": NEVER,
+    "PATCH /m/{name}/api/{rest:path}": NEVER,
+    "DELETE /m/{name}/api/{rest:path}": NEVER,
+    "WS /m/{name}/ws/{rest:path}": NEVER,
     # the hub's routes and the pages (a machine's pages are the hub's own SPA)
     "POST /hub/join": NEVER,
     "WS /hub/link": NEVER,
@@ -118,20 +127,27 @@ def _compile() -> list[tuple[str, re.Pattern, str]]:
             rx = re.compile(re.escape(template) + r"(?:/.*)?", re.S)
         else:
             rx = compile_path(template)[0]
-        out.append((":path}" in template, method, rx, group))
+        out.append((":path}" in template, method, rx, group, key))
     out.sort(key=lambda e: e[0])          # the pages' catch-all last: it never shadows a route
     return [e[1:] for e in out]
 
 
 _TABLE = _compile()
+PAGES = frozenset({"GET /{path:path}", "HEAD /{path:path}", "GET /", "HEAD /"})
+
+
+def match(method: str, path: str) -> str | None:
+    """The ``ROUTES`` key of the route that ``method`` (upper case; ``WS`` for a websocket) on the
+    decoded ``path`` reaches, or None. HEAD is judged as GET (the app answers it as GET or not at all)."""
+    if method == "HEAD":
+        method = "GET"
+    for m, rx, _, key in _TABLE:
+        if m in (method, "MOUNT") and rx.fullmatch(path):
+            return key
+    return None
 
 
 def classify(method: str, path: str) -> str | None:
-    """The group of ``method`` (upper case; ``WS`` for a websocket) on the decoded ``path``, or
-    None when no route matches. HEAD is judged as GET (the app answers it as GET or not at all)."""
-    if method == "HEAD":
-        method = "GET"
-    for m, rx, group in _TABLE:
-        if m in (method, "MOUNT") and rx.fullmatch(path):
-            return group
-    return None
+    """The group of ``method`` on the decoded ``path`` (as ``match``), or None when no route matches."""
+    key = match(method, path)
+    return ROUTES[key] if key is not None else None

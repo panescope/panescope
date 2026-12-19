@@ -163,6 +163,76 @@ def test_removal_deletes_the_keys_and_stops_the_client(tmp_path):
     run(go())
 
 
+def test_a_removal_whose_keys_cannot_be_deleted_is_recorded_and_never_dials_again(tmp_path, monkeypatch):
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(fake.key))
+    fake.known.add(hs.public_raw(key))
+
+    def broken():
+        raise OSError("read-only file system")
+
+    async def go():
+        c = a_client(store, fake)
+        monkeypatch.setattr(store, "clear", broken)
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: fake.link is not None)
+        await fake.link.close(CLOSE_GONE, REMOVED)
+        await until(lambda: c.state == "removed")
+        st = store.status()
+        assert st["state"] == "removed" and "could not be deleted" in st["detail"], st
+        n = c.attempts
+        await asyncio.sleep(0.3)
+        assert c.attempts == n and not task.done()     # alive, and it dials no more with those keys
+        monkeypatch.undo()
+        store.clear()                                  # `panescope leave`, then a new join
+        key2 = hs.generate()
+        fake.known.add(hs.public_raw(key2))
+        store.save(key2, HUB, "labbox", hs.public_raw(fake.key), None)
+        await until(lambda: c.attempts > n and c.state == "online")
+        task.cancel()
+    run(go())
+
+
+def test_an_unexpected_failure_is_logged_recorded_and_the_client_keeps_trying(tmp_path, monkeypatch, caplog):
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(fake.key))
+    fake.known.add(hs.public_raw(key))
+    calls = []
+
+    async def go():
+        c = a_client(store, fake)
+        real = c._once
+
+        async def flaky(joined):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("a bug")
+            return await real(joined)
+
+        c._once = flaky
+        task = asyncio.ensure_future(c.run())
+        await until(lambda: fake.link is not None)
+        assert c.state == "online" and not task.done()
+        task.cancel()
+    with caplog.at_level("ERROR", logger="panescope.member"):
+        run(go())
+    assert any("the link client failed" in r.getMessage() for r in caplog.records)
+
+
+def test_doctor_reports_a_failed_attempt_and_a_removal_it_could_not_finish(tmp_path, monkeypatch):
+    from panescope.cli import doctor
+    fake = FakeHub(set())
+    store, key = joined_store(tmp_path, hs.public_raw(fake.key))
+    monkeypatch.setattr("panescope.member.store_from_config", lambda: store)
+    monkeypatch.setattr(config, "value", lambda k, *a, **kw: HUB if k == "member.hub" else
+                        ([] if k == "member.refuse" else None))
+    for state, detail in (("offline", "the link client failed: RuntimeError: a bug"),
+                          ("removed", "the hub removed this machine, but its keys could not be deleted (x)")):
+        store.write_status(state, detail)
+        check = doctor._member_check()
+        assert check["status"] == "warn" and detail in check["detail"], check
+
+
 @pytest.mark.parametrize("code, reason", [(CLOSE_GONE, UNREADABLE), (CLOSE_GONE, "replaced by a new connection"),
                                           (1000, REMOVED), (CLOSE_GONE, "the hub is stopping")])
 def test_other_closes_keep_the_keys_and_reconnect(tmp_path, code, reason):
