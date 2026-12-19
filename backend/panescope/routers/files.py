@@ -1003,7 +1003,10 @@ async def upload(request: Request, dir: str = Query("", max_length=8192), name: 
 
     async def abort() -> None:
         if drive is None:
-            await asyncio.get_running_loop().run_in_executor(None, partial(paths.call_in_root, root, sink.abort))
+            # Shielded: a handler cancelled while it waits here (a link that reports the client gone and
+            # cancels it at once) still has its temp file removed; the thread runs to its end either way.
+            await asyncio.shield(asyncio.get_running_loop().run_in_executor(
+                None, partial(paths.call_in_root, root, sink.abort)))
         else:   # never waited for: the drive's thread may be stuck in the write
             slowio.later(drive, sink.abort)
     total = 0

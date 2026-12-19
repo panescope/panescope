@@ -177,12 +177,12 @@ def test_a_removal_whose_keys_cannot_be_deleted_is_recorded_and_never_dials_agai
         task = asyncio.ensure_future(c.run())
         await until(lambda: fake.link is not None)
         await fake.link.close(CLOSE_GONE, REMOVED)
-        await until(lambda: c.state == "removed")
+        await until(lambda: fake.link is None)
+        await asyncio.sleep(0.3)                       # many polls: a client that forgot the removal dials now
+        assert len(fake.links) == 1 and fake.refused == 0 and c.attempts == 1 and not task.done()
         st = store.status()
-        assert st["state"] == "removed" and "could not be deleted" in st["detail"], st
+        assert c.state == "removed" and st["state"] == "removed" and "could not be deleted" in st["detail"], st
         n = c.attempts
-        await asyncio.sleep(0.3)
-        assert c.attempts == n and not task.done()     # alive, and it dials no more with those keys
         monkeypatch.undo()
         store.clear()                                  # `panescope leave`, then a new join
         key2 = hs.generate()

@@ -26,7 +26,8 @@ request body streams down within the stream's allowance, so the hub holds about 
 a shared cache is never invited (``Cache-Control`` is kept only when it is private or forbids
 storing). No ``Set-Cookie``, no ``Location``: a 3xx other than 304 (and any 1xx) is answered 502, so
 a member causes no redirect. A route that returns JSON (every route but ``NOT_JSON``) must say
-``application/json``, else 502. Every answer then gets ``HUB_HEADERS``, set by the hub whatever the
+``application/json``, else 502; on the others a type outside ``FILE_TYPES`` (the ones the routes
+produce) is served as ``application/octet-stream``. Every answer then gets ``HUB_HEADERS``, set by the hub whatever the
 member sent: a sandboxing content policy (no script runs, nothing is framed), ``nosniff``, no
 framing, no referrer to other sites, same-origin resources only. The body streams up as the
 browser reads it (the stream's allowance holds the member back), never past its ``Content-Length``
@@ -59,6 +60,7 @@ from fastapi.responses import JSONResponse
 from starlette.routing import Route, WebSocketRoute
 
 from .. import __version__, config
+from ..files import ops
 from ..member import groups
 from ..member import serve as wire          # the stream format a member reads and answers in
 from ..security import SCOPE_FULL, machine_path
@@ -83,6 +85,11 @@ RESPONSE_HEADERS = frozenset({"content-type", "content-length", "content-range",
 # still be JSON); every other route answers JSON.
 NOT_JSON = frozenset({"/api/files/download", "/api/files/raw", "/api/files/convert", "/api/files/pdf/page",
                       "/api/files/pdf/open", "/api/files/video/stream"})
+# The media types those routes produce (``files/ops.py`` and ``routers/files.py``), and JSON for their
+# refusals. A file route's answer of any other type is served as bytes: a member cannot have the hub
+# serve script or a style sheet, whatever it names. Parameters are dropped.
+FILE_TYPES = frozenset({*ops.RAW_TYPES.values(), *ops.RAW_MEDIA_TYPES.values(), "application/octet-stream",
+                        "application/pdf", "image/png", "video/mp4", "application/json"})
 SANDBOX = ("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'; "
            "form-action 'none'; base-uri 'none'; sandbox")
 HUB_HEADERS = ((b"content-security-policy", SANDBOX.encode()), (b"x-content-type-options", b"nosniff"),
@@ -186,6 +193,8 @@ def filter_response(status: int, headers: list[tuple[str, str]], *, inner: str) 
     ctype = kept.get("content-type", "").split(";")[0].strip().lower()
     if inner not in NOT_JSON and status not in (204, 304) and ctype != "application/json":
         raise BadAnswer(f"a JSON route answered {ctype[:40] or 'no content type'}")
+    if inner in NOT_JSON and (ctype or status not in (204, 304)):
+        kept["content-type"] = ctype if ctype in FILE_TYPES else "application/octet-stream"
     if "cache-control" in kept and not _private_cache(kept["cache-control"]):
         kept["cache-control"] = "private, no-cache"
     return [(k.encode(), v.encode()) for k, v in kept.items()] + list(HUB_HEADERS)

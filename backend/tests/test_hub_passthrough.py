@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import struct
 import time
 from pathlib import Path
@@ -828,6 +829,108 @@ def test_the_browser_leaving_ends_the_terminal_and_the_transfer(hubs):
     run(go())
 
 
+class Uploading(Http):
+    """An upload whose body never ends by itself: each part says more follows; ``leave()`` disconnects."""
+
+    async def receive(self):
+        if self.parts:
+            p = self.parts.pop(0)
+            self.handed += len(p)
+            return {"type": "http.request", "body": p, "more_body": True}
+        await self._gone.wait()
+        return {"type": "http.disconnect"}
+
+
+class BodyReader:
+    """A member route that reads a request body and records how it ended."""
+
+    def __init__(self):
+        self.got = 0
+        self.disconnected = asyncio.Event()
+
+    async def __call__(self, scope, receive, send):
+        while True:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                self.disconnected.set()
+                return
+            self.got += len(m.get("body") or b"")
+            if not m.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+
+def test_the_browser_leaving_during_the_body_ends_the_members_handler(hubs):
+    """A browser that leaves before its body is through: the hub resets the stream, so the member's route
+    sees the disconnect at once (it does not wait for a body that never comes)."""
+    app, w = hubs.apps["proxy"], hubs.world
+    member = BodyReader()
+
+    async def go():
+        async with Linked(app, gated(member)):
+            headers, tls = login(w, "proxy")
+            up = Uploading(app, "POST", "/m/box/api/files/upload", {
+                **headers, "Content-Type": "application/octet-stream", "Content-Length": str(10 * CHUNK)}, tls,
+                parts=[b"u" * CHUNK] * 2, qs=b"dir=&name=x.bin")
+            t = up.start()
+            await until(lambda: member.got == 2 * CHUNK)
+            up.leave()
+            await asyncio.wait_for(member.disconnected.wait(), 2)
+            await asyncio.wait_for(t, 5)
+    run(go())
+
+
+def test_a_browser_leaving_mid_upload_leaves_no_temp_file_on_the_member(hubs, tmp_path, monkeypatch):
+    """The member's real upload route, through the hub: the browser leaves after part of the body, the
+    member cancels the route at the same moment its body ends, and the temp file is still removed."""
+    app, w = hubs.apps["proxy"], hubs.world
+    root = tmp_path / "uproot"
+    root.mkdir()
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", str(root))
+    monkeypatch.delenv("PANESCOPE_UPLOAD_MAX", raising=False)
+
+    async def go():
+        async with Linked(app, hubs.plain):
+            headers, tls = login(w, "proxy")
+            for _ in range(3):
+                up = Uploading(app, "POST", "/m/box/api/files/upload", {
+                    **headers, "Content-Type": "application/octet-stream", "Content-Length": str(64 * CHUNK)}, tls,
+                    parts=[b"z" * CHUNK] * 24, qs=b"dir=&name=big.bin")
+                t = up.start()
+                await until(lambda: up.handed == 24 * CHUNK and any(".panescope-" in n for n in os.listdir(root)))
+                await asyncio.sleep(0.2)                             # the member has written what it got
+                up.leave()
+                await asyncio.wait_for(t, 5)
+                await until(lambda: os.listdir(root) == [], timeout=5)
+    run(go(), timeout=60)
+
+
+def test_a_machine_rejoined_with_a_new_key_gets_nothing_on_the_old_link(hubs):
+    """Removed and joined again with a new key while the old link is still attached (inside the watcher's
+    window): requests are refused as offline and never reach the old link."""
+    app, w = hubs.apps["proxy"], hubs.world
+    opened = []
+
+    async def spy(s):
+        opened.append(s.header)
+
+    async def go():
+        async with Linked(app, on_open=spy):
+            hub = app.state.hub
+            hub.store.remove("box")
+            hub.store.join(hub.store.invite("box"), hs.public_raw(hs.generate()), __version__)
+            assert hub.registry.get("box") is not None                # the old link is still attached
+            headers, tls = login(w, "proxy")
+            r = await http(app, "GET", "/m/box/api/health", headers, tls)
+            assert r.status == 503 and r.json()["state"] == "offline", (r.status, r.body)
+            ws = Ws(app, "/m/box/ws/term/1", headers, tls)
+            await asyncio.wait_for(ws.start(), 5)
+            assert ws.closed["code"] == 4503
+        assert opened == []
+    run(go())
+
+
 @pytest.mark.parametrize("how", ["logout", "revoke"])
 def test_a_revoke_in_standalone_ends_the_terminal_on_the_member(hubs, how):
     """The gate's watcher cuts the browser's socket and its download (Google logout; a revoked device
@@ -953,7 +1056,42 @@ def test_a_file_route_is_sandboxed_whatever_the_member_says(hubs):
             assert r.header(b"content-security-policy") == pt.SANDBOX.encode()
             assert b"sandbox" in r.header(b"content-security-policy") and b"script" not in r.header(b"content-security-policy")
             assert r.header(b"x-content-type-options") == b"nosniff"
+            assert r.header(b"content-type") == b"application/octet-stream"     # text/html is not a type it serves
     run(go())
+
+
+@pytest.mark.parametrize("said, served", [
+    ("text/javascript", "application/octet-stream"), ("application/javascript", "application/octet-stream"),
+    ("text/css", "application/octet-stream"), ("text/html; charset=utf-8", "application/octet-stream"),
+    ("application/xhtml+xml", "application/octet-stream"), ("text/xml", "application/octet-stream"),
+    ("image/png;x=text/javascript", "image/png"), ("IMAGE/PNG", "image/png"), ("image/svg+xml", "image/svg+xml"),
+    ("video/mp4", "video/mp4"), ("audio/ogg", "audio/ogg"), ("application/pdf", "application/pdf"),
+    ("application/json; charset=utf-8", "application/json"), ("application/octet-stream", "application/octet-stream"),
+    ("", "application/octet-stream"), (None, "application/octet-stream"), ("text/plain", "application/octet-stream"),
+])
+def test_a_file_route_serves_only_the_media_types_the_routes_produce(hubs, said, served):
+    """A member that names a type a script or a style sheet could be loaded from gets it served as bytes."""
+    app, w = hubs.apps["proxy"], hubs.world
+    headers = [] if said is None else [("content-type", said)]
+    raw = head(headers=headers) + b"alert(1)"
+
+    async def go():
+        for path in ("/m/box/api/files/raw", "/m/box/api/files/download", "/m/box/api/files/pdf/open"):
+            async with Linked(app, on_open=liar(raw)):
+                r = await http(app, "GET", path, *login(w, "proxy"), qs=b"path=x")
+                assert r.status == 200 and r.body == b"alert(1)", (path, r.status)
+                assert r.header(b"content-type") == served.encode(), (path, said, r.headers)
+                hub_headers_ok(r)
+    run(go())
+
+
+def test_the_allowed_media_types_cover_what_the_local_routes_produce():
+    from panescope.files import ops
+    produced = {*ops.RAW_TYPES.values(), *ops.RAW_MEDIA_TYPES.values(), "application/octet-stream",
+                "application/pdf", "image/png", "video/mp4", "application/json"}
+    assert produced <= pt.FILE_TYPES
+    assert not {"text/html", "text/javascript", "application/javascript", "text/css", "text/plain",
+                "application/xhtml+xml", "text/xml", "application/xml"} & pt.FILE_TYPES
 
 
 @pytest.mark.parametrize("case", ["past_length", "short_of_length", "json_past_cap", "body_on_head"])
