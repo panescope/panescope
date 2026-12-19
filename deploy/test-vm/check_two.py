@@ -227,8 +227,13 @@ async def line1(pg, out: pathlib.Path, errs: list, sockets: list) -> None:
         await pg.get_by_text("only-on-lab.md").first.wait_for(timeout=10000)
         await pg.locator("input[type=file]").first.set_input_files(str(up))
         await pg.get_by_text("up-from-browser.txt").first.wait_for(timeout=15000)
+        # The name shows in the upload's progress row first: the file is on lab only once the upload ends.
+        for _ in range(60):
+            _, there = ssh(MEM, "demo", "cat ~/Projects/labonly/up-from-browser.txt")
+            if there == "uploaded through the hub":
+                break
+            await asyncio.sleep(0.5)
         await pg.screenshot(path=str(out / f"two-{M}-upload.png"))
-        _, there = ssh(MEM, "demo", "cat ~/Projects/labonly/up-from-browser.txt")
         line(listed and viewed and down == "only on the member\n" and there == "uploaded through the hub",
              f"line 1: a file of {M}: listed {listed}, viewed {viewed}, downloaded {down!r}, uploaded and on {M}: {there!r}")
     except PwError as e:
