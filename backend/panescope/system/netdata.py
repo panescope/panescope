@@ -68,6 +68,8 @@ ALLOW = re.compile(r"""(?x)
   | disk_space\./[\w./-]*
   | nvidia_smi\.gpu_gpu-[0-9a-f-]{36}_(gpu_utilization|memory_utilization|frame_buffer_memory_usage
                                        |temperature|power_draw|clock_freq|pcie_bandwidth_usage)
+  | nvidia_smi\.nvidia_smi_gpu_(utilization|memory_utilization|frame_buffer_memory_usage
+                                |temperature|power_draw|clock_freq|pcie_bandwidth_usage)_GPU-[0-9a-fA-F-]{36}
   | cgroup_[\w.-]+\.(cpu|mem_usage|io|net_eth0|pids_current)
   | docker_local\.container_[\w.-]+_state
   | docker_local\.containers_state
@@ -141,11 +143,15 @@ class NetdataUnreachable(Exception):
 
 UNIT_BYTES = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40,
               "KB": 1000, "MB": 1000 ** 2, "GB": 1000 ** 3, "TB": 1000 ** 4}
+# A GPU's charts, in Netdata's two naming forms: ``nvidia_smi.gpu_gpu-<uuid>_<metric>`` (until 2.13 nightlies)
+# and ``nvidia_smi.nvidia_smi_gpu_<metric>_GPU-<UUID>`` (2.13.0.680 nightly on). The utilization chart is
+# ``gpu_utilization`` in the first and ``utilization`` in the second.
 GPU_CHART_RE = re.compile(r"nvidia_smi\.gpu_(gpu-[0-9a-f-]{36})_gpu_utilization", re.ASCII)
+GPU_CHART_RE_V2 = re.compile(r"nvidia_smi\.nvidia_smi_gpu_utilization_(GPU-[0-9a-fA-F-]{36})", re.ASCII)
 CONTAINER_STATE_RE = re.compile(r"docker_local\.container_([\w.-]+)_state", re.ASCII)
 USER_CPU_RE = re.compile(r"user\.([a-z_][\w-]*)_cpu_utilization", re.ASCII)
 ALLMETRICS_FILTER = ("disk_space.* disk.* docker_local.container_*_state "
-                     "nvidia_smi.*_frame_buffer_memory_usage")
+                     "nvidia_smi.*_frame_buffer_memory_usage nvidia_smi.nvidia_smi_gpu_frame_buffer_memory_usage_*")
 # "Stopped": no value for longer than this many collection intervals, and at least this many seconds (a 1 s
 # chart skips a few collections on a loaded machine without having stopped).
 STALE_INTERVALS = 5
@@ -291,7 +297,14 @@ def nvml_gpus() -> list[dict] | None:
             pass
 
 
-def _gpu_charts(uuid: str) -> dict[str, str]:
+def _gpu_charts(uuid: str, charts: dict[str, dict]) -> dict[str, str]:
+    """A GPU's chart ids, in the naming form ``charts`` (Netdata's list) uses; the old form when neither is
+    there."""
+    hexpart = uuid[4:] if uuid[:4].lower() == "gpu-" else uuid
+    v2 = "nvidia_smi.nvidia_smi_gpu_{}_GPU-" + hexpart.lower()
+    if v2.format("utilization") in charts:
+        return {"util": v2.format("utilization"), "mem": v2.format("frame_buffer_memory_usage"),
+                "temp": v2.format("temperature"), "power": v2.format("power_draw")}
     p = f"nvidia_smi.gpu_{uuid.lower()}_"
     return {"util": p + "gpu_utilization", "mem": p + "frame_buffer_memory_usage",
             "temp": p + "temperature", "power": p + "power_draw"}
@@ -570,15 +583,19 @@ def build_catalog(charts: dict[str, dict], latest: dict, gpus: list[dict] | None
     if gpus:
         for g in sorted(gpus, key=lambda g: g["index"]):
             gpu_out.append({"index": g["index"], "uuid": g["uuid"], "name": g["name"],
-                            "mem_total": int(g["mem_total"]), "charts": _gpu_charts(g["uuid"])})
+                            "mem_total": int(g["mem_total"]), "charts": _gpu_charts(g["uuid"], charts)})
     else:
+        seen: set[str] = set()
         for cid in sorted(charts):
-            m = GPU_CHART_RE.fullmatch(cid)
+            m = GPU_CHART_RE.fullmatch(cid) or GPU_CHART_RE_V2.fullmatch(cid)
             if not m:
                 continue
             lab = charts[cid]["chart_labels"]
             uuid = lab.get("uuid") or m.group(1).upper()
-            gc = _gpu_charts(uuid)
+            if uuid.lower() in seen:
+                continue
+            seen.add(uuid.lower())
+            gc = _gpu_charts(uuid, charts)
             fb = _dim_values(latest, gc["mem"])
             unit = UNIT_BYTES.get((charts.get(gc["mem"]) or {}).get("units", ""), 1)
             try:
