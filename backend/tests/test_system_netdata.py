@@ -175,6 +175,7 @@ REJECTED_IDS = [
     "nvidia_smi.gpu_gpu-xyz_gpu_utilization", "app.agents_disk_physical_io", "docker_local.images_size",
     "nvidia_smi.nvidia_smi_gpu_utilization_GPU-xyz", f"nvidia_smi.nvidia_smi_gpu_bar1_memory_usage_GPU-{GPU_0}",
     f"nvidia_smi.nvidia_smi_gpu_utilization_GPU-{GPU_0}&x=1",
+    f"nvidia_smi.nvidia_smi_gpu_utilization_GPU-{GPU_0.upper()}",
     "app.agents_cpu_utilization", "app.agents_mem_usage", "app.python_cpu_utilization",
     "", "a" * 300, "disk_space./" + "a" * 250,
 ]

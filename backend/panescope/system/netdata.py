@@ -69,7 +69,7 @@ ALLOW = re.compile(r"""(?x)
   | nvidia_smi\.gpu_gpu-[0-9a-f-]{36}_(gpu_utilization|memory_utilization|frame_buffer_memory_usage
                                        |temperature|power_draw|clock_freq|pcie_bandwidth_usage)
   | nvidia_smi\.nvidia_smi_gpu_(utilization|memory_utilization|frame_buffer_memory_usage
-                                |temperature|power_draw|clock_freq|pcie_bandwidth_usage)_GPU-[0-9a-fA-F-]{36}
+                                |temperature|power_draw|clock_freq|pcie_bandwidth_usage)_GPU-[0-9a-f-]{36}
   | cgroup_[\w.-]+\.(cpu|mem_usage|io|net_eth0|pids_current)
   | docker_local\.container_[\w.-]+_state
   | docker_local\.containers_state
@@ -147,7 +147,7 @@ UNIT_BYTES = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 <
 # and ``nvidia_smi.nvidia_smi_gpu_<metric>_GPU-<UUID>`` (2.13.0.680 nightly on). The utilization chart is
 # ``gpu_utilization`` in the first and ``utilization`` in the second.
 GPU_CHART_RE = re.compile(r"nvidia_smi\.gpu_(gpu-[0-9a-f-]{36})_gpu_utilization", re.ASCII)
-GPU_CHART_RE_V2 = re.compile(r"nvidia_smi\.nvidia_smi_gpu_utilization_(GPU-[0-9a-fA-F-]{36})", re.ASCII)
+GPU_CHART_RE_V2 = re.compile(r"nvidia_smi\.nvidia_smi_gpu_utilization_(GPU-[0-9a-f-]{36})", re.ASCII)
 CONTAINER_STATE_RE = re.compile(r"docker_local\.container_([\w.-]+)_state", re.ASCII)
 USER_CPU_RE = re.compile(r"user\.([a-z_][\w-]*)_cpu_utilization", re.ASCII)
 ALLMETRICS_FILTER = ("disk_space.* disk.* docker_local.container_*_state "
