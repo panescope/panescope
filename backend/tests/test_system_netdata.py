@@ -150,6 +150,9 @@ CONTRACT_IDS = [
     *[f"nvidia_smi.gpu_gpu-{u}_{m}" for u in (GPU_0, GPU_1) for m in (
         "gpu_utilization", "memory_utilization", "frame_buffer_memory_usage", "temperature", "power_draw",
         "clock_freq", "pcie_bandwidth_usage")],
+    *[f"nvidia_smi.nvidia_smi_gpu_{m}_GPU-{u}" for u in (GPU_0, GPU_1) for m in (
+        "utilization", "memory_utilization", "frame_buffer_memory_usage", "temperature", "power_draw",
+        "clock_freq", "pcie_bandwidth_usage")],
     "cgroup_build-box.cpu", "cgroup_pg-main.mem_usage", "cgroup_shop-api-1.io",
     "cgroup_build-box.net_eth0", "cgroup_build-box.pids_current",
     "docker_local.container_pg-main_state", "docker_local.container_shop-api-1_state",
@@ -170,6 +173,9 @@ REJECTED_IDS = [
     "http://evil.example/api/v1/data", "//evil.example/system.cpu", "/api/v1/info", "system.cpu/../../api/v1/info",
     "SYSTEM.CPU", "user.Alice_cpu_utilization", "user.alice_processes", "cgroup_x.cpu_limit", "cgroup_x;y.cpu",
     "nvidia_smi.gpu_gpu-xyz_gpu_utilization", "app.agents_disk_physical_io", "docker_local.images_size",
+    "nvidia_smi.nvidia_smi_gpu_utilization_GPU-xyz", f"nvidia_smi.nvidia_smi_gpu_bar1_memory_usage_GPU-{GPU_0}",
+    f"nvidia_smi.nvidia_smi_gpu_utilization_GPU-{GPU_0}&x=1",
+    f"nvidia_smi.nvidia_smi_gpu_utilization_GPU-{GPU_0.upper()}",
     "app.agents_cpu_utilization", "app.agents_mem_usage", "app.python_cpu_utilization",
     "", "a" * 300, "disk_space./" + "a" * 250,
 ]
@@ -624,6 +630,48 @@ def test_catalog_without_nvml_falls_back_to_netdata_labels(fake, clock):
     cat = client.get("/api/system/catalog", headers=GOOD).json()
     assert [(g["index"], g["uuid"]) for g in cat["gpus"]] == [(0, f"GPU-{GPU_0}"), (1, f"GPU-{GPU_1}")]
     assert all(g["mem_total"] == GPU_MEM for g in cat["gpus"])  # free+used+reserved, bytes
+
+
+def _v2_gpu_names(doc: dict) -> dict:
+    """The fixture's GPU charts renamed to Netdata's newer form (2.13.0.680 nightly):
+    ``nvidia_smi.gpu_gpu-<uuid>_<metric>`` → ``nvidia_smi.nvidia_smi_gpu_<metric>_GPU-<uuid>``."""
+    out = {}
+    for cid, c in doc.items():
+        if cid.startswith("nvidia_smi.gpu_gpu-"):
+            uuid, metric = cid[len("nvidia_smi.gpu_gpu-"):].split("_", 1)
+            metric = "utilization" if metric == "gpu_utilization" else metric
+            cid = f"nvidia_smi.nvidia_smi_gpu_{metric}_GPU-{uuid}"
+        out[cid] = c
+    return out
+
+
+@pytest.mark.parametrize("gpus", [FAKE_GPUS, None], ids=["nvml", "labels"])
+def test_catalog_reads_the_newer_gpu_chart_names(gpus):
+    charts = _v2_gpu_names(CHARTS["charts"])
+    latest = _v2_gpu_names(load("allmetrics.json"))
+    assert not any(k.startswith("nvidia_smi.gpu_") for k in charts)
+    cat = nd.build_catalog(charts, latest, gpus, now=NOW)
+    assert [(g["index"], g["uuid"]) for g in cat["gpus"]] == [(0, f"GPU-{GPU_0}"), (1, f"GPU-{GPU_1}")]
+    g0 = cat["gpus"][0]
+    assert g0["charts"] == {m: f"nvidia_smi.nvidia_smi_gpu_{n}_GPU-{GPU_0}" for m, n in (
+        ("util", "utilization"), ("mem", "frame_buffer_memory_usage"), ("temp", "temperature"),
+        ("power", "power_draw"))}
+    for g in cat["gpus"]:
+        assert g["mem_total"] == GPU_MEM
+        assert all(c in charts and nd.chart_allowed(c) for c in g["charts"].values())
+
+
+def test_catalog_lists_a_gpu_once_when_netdata_has_both_names():
+    charts = {**CHARTS["charts"], **_v2_gpu_names(CHARTS["charts"])}
+    cat = nd.build_catalog(charts, load("allmetrics.json"), None, now=NOW)
+    assert [g["uuid"] for g in cat["gpus"]] == [f"GPU-{GPU_0}", f"GPU-{GPU_1}"]
+
+
+def test_newer_gpu_memory_charts_pass_the_allmetrics_filter():
+    import fnmatch
+    pats = nd.ALLMETRICS_FILTER.split()
+    assert any(fnmatch.fnmatchcase(f"nvidia_smi.nvidia_smi_gpu_frame_buffer_memory_usage_GPU-{GPU_0}", p)
+               for p in pats)
 
 
 def test_gpu_probe_runs_off_the_event_loop(fake, clock):
