@@ -453,7 +453,8 @@ another hub does not link.
 
 ### A hub behind a reverse proxy
 
-The project has not run a hub behind nginx end to end: the nginx lines below are untested.
+The project runs one hub behind nginx, with oauth2-proxy beside optional client certificates. The lines below are
+the same two routes written for the certificate-only site of `docs/relay.md`; in that exact form they are untested.
 
 In proxy mode the proxy must let exactly two requests through without your login, with the secret
 (`X-Panescope-Secret`) and with the identity headers overwritten as empty: `POST /hub/join` and the websocket
