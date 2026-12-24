@@ -33,7 +33,10 @@ What it defends against:
 - **Lost devices.** `panescope cert revoke <device>` takes effect without a restart: the device's next request is
   refused, and within about two seconds its open terminals and event streams close and a response still being
   sent to it (a download, a VS Code page) is cut off. The same happens when a Google login ends: sign-out,
-  expiry, or the email leaving the allow-list.
+  expiry, or the email leaving the allow-list. In proxy mode Panescope does this for certificates only when
+  `[auth] client_ca` and `crl` are set (off by default) and the proxy hands over the certificate in `X-Auth-Cert`
+  ([`docs/relay.md`](docs/relay.md#let-panescope-check-the-certificate-too)); otherwise revoking is your proxy's
+  job. Logins the proxy sends as an email are not covered.
 - **Mistakes in the file browser.** File routes resolve every path on the server and refuse anything outside the
   configured projects roots. This guards against mistakes, not against people: anyone who can log in also has a
   terminal with the user's full rights. File contents are served so that a browser never runs them as part of the
@@ -55,7 +58,8 @@ What it does not defend against:
   certificate for any site signed with a leaked key. Keep `~/.config/panescope/ca/ca.key` on this machine only, mode
   `0600`, and out of backups that leave your hands.
 - A misconfigured proxy. In proxy mode Panescope trusts whatever identity your proxy sends; the proxy must
-  authenticate every request and overwrite the identity headers ([`docs/relay.md`](docs/relay.md)).
+  authenticate every request and overwrite the identity headers, `X-Auth-Cert` included, on every route
+  ([`docs/relay.md`](docs/relay.md)).
 
 ## Several machines under one console (experimental)
 
@@ -149,13 +153,16 @@ keeps listing the machine until it is removed there.
   processes are therefore visible to everyone you let in.
 - Google login sessions live in memory: a restart signs everyone out.
 - A revoke cuts a response in flight within about two seconds, but what is already on its way (in the network's and
-  the browser's buffers) still arrives. In proxy mode Panescope does not watch open connections: cutting them on a
-  revoke is your proxy's job.
+  the browser's buffers) still arrives.
+- In proxy mode Panescope watches only the connections of certificates it checks itself (`[auth] client_ca` and
+  `crl` set). Without the keys, and for a login the proxy sends as an email, cutting an open connection is your
+  proxy's job: an open terminal of a login removed at the proxy ends when its connection drops.
 - Chrome lists every client certificate you have when it asks for one, not only Panescope's
   ([`docs/troubleshooting.md`](docs/troubleshooting.md)).
-- Several machines: on a hub in proxy mode a logout or a revoked certificate ends an open terminal or transfer on a
-  member only when the proxy drops the browser's connection (for a client certificate, restart nginx). In
-  standalone mode it ends within about two seconds.
+- Several machines: on a hub in proxy mode a logout ends an open terminal or transfer on a member only when the
+  proxy drops the browser's connection, and so does a revoked certificate unless the hub has `[auth] client_ca`
+  and `crl` set (without them, restart nginx). With the keys set, and in standalone mode, a revoke ends it within
+  about two seconds.
 - Several machines: every identity with full access to a hub may open every machine of that hub. There are no
   groups or per-machine rights yet; a certificate limited to decisions gets no machine.
 - Several machines: a terminal on a member is a shell with all of that user's rights, the member's keys and

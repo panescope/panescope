@@ -71,7 +71,28 @@ installs can be told apart. To be sure which one a device holds, compare its ser
 ## Every device is refused at once
 
 The revocation list (CRL) has an end date; once it passes, every device certificate is refused. `panescope cert crl`
-writes a new one. The panel warns 30 days ahead.
+writes a new one. The panel warns 30 days ahead. Behind a proxy, see the next section.
+
+## Behind a proxy, every certificate is refused
+
+First find who refuses. If the proxy does, look at its own log and its copy of the list (an nginx `ssl_crl` past
+its end date refuses every certificate). If Panescope does (403, and `journalctl --user -u panescope` has
+`reject` lines), this applies when `[auth] client_ca` and `crl` are set ([relay](relay.md)):
+
+- Run `panescope doctor`. Its "Revocation list" line says whether the list can be read, is signed by the CA in
+  `client_ca`, and when it ends. A "Client CA" line appears when that CA is outside its dates or ends within 30
+  days. These are warnings, so `doctor` still exits 0.
+- "certificate subject without its certificate (X-Auth-Cert)" in the log: the proxy does not send
+  `X-Auth-Cert`. In nginx: `proxy_set_header X-Auth-Cert $ssl_client_escaped_cert;` in every location that sends
+  the subject.
+- "revocation list unavailable" or "revocation list expired": the files named by the keys must exist, be readable
+  by the user Panescope runs as, and the list must be in date. `panescope cert crl` on the machine that holds the
+  CA writes a new one; if that is another machine, copy it over. A changed file is read without a restart.
+- "client certificate not issued by the client CA": `client_ca` and `crl` belong to another CA than the one that
+  issued the device certificates. With several CAs in `client_ca`, only the one that signed the list is accepted.
+
+To go back to the proxy's check alone, remove both keys and restart the service; revoking then needs a restart of
+nginx ([relay](relay.md#revoking-a-device-in-relay-mode)).
 
 ## "forbidden origin", or terminals do not connect
 
@@ -108,4 +129,6 @@ Systemd stops a user's services at logout unless lingering is on: `sudo loginctl
   must send one of them too.
 - 502 from nginx: the tunnel is down (`systemctl --user status panescope-tunnel` on the workstation) or Panescope is
   not running.
-- A revoked device still gets in: copy the new `crl.pem` to the server and restart nginx ([relay](relay.md)).
+- A revoked device still gets in: with `[auth] client_ca` and `crl` set, check that the file `crl` names is the
+  new list. Without them, copy the new `crl.pem` to the server and restart nginx
+  ([relay](relay.md#revoking-a-device-in-relay-mode)).

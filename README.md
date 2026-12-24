@@ -453,8 +453,8 @@ another hub does not link.
 
 ### A hub behind a reverse proxy
 
-The project runs one hub behind nginx. Client certificates and member links are tested there; a login through
-oauth2-proxy is not yet. The lines below are the two open routes written for the certificate-only site of
+The project runs one hub behind nginx. Client certificates, a login through oauth2-proxy and member links are
+tested there. The lines below are the two open routes written for the certificate-only site of
 `docs/relay.md`; in that exact form they are untested.
 
 In proxy mode the proxy must let exactly two requests through without your login, with the secret
@@ -470,6 +470,7 @@ certificate optional, put the check back into the locations that need it, and ad
         proxy_pass http://127.0.0.1:9180;
         include /etc/nginx/snippets/panescope-secret.conf;
         proxy_set_header X-Auth-Cert-Subject "";     # overwrite: no identity on this route
+        proxy_set_header X-Auth-Cert         "";
         proxy_set_header X-Auth-Email        "";
         proxy_set_header Host                $host;
         proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
@@ -480,6 +481,7 @@ certificate optional, put the check back into the locations that need it, and ad
         proxy_pass http://127.0.0.1:9180;
         include /etc/nginx/snippets/panescope-secret.conf;
         proxy_set_header X-Auth-Cert-Subject "";
+        proxy_set_header X-Auth-Cert         "";
         proxy_set_header X-Auth-Email        "";
         proxy_set_header Host                $host;
         proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
@@ -502,10 +504,12 @@ With oauth2-proxy instead of certificates, the two new locations carry `auth_req
 their `auth_request`. The member checks the proxy's certificate against its system's trust, so use one it
 trusts, such as Let's Encrypt.
 
-In proxy mode Panescope has no watcher on open connections, as for the hub's own terminals: after a logout or a
-revoked certificate, a terminal open on a member ends only when the proxy drops the browser's connection (for a
-client certificate, restart nginx, [`docs/relay.md`](docs/relay.md)). In standalone mode (client certificate or
-Google login) it ends within about two seconds, as for the hub's own.
+In proxy mode, a revoked certificate closes the terminals it has open on a member, within about two seconds, when
+the hub has `[auth] client_ca` and `crl` set and the proxy hands over the certificate
+([`docs/relay.md`](docs/relay.md#let-panescope-check-the-certificate-too)). Otherwise (after a logout at the proxy,
+or after a revoke without those keys) a terminal open on a member ends only when the proxy drops the browser's
+connection (for a revoked certificate, restart nginx). In standalone mode (client certificate or Google login) it
+ends within about two seconds, as for the hub's own.
 
 ### What is not passed through
 
@@ -534,7 +538,9 @@ account. So:
 - In proxy mode it listens on `127.0.0.1` only and refuses every request without a shared secret header from your
   proxy.
 - In standalone mode a revoked certificate is refused at once, and within about two seconds its open terminals
-  close and a response still being sent to it (a download, a VS Code page) is cut off.
+  close and a response still being sent to it (a download, a VS Code page) is cut off. Behind your own proxy it
+  does the same when you set `[auth] client_ca` and `crl` (off by default, [`docs/relay.md`](docs/relay.md));
+  without them, revoking is the proxy's job.
 - Every change it makes on your behalf is written to an audit log with who did it; typed terminal input is not.
 - **No telemetry.** Panescope sends nothing to its authors or anyone else. It connects only to what you set up:
   your Netdata, Google when you turn on Google login, the hub you joined (when you join one), and Microsoft's

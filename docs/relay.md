@@ -5,7 +5,7 @@ small server that can, or when you want a public host name with a real TLS certi
 
 ```
 browser ──https──▶ nginx on the server (TLS, login, security headers)
-                     │ adds X-Panescope-Secret, sets X-Auth-Email / X-Auth-Cert-Subject
+                     │ adds X-Panescope-Secret, sets X-Auth-Email / X-Auth-Cert-Subject / X-Auth-Cert
                      ▼ 127.0.0.1:9180 on the server
                    reverse SSH tunnel (started by the workstation)
                      ▼ 127.0.0.1:8765 on the workstation
@@ -20,8 +20,8 @@ certificate subject with `OU=decisions` reaches the decision routes only, whatev
 
 1. authenticate every request before it reaches Panescope (client certificates, or a login such as oauth2-proxy);
 2. add `X-Panescope-Secret` with the secret, and never let a client's own value through;
-3. **overwrite** `X-Auth-Email` and `X-Auth-Cert-Subject` on every request, with the verified value or with an
-   empty one. A client that can send its own `X-Auth-Email` can claim to be anyone in the audit log;
+3. **overwrite** `X-Auth-Email`, `X-Auth-Cert-Subject` and `X-Auth-Cert` on every route, with the verified value
+   or with an empty one. A client that can send its own `X-Auth-Email` can claim to be anyone in the audit log;
 4. set the security headers itself (Panescope adds none in proxy mode): `Strict-Transport-Security`,
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and `X-Frame-Options: DENY` everywhere except
    under `/code/`, where the editor frames its own pages.
@@ -146,6 +146,7 @@ server {
         proxy_pass http://127.0.0.1:9180;
         include /etc/nginx/snippets/panescope-secret.conf;
         proxy_set_header X-Auth-Cert-Subject $ssl_client_s_dn;
+        proxy_set_header X-Auth-Cert         $ssl_client_escaped_cert;   # the certificate itself
         proxy_set_header X-Auth-Email        "";       # overwrite: never trust a client's value
         proxy_set_header Host                $host;
         proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
@@ -168,6 +169,7 @@ server {
         proxy_pass http://127.0.0.1:9180;
         include /etc/nginx/snippets/panescope-secret.conf;
         proxy_set_header X-Auth-Cert-Subject $ssl_client_s_dn;
+        proxy_set_header X-Auth-Cert         $ssl_client_escaped_cert;
         proxy_set_header X-Auth-Email        "";
         proxy_set_header Host                $host;
         proxy_set_header X-Forwarded-For     $proxy_add_x_forwarded_for;
@@ -189,10 +191,69 @@ server {
 `proxy_set_header` and `add_header` are not inherited into a location that sets its own, which is why each location
 carries the full set. Then `sudo nginx -t && sudo systemctl reload nginx`.
 
-**Revoking a device in relay mode.** `panescope cert revoke <device>` writes a new `crl.pem` on the workstation;
-nginx knows nothing of it until you copy it to the server. Then **restart** nginx, do not merely reload it: after a
-reload, a browser can resume its earlier TLS session and get in without its certificate being checked against the
-new list. A restart also closes the device's open websockets.
+### Let Panescope check the certificate too
+
+By default the proxy alone judges client certificates, and nginx does not do all of it after a revoke: a browser
+that resumes an earlier TLS session is not checked against a newly loaded list, and a terminal that is already
+open stays open. With the two keys below, Panescope checks the certificate itself on every request and websocket,
+and watches the open ones. They are off by default.
+
+```toml
+[auth]
+mode = "proxy"
+client_ca = "~/.config/panescope/ca/ca.crt"    # the CA that issues the device certificates
+crl = "~/.config/panescope/ca/crl.pem"         # its revocation list
+```
+
+Set both or neither: one without the other, an empty value, or either of them in standalone mode, and the service
+does not start.
+
+**The header.** The proxy sends the certificate in `X-Auth-Cert`, URL-encoded PEM, which is what nginx's
+`$ssl_client_escaped_cert` holds (the site above already sends it). It goes together with `X-Auth-Cert-Subject`:
+both filled from the same verified certificate, or both empty. Like the other identity headers it must be
+overwritten on every route. Set up the proxy first, then add the keys and restart the service; with the keys set
+and no header, every certificate is refused.
+
+**The two files** must be readable by the user Panescope runs as. If the CA is this workstation's instance CA,
+name its own files as above (beside `PANESCOPE_CONFIG`, in its `ca` folder, if you use that):
+`panescope cert revoke` then takes effect with nothing to copy. If the list is written on another machine, copy
+each new one to the workstation, to a temporary name beside the old file and then rename it over it. Panescope
+reads a changed file by itself, without a restart.
+
+**What is refused** (403), with or without an email beside it:
+
+- a certificate subject without its certificate, or a certificate without its subject;
+- either header sent twice, a value longer than 8000 bytes, or one that is not exactly one URL-encoded PEM
+  certificate;
+- a certificate that is revoked, outside its dates, not for client authentication, without a readable device
+  name, or not issued directly by the CA that signed the list;
+- a certificate whose device name or scope is not what `X-Auth-Cert-Subject` says;
+- every certificate, while the list or the CA file is missing or unreadable, the list is past its end date or not
+  signed by a CA in `client_ca`, or that CA is outside its own dates.
+
+If `client_ca` holds several CAs, only certificates of the one that signed the list are accepted. A CA renewed
+with the same key and name may be in the file beside the old one.
+
+**What closes.** When a certificate is revoked, its next request is refused, and within about two seconds its open
+terminals and event streams close and a response still being sent to it (a download, a VS Code page) is cut off,
+also on a resumed TLS session. A certificate, list or CA that simply reaches its end date closes them within about
+a minute.
+
+**Email logins are not covered.** A login that comes through the proxy as `X-Auth-Email` alone is not watched:
+when you remove it at the proxy, a terminal it already has open ends only when its connection drops. If a request
+carries both an email and a certificate, the certificate is checked and watched as above.
+
+### Revoking a device in relay mode
+
+`panescope cert revoke <device>` writes a new `crl.pem` on the workstation; nginx knows nothing of it until you
+copy it to the server (the `scp` above). What to do with nginx then depends on the keys:
+
+- **With `client_ca` and `crl` set**, the revoke already holds in Panescope. Still copy the list to the server and
+  reload nginx: nginx then turns the device away itself, and its copy does not outlive its end date (after which
+  nginx refuses every certificate).
+- **Without them**, **restart** nginx, do not merely reload it: after a reload, a browser can resume its earlier
+  TLS session and get in without its certificate being checked against the new list. A restart also closes the
+  device's open websockets.
 
 ### Login with Google through oauth2-proxy
 
@@ -221,14 +282,15 @@ on the server on `127.0.0.1:4180`, with your email allow-list, and gate the site
     }
 ```
 
-In the proxied locations, send `proxy_set_header X-Auth-Email $panescope_email;` and
-`proxy_set_header X-Auth-Cert-Subject "";`, and leave out the `ssl_verify_client` lines. oauth2-proxy needs
+In the proxied locations, send `proxy_set_header X-Auth-Email $panescope_email;`,
+`proxy_set_header X-Auth-Cert-Subject "";` and `proxy_set_header X-Auth-Cert "";`, and leave out the
+`ssl_verify_client` lines. oauth2-proxy needs
 `--set-xauthrequest` so that it returns the email, and the redirect URI `https://panescope.example.org/oauth2/callback`
 registered with Google. Panescope's own `[auth] google_*` keys play no part in proxy mode.
 
 To accept both a certificate and Google, set `ssl_verify_client optional`, let a verified certificate
-(`$ssl_client_verify = SUCCESS`) answer the `auth_request` itself, and send the certificate subject only in that
-case. Test such a combined gate carefully: every path must still refuse a client that has neither.
+(`$ssl_client_verify = SUCCESS`) answer the `auth_request` itself, and send the certificate subject and the
+certificate only in that case. Test such a combined gate carefully: every path must still refuse a client that has neither.
 
 A hub (several machines under one console, experimental) behind this site needs two more locations and
 `ssl_verify_client optional`: [README](../README.md#a-hub-behind-a-reverse-proxy).
