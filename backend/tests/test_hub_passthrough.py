@@ -1012,6 +1012,66 @@ def test_a_revoke_in_standalone_ends_the_terminal_on_the_member(hubs, how):
 
 # --- a member that lies -------------------------------------------------------------------------
 
+def test_a_revoke_behind_a_proxy_ends_the_terminal_on_the_member(world, tmp_path):
+    """As in standalone, with the certificate the proxy hands over: the revoked one's terminal and download
+    end on the member too, a terminal of an email goes on, and no certificate reaches the member."""
+    from panescope.cli import cert
+    from tests.test_security import cert_headers
+    import io
+    cfg = Path(config.config_path()[0])
+    before = cfg.read_text()
+    ca = world.pki["ca"]
+    try:
+        cfg.write_text(before + f'[hub]\nenabled = true\n[paths]\nstate_dir = "{tmp_path}"\n'
+                       f'[auth]\nclient_ca = "{ca}/ca.crt"\ncrl = "{ca}/crl.pem"\n')
+        config.reload()
+        app = create_app(Settings(SECRET, ORIGIN))
+        app.middleware_stack = app.build_middleware_stack()      # as at its start: the gate reads the keys
+    finally:
+        cfg.write_text(before)
+        config.reload()
+    pem = (cert.new("tina", out=io.StringIO())["dir"] / "cert.pem").read_text()
+    mine = cert_headers(pem, "CN=tina,O=panescope")
+    ends: dict = {}
+    seen: list = []
+    downloads = Streamer()
+
+    async def member(scope, receive, send):
+        seen.append(scope)
+        one = downloads if scope["type"] == "http" else ends.setdefault(scope["state"]["identity"], Streamer())
+        await one(scope, receive, send)
+
+    async def go():
+        async with Linked(app, gated(member)):
+            ws = Ws(app, "/m/box/ws/term/1", mine)
+            other = Ws(app, "/m/box/ws/term/1", cert_headers(None, None, email=ALICE))
+            for w in (ws, other):
+                w.start()
+                await w.wait_for(lambda m: m["type"] == "websocket.accept")
+            gate = asyncio.Event()
+            dl = Http(app, "GET", "/m/box/api/files/download", mine, qs=b"path=x", gate=gate)
+            t = dl.start()
+            await until(lambda: dl.r.started.is_set())
+            t0 = time.monotonic()
+            cert.revoke("tina", out=io.StringIO())
+            await asyncio.wait_for(ends[f"hub:{HUB}/cert:tina"].ws_ended.wait(), 5)
+            await asyncio.wait_for(downloads.cancelled.wait(), 5)
+            assert time.monotonic() - t0 < 5
+            gate.set()
+            assert not (await asyncio.wait_for(t, 5)).complete
+            assert ws.closed is not None and ws.closed["code"] == 1008
+            assert (await http(app, "GET", "/m/box/api/health", mine)).status == 403
+            other.text("on")
+            await other.wait_for(lambda m: m.get("text") == "echo:on")
+            assert other.closed is None
+            other.leave()
+            await asyncio.wait_for(other.task, 5)
+    run(go(), timeout=30)
+    assert len(seen) == 3
+    for scope in seen:
+        assert not [k for k, _ in scope["headers"] if k.startswith(b"x-auth")]
+
+
 def liar(*writes, end=True, delay=0.0):
     """A member that answers every stream with these raw bytes (the head built by ``head``)."""
     async def on_open(s):

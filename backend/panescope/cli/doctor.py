@@ -3,7 +3,9 @@
 Checks, in order: the config file (every key valid), the auth mode (P37), then by mode:
 
 * ``proxy``: the secret (present, long enough; a ``secret_file`` must be ``0600``/``0400`` and
-  ours) and the bind address (loopback, as ``serve`` checks it);
+  ours), the bind address (loopback, as ``serve`` checks it) and, with ``[auth] client_ca`` and ``crl``
+  set, the revocation list (readable, signed by that CA, its end; a warning, since a login without a
+  certificate still works);
 * ``standalone``: a CA left only in ``~/.config/panescope/ca`` while ``$PANESCOPE_CONFIG`` puts the
   CA folder beside the config (the ``mv`` that fixes it), the TLS files load as ``serve`` loads them (``tlsctx``), the ``[tls] key`` is
   ours and ``0600``/``0400``, the server certificate's expiry (warn 30 days before, P41), the
@@ -107,7 +109,28 @@ def _proxy_checks() -> list[dict]:
         out.append(_check("bind", "Bind", "ok", f"{host}:{config.value('server.port')} (loopback)"))
     except BindRefused as e:
         out.append(_check("bind", "Bind", "fail", str(e)))
+    files = config.proxy_cert_files()
+    if files is not None:
+        out.append(_proxy_crl(*files))
     return out
+
+
+def _proxy_crl(crl, ca) -> dict:
+    """``[auth] crl`` against ``[auth] client_ca``, read as the gate reads them."""
+    from ..revocation import Revocation
+    title = "Revocation list"
+    now = _now()
+    error, revoked, end = Revocation(crl, ca, now=lambda: now).state()
+    until = f", next update {end:%Y-%m-%d}" if end is not None else ""
+    renew = [{"text": "Write the list again on the machine that holds the CA, then copy it here (a running panel "
+                      "reads the new file by itself)"}]
+    if error is not None:
+        return _check("crl", title, "warn", f"{crl}: {error}{until}: every client certificate is refused",
+                      steps=renew)
+    detail = f"{crl}: signed by the CA in {ca}, {revoked} revoked{until}"
+    if _days(end - now) < EXPIRY_WARN_DAYS:
+        return _check("crl", title, "warn", detail + " (then every client certificate is refused)", steps=renew)
+    return _check("crl", title, "ok", detail)
 
 
 def _now() -> dt.datetime:

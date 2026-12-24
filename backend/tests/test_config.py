@@ -157,3 +157,29 @@ def test_create_app_refuses_bad_toml(toml):
     toml("[tmux]\nbin = 3\n")
     with pytest.raises(ConfigError, match="tmux.bin"):
         create_app(Settings(secret=SECRET, allowed_origin=ORIGIN))
+
+
+@pytest.mark.parametrize("auth, msg", [
+    ("client_ca = '/x/ca.crt'\n", "auth.client_ca is set but auth.crl is not"),
+    ("crl = '/x/crl.pem'\n", "auth.crl is set but auth.client_ca is not"),
+    ("mode = 'standalone'\nclient_ca = '/x/ca.crt'\ncrl = '/x/crl.pem'\n", "only for"),
+    ("mode = 'standalone'\ncrl = '/x/crl.pem'\n", "only for"),
+    ("client_ca = ''\ncrl = ''\n", "auth.client_ca: empty"),       # never a silent "off"
+    ("client_ca = '/x/ca.crt'\ncrl = ' '\n", "auth.crl: empty"),
+])
+def test_proxy_certificate_keys_refuse_to_start(toml, auth, msg):
+    from panescope.config import Settings
+    from panescope.main import create_app
+    toml("[auth]\n" + auth)
+    for start in (config.validate_all, load_settings,
+                  lambda: create_app(Settings(secret=SECRET, allowed_origin=ORIGIN))):
+        with pytest.raises(ConfigError, match=msg.replace(".", r"\.")):
+            start()
+
+
+def test_proxy_certificate_keys(toml):
+    assert config.proxy_cert_files() is None                         # off by default
+    toml("[auth]\nclient_ca = '~/ca.crt'\ncrl = '/x/crl.pem'\n")
+    config.validate_all()                                            # the files need not exist to start
+    crl, ca = config.proxy_cert_files()
+    assert (str(crl), str(ca)) == ("/x/crl.pem", os.path.expanduser("~/ca.crt"))

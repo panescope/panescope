@@ -1,4 +1,10 @@
-"""Per-request certificate checks for standalone mode (P40 (2), P42).
+"""Per-request certificate checks (P40 (2), P42): standalone mode, and proxy mode when ``[auth]
+client_ca`` and ``[auth] crl`` are set.
+
+In proxy mode the leaf is the certificate the proxy hands over in ``X-Auth-Cert`` (``security.py``) and
+the two files are those keys' (``config.proxy_cert_files``); the proxy's own TLS layer has the same
+gaps (a resumed session, an open connection), so the check and the watcher here are the same. What
+follows describes standalone mode.
 
 The ``SSLContext`` reads ``crl.pem`` once at start (P40 (1)), and OpenSSL's TLS 1.2
 session-ID cache lets a resumed session skip the handshake's checks; keep-alive connections
@@ -7,7 +13,7 @@ here, and this is the authoritative revoke layer:
 
 * the CRL is ``config.tls_files().crl`` (the instance CA's ``crl.pem``), its signature
   verified against the client CA (``[tls] client_ca``), reloaded whenever the stat
-  (inode, size, mtime) of either file changes, so ``panescope cert revoke`` takes effect on
+  (inode, size, times, mode) of either file changes, so ``panescope cert revoke`` takes effect on
   the next request with no restart or signal;
 * a missing, unparsable, badly signed or expired CRL, or an unreadable CA, fails closed:
   every certificate is refused (logged once per change of the files);
@@ -62,7 +68,8 @@ def _parse_leaf(pem: str) -> x509.Certificate:
 
 def _stat_key(p: Path) -> tuple:
     st = os.stat(p)
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    # mode and ctime: a file made readable (chmod, chown) is read again
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
 
 
 def _read(p: Path) -> bytes:
@@ -135,6 +142,14 @@ class Revocation:
         """Re-read the files if they changed; a number that changes whenever they do."""
         self._refresh()
         return self._generation
+
+    def state(self) -> tuple[str | None, int, dt.datetime | None]:
+        """(why every certificate is refused or None, how many are revoked, the list's end), for ``doctor``."""
+        self._refresh()
+        error = self._error
+        if error is None and (self._next_update is None or self._now() > self._next_update):
+            error = "revocation list expired"
+        return error, len(self._revoked), self._next_update
 
     # -- the check -----------------------------------------------------------------------
     def check(self, leaf_pem: str) -> str | None:

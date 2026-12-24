@@ -35,6 +35,7 @@ from tests.conftest import ORIGIN, SECRET
 from tests.test_code import _manager, sock, systemctl  # noqa: F401  (fixtures)
 from tests.test_google_login import ALICE, CLIENT_ID, CLIENT_SECRET, FakeGoogle
 from tests.test_revoke_ws import _Serve, two  # noqa: F401  (fixture)
+from tests.test_security import PROXY, cert_headers, px  # noqa: F401
 from tests.test_standalone_auth import STANDALONE, _connect, sa  # noqa: F401
 from tests.test_tls_server import _client, ca, home, pki, toml  # noqa: F401  (fixtures)
 
@@ -389,4 +390,56 @@ def test_real_tls_revoke_cuts_download_and_code_responses_of_that_device_only(
             finally:
                 up.ending = True
                 for c in (dl, slow, stall, other):
+                    c.close()
+
+
+# ------------------------------------------------------------------ behind a proxy (X-Auth-Cert)
+
+def test_behind_a_proxy_a_revoke_cuts_download_and_code_responses_of_that_certificate_only(
+        px, sock, systemctl, tmp_path, monkeypatch):  # noqa: F811
+    root = tmp_path / "root"
+    root.mkdir()
+    size = 256 * 1024 * 1024
+    with open(root / "big.bin", "wb") as f:
+        f.truncate(size)
+    monkeypatch.setenv("PANESCOPE_PROJECTS_ROOT", str(root))
+    alice = cert_headers(px["alice"])
+    email = cert_headers(None, None, email="op@example.test")
+
+    def get(s, path: str, headers: dict):
+        c = socket.create_connection(("127.0.0.1", s.port), timeout=5)
+        lines = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+        c.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}\r\n".encode())
+        return c
+
+    with SlowUpstream(sock) as up:
+        app = create_app(PROXY)
+        mgr = _manager(sock, systemctl, tmp_path)
+        app.state.code_manager = mgr
+        app.state.code_proxy.mgr = mgr
+        with _Serve(app, ws="auto") as s:
+            conns = [get(s, "/api/files/download?path=big.bin", alice), get(s, "/code/slow", alice),
+                     get(s, "/code/stall", alice), get(s, "/code/slow", email)]
+            dl, slow, stall, other = conns
+            try:
+                head = _read_some(dl, 1024)
+                assert head.startswith(b"HTTP/1.1 200"), head[:80]
+                assert _read_some(slow, 1024).startswith(b"HTTP/1.1 200")
+                assert _read_some(other, 1024).startswith(b"HTTP/1.1 200")
+                time.sleep(0.5)
+
+                t0 = time.monotonic()
+                cert.revoke("alice", out=io.StringIO())  # crl.pem changes; no restart, no signal
+                t_dl, got = _read_until_closed(dl, t0, LIMIT)
+                t_slow, body = _read_until_closed(slow, t0, LIMIT)
+                t_stall, answer = _read_until_closed(stall, t0, LIMIT, until=b'{"detail": "forbidden"}')
+                assert t_dl <= LIMIT and len(head) + len(got) < size
+                assert t_slow <= LIMIT and not body.endswith(b"0\r\n\r\n")
+                assert t_stall <= LIMIT and answer.startswith(b"HTTP/1.1 403"), answer[:80]
+
+                other.settimeout(2)
+                assert len(_read_some(other, 256 * 1024)) >= 256 * 1024  # the email's response still flows
+            finally:
+                up.ending = True
+                for c in conns:
                     c.close()

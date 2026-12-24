@@ -57,6 +57,15 @@ mode adds nothing: the proxy owns these headers.
   certificate (``X-Auth-Cert-Subject`` = nginx ``$ssl_client_s_dn``, sent only when
   ``$ssl_client_verify = SUCCESS``; D7, D71). ``request.state.auth`` says which.
   A request with the secret but neither identity header is refused (403).
+* With ``[auth] client_ca`` and ``[auth] crl`` set (off by default), the proxy also sends the
+  certificate itself in ``X-Auth-Cert`` (nginx ``$ssl_client_escaped_cert``: PEM, URL-encoded), and
+  overwrites that header on every route. ``_proxy_certificate`` then runs standalone's check
+  (``revocation.Revocation.check``) on every request and websocket open: a subject without its
+  certificate, a certificate without a subject, one that fails the check or whose device or scope is
+  not the subject's is refused, an email beside it or not. The connection is registered with the
+  watcher by that certificate, also when the email gives the identity, so a revoke closes open
+  terminals and downloads with no restart of the proxy. An email alone is as before: not registered.
+  The header is never logged nor passed on.
 * Mutating requests are logged with that identity (``audit`` for explicit
   per-action records from routers).
 
@@ -98,6 +107,7 @@ import hmac
 import json
 import logging
 import re
+from urllib.parse import unquote
 
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -111,6 +121,10 @@ audit_log = logging.getLogger("panescope.audit")
 SECRET_HEADER = b"x-panescope-secret"
 EMAIL_HEADER = b"x-auth-email"
 CERT_HEADER = b"x-auth-cert-subject"  # D7, set by nginx from $ssl_client_s_dn
+CERT_PEM_HEADER = b"x-auth-cert"  # the certificate itself, URL-encoded PEM ($ssl_client_escaped_cert)
+# The longest value read. The websocket library refuses a header line over 8192 bytes, so a longer
+# one could open pages but no terminal; an RSA-4096 certificate takes about 3000.
+MAX_CERT_HEADER = 8000
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}  # the methods our routes use (the tests' table)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}  # D24: every other method is mutating
 WS_POLICY_VIOLATION = 1008
@@ -260,6 +274,61 @@ def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str, str]:
     raise _Refused(403, "no identity header", anonymous=True)
 
 
+# Exactly one PEM block and nothing around it.
+_ONE_PEM = re.compile(r"-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+/=]{1,76}\r?\n)+"
+                      r"-----END CERTIFICATE-----(?:\r?\n)?")
+
+
+def _proxy_certificate(scope: Scope, revocation) -> str | None:
+    """Proxy mode with ``[auth] client_ca`` and ``crl``: the certificate the proxy handed over (PEM),
+    checked and matching ``X-Auth-Cert-Subject``; None when the request names no certificate at all;
+    else ``_Refused``. No reason quotes the header."""
+    sent = [v for k, v in scope.get("headers", []) if k == CERT_PEM_HEADER]
+    dns = [v for k, v in scope.get("headers", []) if k == CERT_HEADER]
+    if len(sent) > 1 or len(dns) > 1:
+        raise _Refused(403, "a certificate header sent twice")
+    value = sent[0].decode("latin-1").strip() if sent else ""
+    dn = dns[0].decode("latin-1").strip() if dns else ""
+    if not value and not dn:
+        return None
+    if not value:
+        raise _Refused(403, "certificate subject without its certificate (X-Auth-Cert)")
+    if not dn:
+        raise _Refused(403, "certificate (X-Auth-Cert) without its subject")
+    if len(value) > MAX_CERT_HEADER:
+        raise _Refused(403, f"X-Auth-Cert longer than {MAX_CERT_HEADER} bytes")
+    leaf = unquote(value)  # never unquote_plus: base64 holds "+"
+    if not _ONE_PEM.fullmatch(leaf):
+        raise _Refused(403, "X-Auth-Cert is not one URL-encoded PEM certificate")
+    device, reach = _checked_leaf(revocation, leaf)
+    # Read values, never the two DN strings: OpenSSL and cryptography may write one name differently.
+    try:
+        same = (cert_device(dn), dn_scope(dn)) == (device, reach)
+    except Unreadable as e:
+        raise _Refused(403, f"client certificate subject unreadable: {e}") from None
+    if not same:
+        raise _Refused(403, "X-Auth-Cert is not the certificate X-Auth-Cert-Subject names")
+    return leaf
+
+
+def _checked_leaf(revocation, leaf: str) -> tuple[str, str]:
+    """(device, scope) of a leaf that passes ``Revocation.check``, else ``_Refused``. Both modes."""
+    why = revocation.check(leaf)
+    if why is not None:
+        raise _Refused(403, why)
+    from .revocation import _parse_leaf
+    try:
+        reach = name_scope(_parse_leaf(leaf).subject)
+    except Unreadable as e:
+        raise _Refused(403, f"client certificate subject unreadable: {e}") from None
+    except Exception:  # noqa: BLE001 - check() parsed it; anything odd here refuses
+        raise _Refused(403, "client certificate subject unreadable") from None
+    device = revocation.device(leaf)
+    if device == "?":  # fail closed, any scope: proxy mode refuses the same subject
+        raise _Refused(403, "client certificate without a readable device name")
+    return device, reach
+
+
 def auth_from_scope(scope: Scope) -> tuple[str, str]:
     """(identity, method) the gate authenticated: method is ``google``, ``cert``, or ``unknown``
     when the scope never passed ``GateMiddleware``. Read from ``scope["state"]``, which
@@ -350,6 +419,13 @@ class GateMiddleware:
         if self._mode == "standalone" and revocation is None:
             from .revocation import Revocation
             self._revocation = Revocation.from_config()
+        elif self._mode == "proxy" and revocation is None:
+            from . import config
+            files = config.proxy_cert_files()
+            if files is not None:
+                from .revocation import Revocation
+                self._revocation = Revocation(*files)
+                self._revocation.generation()  # read now, so a broken list is in the log at the start
         self._google = None  # P43: standalone only; proxy mode keeps oauth2-proxy (P8)
         if self._mode == "standalone":
             if google is _FROM_CONFIG:
@@ -360,8 +436,8 @@ class GateMiddleware:
                 else:
                     google = None
             self._google = google
-        self._watcher = None  # P40 (3): standalone only; proxy mode has no watcher
-        if self._mode == "standalone":
+        self._watcher = None  # P40 (3): standalone, and proxy mode that checks certificates itself
+        if self._revocation is not None:
             from .revocation import SocketWatcher
             self._watcher = SocketWatcher(self._revocation, self._google)
 
@@ -378,16 +454,19 @@ class GateMiddleware:
         tls = ext.get("tls") if isinstance(ext, dict) else None
         return tls if isinstance(tls, dict) else None
 
-    def _authenticate(self, scope: Scope) -> tuple[str, str, str | None, str]:
-        """(identity, method, Google session id or None, certificate scope), or ``_Refused``."""
+    def _authenticate(self, scope: Scope) -> tuple[str, str, str | None, str, str | None]:
+        """(identity, method, Google session id or None, certificate scope, the checked certificate
+        or None), or ``_Refused``. The session id or the certificate is what the watcher follows."""
         if self._mode == "proxy":
             ok = self._secret_ok(scope)
             if ok is None:
                 raise _Refused(401, "missing secret")
             if ok is False:
                 raise _Refused(403, "bad secret")
+            # first: a certificate without a subject is refused, not taken for "no credential came"
+            leaf = _proxy_certificate(scope, self._revocation) if self._revocation is not None else None
             identity, method, reach = _auth_from_proxy_headers(scope)
-            return identity, method, None, reach
+            return identity, method, None, reach, leaf
         # standalone: X-Panescope-Secret and X-Auth-* are never looked at.
         tls = self._tls(scope)
         if tls is None:
@@ -399,24 +478,12 @@ class GateMiddleware:
             session = self._google.session(scope) if self._google is not None else None
             if session is None:
                 raise _Refused(403, "no client certificate or session", anonymous=True)
-            return session[0], "google", session[1], SCOPE_FULL
+            return session[0], "google", session[1], SCOPE_FULL, None
         leaf = chain[0]
         if not isinstance(leaf, str):
             raise _Refused(403, "client certificate not PEM")
-        why = self._revocation.check(leaf)
-        if why is not None:
-            raise _Refused(403, why)
-        from .revocation import _parse_leaf
-        try:
-            reach = name_scope(_parse_leaf(leaf).subject)
-        except Unreadable as e:
-            raise _Refused(403, f"client certificate subject unreadable: {e}") from None
-        except Exception:  # noqa: BLE001 - check() parsed it; anything odd here refuses
-            raise _Refused(403, "client certificate subject unreadable") from None
-        device = self._revocation.device(leaf)
-        if device == "?":  # fail closed, any scope: proxy mode refuses the same subject
-            raise _Refused(403, "client certificate without a readable device name")
-        return f"cert:{device}", "cert", None, reach
+        device, reach = _checked_leaf(self._revocation, leaf)
+        return f"cert:{device}", "cert", None, reach, leaf
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         kind = scope["type"]
@@ -452,7 +519,7 @@ class GateMiddleware:
         rule = machine[1] if machine is not None else path
         view = {**scope, "path": rule} if machine is not None else scope
         try:
-            identity, method, sid, reach = self._authenticate(scope)
+            identity, method, sid, reach, leaf = self._authenticate(scope)
             refused = None
         except _Refused as r:
             refused = r
@@ -525,15 +592,12 @@ class GateMiddleware:
         state["scope"] = reach  # "full" or "decisions": the routers may read it, the gate enforces it
         if kind == "http" and _mutating(scope) and not path.startswith(CODE_PREFIX):
             audit_log.info("%s %s %s", identity, scope.get("method"), path)
-        if self._watcher is not None and method in ("cert", "google"):
+        if self._watcher is not None and (leaf is not None or sid is not None):
             # P40 (3): every websocket route (terminals, /ws/events, the /code proxy, …) and every
             # HTTP request until its response is complete (downloads, /code) is registered here by
-            # the leaf or session just checked, with no await in between.
-            if method == "cert":
-                leaf = scope["extensions"]["tls"]["client_cert_chain"][0]
-                await self._watcher.serve(self.app, scope, receive, send, leaf, identity)
-            else:
-                await self._watcher.serve(self.app, scope, receive, send, None, identity, sid=sid)
+            # the leaf or session just checked, with no await in between. Proxy mode: by the leaf
+            # alone; an email without a certificate has nothing to follow and goes straight on.
+            await self._watcher.serve(self.app, scope, receive, send, leaf, identity, sid=sid)
             return
         await self.app(scope, receive, send)
 

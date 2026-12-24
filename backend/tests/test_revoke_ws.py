@@ -24,7 +24,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.protocol import State
 from websockets.sync.client import connect as ws_connect
 
-from panescope import tls, tlsctx
+from panescope import tls, tlsctx, wscap
 from panescope.cli import cert
 from panescope.config import Settings
 from panescope.main import create_app
@@ -33,6 +33,7 @@ from panescope.security import GateMiddleware
 from panescope.tmux import cli
 from tests.conftest import ORIGIN, SECRET
 from tests.test_code import Upstream, _manager, sock, systemctl  # noqa: F401  (fixtures)
+from tests.test_security import ALICE_DN, PROXY, at_length, big_leaf, cert_headers, px  # noqa: F401
 from tests.test_standalone_auth import STANDALONE, _connect, _request, sa  # noqa: F401
 from tests.test_tls_server import _client, ca, home, pki, toml  # noqa: F401  (fixtures)
 
@@ -42,14 +43,16 @@ LIMIT = 2.0  # P40 (3)
 class _Serve:
     """``app`` under uvicorn with the standalone TLS context and the P39 protocols."""
 
-    def __init__(self, app):
+    def __init__(self, app, **plain):
+        """``plain``: uvicorn's settings for a server without TLS, as behind a proxy."""
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
-        http, ws = tls.protocol_classes()
-        cfg = uvicorn.Config(app, http=http, ws=ws, lifespan="off", log_level="critical",
-                             ssl_context_factory=tlsctx.uvicorn_factory())
+        if not plain:
+            http, ws = tls.protocol_classes()
+            plain = {"http": http, "ws": ws, "ssl_context_factory": tlsctx.uvicorn_factory()}
+        cfg = uvicorn.Config(app, lifespan="off", log_level="critical", **plain)
         self.server = uvicorn.Server(cfg)
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.sock]}, daemon=True)
 
@@ -402,3 +405,89 @@ def test_close_that_cannot_be_sent_cancels_at_once(sa, monkeypatch):
         assert time.monotonic() - t0 < LIMIT
 
     asyncio.run(go())
+
+
+# ------------------------------------------------------------------ behind a proxy (X-Auth-Cert)
+
+def _proxied(s, headers: dict, path: str):
+    """A websocket as the reverse proxy opens it: plain, on loopback, with its headers."""
+    h = {k: v for k, v in headers.items() if k != "Origin"}
+    return ws_connect(f"ws://127.0.0.1:{s.port}{path}", origin=ORIGIN, additional_headers=h, open_timeout=5,
+                      compression=None).__enter__()
+
+
+@pytest.mark.tmux
+def test_behind_a_proxy_a_revoke_closes_the_terminals_of_that_certificate_only(px, panes):  # noqa: F811
+    bob = (cert.new("bob", out=io.StringIO())["dir"] / "cert.pem").read_text()
+    mine = cert_headers(px["alice"])
+    logins = {"alice": mine, "alice and email": cert_headers(px["alice"], email="op@example.test"),
+              "bob": cert_headers(bob, "CN=bob,O=panescope"),
+              "email": cert_headers(None, None, email="op@example.test")}
+    with _Serve(create_app(PROXY), ws="auto") as s:
+        terms = {}
+        try:
+            for i, (who, h) in enumerate(logins.items()):
+                terms[who] = _proxied(s, h, f"/ws/term/{panes[i % 2].lstrip('%')}?cols=80&rows=24")
+                _ready(terms[who])
+            cert.revoke("alice", out=io.StringIO())  # crl.pem changes; no restart, no signal
+            for who in ("alice", "alice and email"):
+                t, code = _closed_within(terms[who], LIMIT)
+                assert t <= LIMIT and code == 1008, who
+            with pytest.raises(InvalidStatus) as e:
+                _proxied(s, mine, "/ws/events")
+            assert e.value.response.status_code == 403
+            assert _still_open(terms["bob"], 1.0) and _still_open(terms["email"], 0.1)
+        finally:
+            for w in terms.values():
+                w.close()
+
+
+def test_behind_a_proxy_a_list_that_breaks_closes_certificates_and_no_email(px):  # noqa: F811
+    with _Serve(create_app(PROXY), ws="auto") as s:
+        a = _proxied(s, cert_headers(px["alice"]), "/ws/echo")
+        g = _proxied(s, cert_headers(None, None, email="op@example.test"), "/ws/echo")
+        try:
+            (px["ca"] / "crl.pem").unlink()
+            t, code = _closed_within(a, LIMIT)
+            assert t <= LIMIT and code == 1008
+            g.send("still")
+            assert g.recv(timeout=5) == "still"
+        finally:
+            a.close()
+            g.close()
+
+
+@pytest.mark.parametrize("ws", ["auto", *(c for c in (wscap.CAPPED_SANSIO, wscap.CAPPED_WSPROTO) if c)],
+                         ids=lambda c: c if isinstance(c, str) else c.__name__)
+@pytest.mark.parametrize("http", ["httptools", "h11"])
+def test_a_real_server_opens_a_websocket_with_a_large_certificate(px, http, ws):  # noqa: F811
+    """RSA-4096 with many names, and the same encoded up to the gate's limit: no library in front of
+    the gate refuses a header the gate would read."""
+    from panescope.security import MAX_CERT_HEADER
+    pem = big_leaf(px)
+    full = at_length(pem, MAX_CERT_HEADER)
+    assert len(full) >= MAX_CERT_HEADER - 1
+    with _Serve(create_app(PROXY), http=http, ws=ws) as s:
+        for h in (cert_headers(pem), {**cert_headers(None), "X-Auth-Cert": full}):
+            w = _proxied(s, h, "/ws/echo")
+            w.send("ping")
+            assert w.recv(timeout=5) == "ping"
+            w.close()
+
+
+def test_behind_a_proxy_an_email_alone_is_not_registered(px):  # noqa: F811
+    seen: list = []
+
+    async def app(scope, receive, send):
+        seen.append((len(mw._watcher), scope["state"]["identity"]))
+
+    async def nothing(*a):
+        return {"type": "websocket.connect"}
+
+    mw = GateMiddleware(app, PROXY)
+    for h in (cert_headers(None, None, email="op@example.test"), cert_headers(px["alice"]),
+              cert_headers(px["alice"], ALICE_DN, email="op@example.test")):
+        scope = {"type": "websocket", "path": "/ws/x", "client": ("127.0.0.1", 1),
+                 "headers": [(k.lower().encode(), v.encode()) for k, v in h.items()]}
+        asyncio.run(mw(scope, nothing, nothing))
+    assert seen == [(0, "op@example.test"), (1, "cert:alice"), (1, "op@example.test")]

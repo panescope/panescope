@@ -52,6 +52,14 @@ def _path(v: Any, key: str) -> str | None:
     return os.path.abspath(os.path.expanduser(s)) if s else None
 
 
+def _set_path(v: Any, key: str) -> str:
+    """A path whose key may be left out but not left empty (an empty value would switch a check off)."""
+    p = _path(v, key)
+    if not p:
+        raise ConfigError(f"{key}: empty; name the file or remove the key")
+    return p
+
+
 def _bool(v: Any, key: str) -> bool:
     if isinstance(v, bool):
         return v
@@ -220,6 +228,10 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "auth.google_client_id": (None, _opt_str, None),  # P43: set = built-in Google login (standalone)
     "auth.google_emails": (None, _str_list, []),  # P43 allow-list (D6); re-read live by panescope.oidc
     "auth.google_secret_file": (None, _path, None),  # P43: the client secret, a 0600 file
+    # proxy mode: the CA of the client certificates and its revocation list, both or neither
+    # (``proxy_cert_files``); set = the certificate in X-Auth-Cert is checked on every request
+    "auth.client_ca": (None, _set_path, None),
+    "auth.crl": (None, _set_path, None),
     "tls.cert": (None, _path, None),  # P41: unset = the server certificate `panescope cert server` issued
     "tls.key": (None, _path, None),
     "tls.client_ca": (None, _path, None),  # P41: unset = the instance CA (device certificates)
@@ -358,6 +370,7 @@ def validate_all() -> None:
         SCHEMA[key][1](v, key)
     for key in SCHEMA:
         value(key)
+    proxy_cert_files()
 
 
 def state_dir() -> Path:
@@ -380,6 +393,23 @@ def state_path(key: str, name: str) -> Path:
 
 def auth_mode() -> str:
     return value("auth.mode")
+
+
+def proxy_cert_files() -> tuple[Path, Path] | None:
+    """Proxy mode: ``([auth] crl, [auth] client_ca)``, or None when neither key is set (the proxy
+    alone judges client certificates). ``ConfigError`` for one without the other, or either in
+    ``standalone`` (which has ``[tls] client_ca`` and the instance CA's list). The files are not
+    read here: a missing or broken list refuses certificates, not the start."""
+    crl, ca = value("auth.crl"), value("auth.client_ca")
+    if crl is None and ca is None:
+        return None
+    if auth_mode() != "proxy":
+        raise ConfigError(f"{'auth.client_ca' if ca else 'auth.crl'}: only for [auth] mode = \"proxy\" "
+                          "(standalone checks certificates against [tls] client_ca and the instance CA's list)")
+    if crl is None or ca is None:
+        have, lack = ("auth.crl", "auth.client_ca") if ca is None else ("auth.client_ca", "auth.crl")
+        raise ConfigError(f"{have} is set but {lack} is not: set both or neither")
+    return Path(crl), Path(ca)
 
 
 def google_enabled() -> bool:

@@ -36,7 +36,7 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorization", b"te", b"trailer",
        b"trailers", b"transfer-encoding", b"upgrade"}
-GATE = {b"x-panescope-secret", b"x-auth-email", b"x-auth-cert-subject"}
+GATE = {b"x-panescope-secret", b"x-auth-email", b"x-auth-cert-subject", b"x-auth-cert"}
 # Headers the websockets client sets itself for the upstream handshake.
 WS_OWN = {b"host", b"sec-websocket-key", b"sec-websocket-version", b"sec-websocket-extensions",
           b"sec-websocket-protocol", b"content-length"}

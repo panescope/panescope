@@ -159,9 +159,11 @@ def test_http_forwarded_with_path_query_and_body(rig):
 def test_gate_headers_not_forwarded(rig):
     client, _, _ = rig
     r = client.get("/code/echo", headers={**GOOD, "X-Auth-Cert-Subject": "O=panescope,CN=alice-laptop",
+                                          "X-Auth-Cert": "-----BEGIN%20CERTIFICATE-----",
                                           "Cookie": "a=1; vscode-cli-secret-half=k"})
     h = r.json()["headers"]
     assert "x-panescope-secret" not in h and "x-auth-email" not in h and "x-auth-cert-subject" not in h
+    assert "x-auth-cert" not in h
     assert h["cookie"] == "a=1; vscode-cli-secret-half=k"  # other cookies pass through untouched
     assert h["host"] == "testserver"  # Host is kept: VS Code builds its URLs from it
 
@@ -281,10 +283,10 @@ def test_ws_roundtrip_text_and_binary(rig):
 
 def test_ws_upstream_headers_clean(rig):
     client, _, _ = rig
-    with client.websocket_connect("/code/stable-x", headers={**GOOD, "Origin": ORIGIN}) as ws:
+    with client.websocket_connect("/code/stable-x", headers={**GOOD, "Origin": ORIGIN, "X-Auth-Cert": "x"}) as ws:
         ws.send_text("headers")
         h = json.loads(ws.receive_text())
-    assert "x-panescope-secret" not in h and "x-auth-email" not in h
+    assert "x-panescope-secret" not in h and "x-auth-email" not in h and "x-auth-cert" not in h
     assert h["origin"] == ORIGIN
 
 

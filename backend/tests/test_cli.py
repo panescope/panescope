@@ -498,6 +498,38 @@ def test_doctor_non_loopback_bind_exits_1(served, monkeypatch, capsys):
     assert by["bind"]["status"] == "fail"
 
 
+def test_doctor_proxy_revocation_list(served, home, monkeypatch, capsys):
+    """With [auth] client_ca and crl: readable, signed, its end. A broken list warns: the panel starts
+    and a login without a certificate works."""
+    from panescope.cli import cert, doctor
+    _fake_probes(monkeypatch)
+    _, edit, _ = served
+    ca = home / ".config/panescope/ca"
+    edit("[auth]\n", f'[auth]\nclient_ca = "{ca}/ca.crt"\ncrl = "{ca}/crl.pem"\n')
+
+    def crl() -> dict:
+        assert main(["doctor", "--json"]) == 0
+        rep = json.loads(capsys.readouterr().out)
+        _shape(rep)
+        return next(c for c in rep["checks"] if c["id"] == "crl")
+
+    c = crl()
+    assert c["status"] == "ok" and "0 revoked" in c["detail"] and re.search(r"next update \d{4}-\d\d-\d\d$", c["detail"])
+    real = doctor._now
+    for days, words in ((cert.CRL_DAYS - 10, "then every client certificate is refused"),
+                        (cert.CRL_DAYS + 1, "revocation list expired")):
+        later = real() + dt.timedelta(days=days)
+        monkeypatch.setattr(doctor, "_now", lambda: later)
+        c = crl()
+        assert c["status"] == "warn" and words in c["detail"] and "next update" in c["detail"], c
+    monkeypatch.setattr(doctor, "_now", real)
+    (ca / "crl.pem").write_bytes((ca / "ca.crt").read_bytes())
+    c = crl()
+    assert c["status"] == "warn" and "every client certificate is refused" in c["detail"] and c["steps"]
+    (ca / "crl.pem").unlink()
+    assert "unreadable" in crl()["detail"]
+
+
 def test_doctor_bad_config_exits_1_without_probes(served, monkeypatch, capsys):
     _fake_probes(monkeypatch)
     _, edit, _ = served
