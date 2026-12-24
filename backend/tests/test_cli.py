@@ -530,6 +530,41 @@ def test_doctor_proxy_revocation_list(served, home, monkeypatch, capsys):
     assert "unreadable" in crl()["detail"]
 
 
+def _ca_cases():
+    """(the CA's dates in days from now, words of doctor's line, whether every certificate is refused)"""
+    from tests.test_standalone_auth import ENDED, NOT_YET
+    return [(ENDED, "client CA ended", True), (NOT_YET, "client CA not valid before", True),
+            ((-1, 10), "then every client certificate is refused", False)]
+
+
+def test_doctor_proxy_client_ca_dates(served, home, monkeypatch, capsys):
+    """The CA's own dates, with a list in date: a warning like a broken list's; no line while all is well."""
+    from tests.test_standalone_auth import _dated_ca
+    _fake_probes(monkeypatch)
+    _, edit, _ = served
+    ca = home / ".config/panescope/ca"
+    edit("[auth]\n", f'[auth]\nclient_ca = "{ca}/ca.crt"\ncrl = "{ca}/crl.pem"\n')
+    rc, by = _doctor(capsys)
+    assert rc == 0 and "client_ca" not in by
+    for dates, words, _ in _ca_cases():
+        (ca / "ca.crt").write_bytes(_dated_ca(*dates))
+        rc, by = _doctor(capsys)
+        c = by["client_ca"]
+        assert rc == 0 and c["status"] == "warn" and words in c["detail"] and c["steps"], c
+
+
+def test_doctor_standalone_client_ca_dates(standalone, capsys):
+    """As the list there: no browser gets in once it has ended, so it fails."""
+    from tests.test_standalone_auth import _dated_ca
+    home, _ = standalone
+    for dates, words, refused in _ca_cases():
+        (home / ".config/panescope/ca/ca.crt").write_bytes(_dated_ca(*dates))
+        rc, by = _doctor(capsys)
+        c = by["client_ca"]
+        assert rc == (1 if refused else 0) and c["status"] == ("fail" if refused else "warn"), c
+        assert words in c["detail"] and c["steps"], c
+
+
 def test_doctor_bad_config_exits_1_without_probes(served, monkeypatch, capsys):
     _fake_probes(monkeypatch)
     _, edit, _ = served

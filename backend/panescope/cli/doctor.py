@@ -4,12 +4,12 @@ Checks, in order: the config file (every key valid), the auth mode (P37), then b
 
 * ``proxy``: the secret (present, long enough; a ``secret_file`` must be ``0600``/``0400`` and
   ours), the bind address (loopback, as ``serve`` checks it) and, with ``[auth] client_ca`` and ``crl``
-  set, the revocation list (readable, signed by that CA, its end; a warning, since a login without a
-  certificate still works);
+  set, the revocation list (readable, signed by that CA, its end) and the CA's own dates (only when it is
+  outside them or ends within 30 days); warnings, since a login without a certificate still works;
 * ``standalone``: a CA left only in ``~/.config/panescope/ca`` while ``$PANESCOPE_CONFIG`` puts the
   CA folder beside the config (the ``mv`` that fixes it), the TLS files load as ``serve`` loads them (``tlsctx``), the ``[tls] key`` is
   ours and ``0600``/``0400``, the server certificate's expiry (warn 30 days before, P41), the
-  CRL's age, the device certificates in the instance CA's index (each one ending within 30 days,
+  CRL's age, the client CA's own dates (as above, but a ``fail`` when it is outside them), the device certificates in the instance CA's index (each one ending within 30 days,
   P58), the origin (``https://``), Google login when configured (P43: client id, secret
   file, allow-list, https origin), the bind (``serve.standalone_host``), and the address (P58):
   ``[server] bind``, the origin's host and the server certificate's names agree, else the three
@@ -24,7 +24,7 @@ whether the optional pin lets the join link, the groups refused, what the link c
 unit and linger (``panescope.cli.service``).
 
 Exit 1 when the panel cannot start or no browser could use it (a ``fail``: an expired server
-certificate or CRL, an address mismatch), else 0, warnings included.
+certificate, client CA or CRL, an address mismatch), else 0, warnings included.
 
 ``--json`` prints one object::
 
@@ -112,6 +112,9 @@ def _proxy_checks() -> list[dict]:
     files = config.proxy_cert_files()
     if files is not None:
         out.append(_proxy_crl(*files))
+        ca = _client_ca(*files, refused="warn")
+        if ca is not None:
+            out.append(ca)
     return out
 
 
@@ -131,6 +134,25 @@ def _proxy_crl(crl, ca) -> dict:
     if _days(end - now) < EXPIRY_WARN_DAYS:
         return _check("crl", title, "warn", detail + " (then every client certificate is refused)", steps=renew)
     return _check("crl", title, "ok", detail)
+
+
+def _client_ca(crl, ca, refused: str) -> dict | None:
+    """The dates of the CA that signed the list, read as the gate reads them. ``None`` while it is in
+    date for 30 days more, or when the files do not load (the list's line says so). ``refused``: the
+    status once every client certificate is refused."""
+    from ..revocation import Revocation
+    title = "Client CA"
+    now = _now()
+    error, end = Revocation(crl, ca, now=lambda: now).ca_state()
+    steps = [{"text": f"Put a CA certificate that is in date in {ca}: one renewed with the same key and name keeps "
+                      "the device certificates working, a new CA needs a new list and new device certificates"}]
+    if error is not None:
+        return _check("client_ca", title, refused, f"{ca}: {error}: every client certificate is refused",
+                      steps=steps)
+    if end is not None and _days(end - now) < EXPIRY_WARN_DAYS:
+        return _check("client_ca", title, "warn",
+                      f"{ca}: ends {end:%Y-%m-%d} (then every client certificate is refused)", steps=steps)
+    return None
 
 
 def _now() -> dt.datetime:
@@ -382,8 +404,10 @@ def _ca_place() -> dict | None:
 def _standalone_checks(google: bool) -> list[dict]:
     """P38 (a): what ``serve.prepare`` needs in standalone, plus expiry, file modes and the address."""
     place = _ca_place()
-    out = [*([place] if place else []), _tls_load(), _tls_key(), _server_cert(), _crl_age(), _devices(), _origin(),
-           _google()]
+    files = config.tls_files()
+    ca = _client_ca(files.crl, files.client_ca, refused="fail")
+    out = [*([place] if place else []), _tls_load(), _tls_key(), _server_cert(), _crl_age(), *([ca] if ca else []),
+           _devices(), _origin(), _google()]
     try:
         host = standalone_host(config.value("server.bind"))
     except BindRefused as e:

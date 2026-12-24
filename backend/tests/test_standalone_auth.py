@@ -204,6 +204,65 @@ def test_bad_crl_fails_closed_and_recovers(sa, breakage, caplog):
     assert _run(STANDALONE, _scope(client_cert_chain=leaf), rev)[0] == 200
 
 
+def _dated_ca(first: float, last: float) -> bytes:
+    """The CA's certificate again, same key and name, valid from ``first`` to ``last`` days from now."""
+    with cert.open_ca() as c:
+        key, old = c.key, c.cert
+    now = dt.datetime.now(dt.timezone.utc)
+    b = (x509.CertificateBuilder().subject_name(old.subject).issuer_name(old.subject)
+         .public_key(old.public_key()).serial_number(x509.random_serial_number())
+         .not_valid_before(now + dt.timedelta(days=first)).not_valid_after(now + dt.timedelta(days=last)))
+    for e in old.extensions:
+        b = b.add_extension(e.value, critical=e.critical)
+    return b.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+
+
+ENDED, NOT_YET, CURRENT = (-400, -1), (1, 400), (-1, 400)
+
+
+@pytest.mark.parametrize("dates,reason", [(ENDED, "client CA ended"), (NOT_YET, "client CA not valid before")])
+def test_a_ca_outside_its_dates_refuses_every_certificate(sa, dates, reason):
+    """The list and the device certificate are in date; the CA that signed both is not."""
+    ca_crt = sa["ca"] / "ca.crt"
+    good = ca_crt.read_bytes()
+
+    def put(data: bytes) -> None:  # by rename, as a real copy: two writes in place within a clock tick look alike
+        new = ca_crt.with_name("ca.new")
+        new.write_bytes(data)
+        os.replace(new, ca_crt)
+
+    rev = Revocation.from_config()
+    leaf = [_pem(sa["device"] / "cert.pem")]
+    assert _run(STANDALONE, _scope(client_cert_chain=leaf), rev)[0] == 200
+    put(_dated_ca(*dates))
+    assert _run(STANDALONE, _scope(client_cert_chain=leaf), rev)[0] == 403
+    assert _run(STANDALONE, _scope("websocket", headers={"Origin": ORIGIN}, client_cert_chain=leaf),
+                rev)[0] == "close"
+    assert reason in rev.check(leaf[0])
+    put(good)
+    assert _run(STANDALONE, _scope(client_cert_chain=leaf), rev)[0] == 200
+
+
+def test_a_ca_ends_by_the_clock_alone(sa):
+    """No file changes: the certificate passes until the CA's last second, and not after it."""
+    (sa["ca"] / "ca.crt").write_bytes(_dated_ca(-1, 10))
+    end = x509.load_pem_x509_certificate((sa["ca"] / "ca.crt").read_bytes()).not_valid_after_utc
+    clock = [end]
+    rev = Revocation(sa["ca"] / "crl.pem", sa["ca"] / "ca.crt", now=lambda: clock[0])
+    leaf = _leaf(sa)
+    assert rev.check(leaf) is None
+    clock[0] = end + dt.timedelta(seconds=1)
+    assert "client CA ended" in rev.check(leaf)
+
+
+@pytest.mark.parametrize("order", [(ENDED, CURRENT), (CURRENT, ENDED), (NOT_YET, CURRENT)])
+def test_a_renewed_ca_beside_the_old_one_passes(sa, order):
+    """The CA file may hold the same CA twice while it is renewed: one in date is enough, in any order."""
+    pems = [_dated_ca(*dates) for dates in order]
+    (sa["ca"] / "ca.crt").write_bytes(b"".join(pems))
+    assert Revocation.from_config().check(_leaf(sa)) is None
+
+
 def test_crl_signed_by_the_ca_but_client_ca_elsewhere_fails_closed(sa, toml, tmp_path):
     other = tmp_path / "other-ca.pem"
     other.write_bytes(_pem(sa["ca"] / "server/cert.pem").encode())  # not the CRL's signer

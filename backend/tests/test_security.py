@@ -15,7 +15,7 @@ from panescope.cli import cert
 from panescope.config import ConfigError, Settings, load_settings
 from panescope.main import create_app
 from tests.conftest import ORIGIN, SECRET
-from tests.test_standalone_auth import _crl, _leaf, _run, _scope
+from tests.test_standalone_auth import ENDED, NOT_YET, _crl, _dated_ca, _leaf, _run, _scope
 from tests.test_tls_server import ca, home, pki, toml  # noqa: F401  (fixtures)
 
 GOOD = {"X-Panescope-Secret": SECRET, "X-Auth-Email": "op@example.test"}
@@ -245,6 +245,16 @@ def test_a_bad_list_refuses_every_certificate_and_no_email(px, breakage):
         crl.write_bytes(_crl(px, next_update_days=-1))
     want = (200, "accept", {"identity": "cert:alice", "auth": "cert", "scope": "full"})
     assert _both(cert_headers(px["alice"])) == (REFUSED if breakage else want)
+    assert _both(cert_headers(None, None, email="a@b.c")) == \
+        (200, "accept", {"identity": "a@b.c", "auth": "google", "scope": "full"})
+
+
+@pytest.mark.parametrize("dates", [ENDED, NOT_YET])
+def test_a_ca_outside_its_dates_refuses_every_certificate_and_no_email(px, dates):
+    assert _both(cert_headers(px["alice"]))[0] == 200
+    (px["ca"] / "ca.crt").write_bytes(_dated_ca(*dates))
+    assert _both(cert_headers(px["alice"])) == REFUSED
+    assert _both(cert_headers(px["alice"], email="a@b.c")) == REFUSED
     assert _both(cert_headers(None, None, email="a@b.c")) == \
         (200, "accept", {"identity": "a@b.c", "auth": "google", "scope": "full"})
 

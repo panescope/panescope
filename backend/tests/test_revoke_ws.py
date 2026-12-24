@@ -9,6 +9,7 @@ upstream of test_code.py on a unix socket.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import io
 import json
 import secrets
@@ -34,7 +35,7 @@ from panescope.tmux import cli
 from tests.conftest import ORIGIN, SECRET
 from tests.test_code import Upstream, _manager, sock, systemctl  # noqa: F401  (fixtures)
 from tests.test_security import ALICE_DN, PROXY, at_length, big_leaf, cert_headers, px  # noqa: F401
-from tests.test_standalone_auth import STANDALONE, _connect, _request, sa  # noqa: F401
+from tests.test_standalone_auth import ENDED, STANDALONE, _connect, _dated_ca, _request, sa  # noqa: F401
 from tests.test_tls_server import _client, ca, home, pki, toml  # noqa: F401  (fixtures)
 
 LIMIT = 2.0  # P40 (3)
@@ -301,6 +302,51 @@ def test_app_that_ignores_the_close_is_cancelled(sa, monkeypatch, caplog):
     assert any("ws.revoked" in r.getMessage() and r.name == "panescope.audit" for r in caplog.records)
 
 
+def test_a_ca_that_ends_closes_the_open_websocket(sa, monkeypatch):
+    """Only the clock moves, as for a list that runs out: the periodic full check closes it."""
+    monkeypatch.setattr(SocketWatcher, "INTERVAL", 0.05)
+    monkeypatch.setattr(SocketWatcher, "RECHECK", 0.1)
+    (sa["ca"] / "ca.crt").write_bytes(_dated_ca(-1, 10))
+    leaf = (sa["device"] / "cert.pem").read_text()
+    clock = [dt.datetime.now(dt.timezone.utc)]
+    sent: list = []
+
+    async def go():
+        inbox: asyncio.Queue = asyncio.Queue()
+
+        async def app(scope, receive, send):
+            await send({"type": "websocket.accept"})
+            while (await receive())["type"] != "websocket.disconnect":
+                pass
+
+        async def send(msg):
+            sent.append(msg["type"])
+            if msg["type"] == "websocket.close":
+                await inbox.put({"type": "websocket.disconnect", "code": msg["code"]})
+
+        rev = Revocation(sa["ca"] / "crl.pem", sa["ca"] / "ca.crt", now=lambda: clock[0])
+        task = asyncio.create_task(GateMiddleware(app, STANDALONE, revocation=rev)(_ws_scope(leaf), inbox.get, send))
+        await asyncio.sleep(0.4)
+        assert sent == ["websocket.accept"]  # several full checks went by with the CA in date
+        clock[0] += dt.timedelta(days=11)
+        await asyncio.wait_for(task, 3)
+
+    asyncio.run(go())
+    assert sent == ["websocket.accept", "websocket.close"]
+
+
+def test_an_ended_ca_closes_the_websocket_of_a_real_server(sa):
+    with _Serve(create_app(STANDALONE)) as s:
+        w = s.ws(_client(sa, "device"), "/ws/events")
+        try:
+            assert json.loads(w.recv(timeout=5))["t"] == "snapshot"
+            (sa["ca"] / "ca.crt").write_bytes(_dated_ca(*ENDED))
+            t, code = _closed_within(w, LIMIT)
+            assert t <= LIMIT and code == 1008
+        finally:
+            w.close()
+
+
 def test_server_cancel_still_propagates(sa):
     leaf = (sa["device"] / "cert.pem").read_text()
 
@@ -442,12 +488,16 @@ def test_behind_a_proxy_a_revoke_closes_the_terminals_of_that_certificate_only(p
                 w.close()
 
 
-def test_behind_a_proxy_a_list_that_breaks_closes_certificates_and_no_email(px):  # noqa: F811
+@pytest.mark.parametrize("breakage", ["no list", "CA ended"])
+def test_behind_a_proxy_a_list_that_breaks_closes_certificates_and_no_email(px, breakage):  # noqa: F811
     with _Serve(create_app(PROXY), ws="auto") as s:
         a = _proxied(s, cert_headers(px["alice"]), "/ws/echo")
         g = _proxied(s, cert_headers(None, None, email="op@example.test"), "/ws/echo")
         try:
-            (px["ca"] / "crl.pem").unlink()
+            if breakage == "no list":
+                (px["ca"] / "crl.pem").unlink()
+            else:
+                (px["ca"] / "ca.crt").write_bytes(_dated_ca(*ENDED))
             t, code = _closed_within(a, LIMIT)
             assert t <= LIMIT and code == 1008
             g.send("still")

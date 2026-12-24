@@ -17,6 +17,8 @@ here, and this is the authoritative revoke layer:
   the next request with no restart or signal;
 * a missing, unparsable, badly signed or expired CRL, or an unreadable CA, fails closed:
   every certificate is refused (logged once per change of the files);
+* a client CA outside its own dates refuses every certificate too, however long the list and the
+  leaf still run; a file holding the same CA twice (renewed with its key) needs one of them in date;
 * the leaf must be directly issued by the CA that signed the CRL, be within its validity
   dates (a resumed session can outlive the certificate), allow ``clientAuth``, and its
   serial must not be in the CRL.
@@ -87,6 +89,9 @@ class Revocation:
         self._now = now or (lambda: dt.datetime.now(dt.timezone.utc))
         self._key: tuple | None = None
         self._ca: x509.Certificate | None = None  # the CA that signed the CRL
+        # the (first, last) moment of each certificate of that CA in the file: one name and key, so
+        # which of them ``_ca`` is changes nothing but the dates
+        self._ca_dates: list[tuple[dt.datetime, dt.datetime]] = []
         self._revoked: frozenset[int] = frozenset()
         self._next_update: dt.datetime | None = None
         self._error: str | None = "not loaded"
@@ -127,14 +132,11 @@ class Revocation:
     def _load(self) -> None:
         cas = x509.load_pem_x509_certificates(_read(self.ca_path))
         crl = x509.load_pem_x509_crl(_read(self.crl_path))
-        signer = None
-        for ca in cas:
-            if ca.subject == crl.issuer and crl.is_signature_valid(ca.public_key()):
-                signer = ca
-                break
-        if signer is None:
+        signers = [ca for ca in cas if ca.subject == crl.issuer and crl.is_signature_valid(ca.public_key())]
+        if not signers:
             raise ValueError(f"{self.crl_path} is not signed by a CA in {self.ca_path}")
-        self._ca = signer
+        self._ca = signers[0]
+        self._ca_dates = [(ca.not_valid_before_utc, ca.not_valid_after_utc) for ca in signers]
         self._revoked = frozenset(r.serial_number for r in crl)
         self._next_update = crl.next_update_utc
 
@@ -144,12 +146,32 @@ class Revocation:
         return self._generation
 
     def state(self) -> tuple[str | None, int, dt.datetime | None]:
-        """(why every certificate is refused or None, how many are revoked, the list's end), for ``doctor``."""
+        """(why the list refuses every certificate or None, how many are revoked, the list's end), for
+        ``doctor``; the CA's own dates are ``ca_state``."""
         self._refresh()
         error = self._error
         if error is None and (self._next_update is None or self._now() > self._next_update):
             error = "revocation list expired"
         return error, len(self._revoked), self._next_update
+
+    def ca_state(self) -> tuple[str | None, dt.datetime | None]:
+        """(why the CA's dates refuse every certificate or None, the end of the CA in date), for
+        ``doctor``. ``(None, None)`` while the files fail closed: ``state`` says why."""
+        self._refresh()
+        if self._error is not None or self._ca is None:
+            return None, None
+        now = self._now()
+        error = self._ca_outside(now)
+        return error, None if error else max(last for first, last in self._ca_dates if first <= now)
+
+    def _ca_outside(self, now: dt.datetime) -> str | None:
+        """``None``: a certificate of the CA is in date at ``now``. Otherwise what is wrong with it."""
+        if any(first <= now <= last for first, last in self._ca_dates):
+            return None
+        coming = [first for first, _ in self._ca_dates if first > now]
+        if coming:
+            return f"client CA not valid before {min(coming):%Y-%m-%d %H:%M} UTC"
+        return f"client CA ended {max(last for _, last in self._ca_dates):%Y-%m-%d %H:%M} UTC"
 
     # -- the check -----------------------------------------------------------------------
     def check(self, leaf_pem: str) -> str | None:
@@ -160,6 +182,9 @@ class Revocation:
         now = self._now()
         if self._next_update is None or now > self._next_update:
             return "revocation list expired"
+        outside = self._ca_outside(now)
+        if outside is not None:
+            return outside
         try:
             leaf = _parse_leaf(leaf_pem)
         except Exception:  # noqa: BLE001
@@ -233,7 +258,7 @@ class SocketWatcher:
     it needs no lifespan; there is one per event loop (uvicorn runs one)."""
 
     INTERVAL = 0.5     # seconds between looks at the CRL's stat
-    RECHECK = 60.0     # full re-check even without a change (a CRL or leaf expiring)
+    RECHECK = 60.0     # full re-check even without a change (a CRL, CA or leaf expiring)
     CLOSE_TIMEOUT = 1.0
     GRACE = 5.0        # then the app of a revoked socket is cancelled
 
