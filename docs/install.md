@@ -300,7 +300,7 @@ to start and names the key. The sections:
 | Section | Keys |
 |---|---|
 | `[instance]` | `name`: the machine's name in the UI (default: the host name) |
-| `[auth]` | `mode` (`standalone` or `proxy`), the Google keys above |
+| `[auth]` | `mode` (`standalone` or `proxy`), the Google keys above; `client_ca`, `crl` (proxy mode only, both or neither, default unset): the CA of the client certificates and its revocation list, so that Panescope checks them too ([relay](relay.md#let-panescope-check-the-certificate-too)) |
 | `[server]` | `bind`, `port`, `origin`, `secret_file` (proxy mode) |
 | `[tls]` | `cert`, `key`, `client_ca` (defaults: the instance CA's files) |
 | `[tmux]` | `bin`, `socket` |

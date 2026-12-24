@@ -21,7 +21,9 @@ certificate subject with `OU=decisions` reaches the decision routes only, whatev
 1. authenticate every request before it reaches Panescope (client certificates, or a login such as oauth2-proxy);
 2. add `X-Panescope-Secret` with the secret, and never let a client's own value through;
 3. **overwrite** `X-Auth-Email`, `X-Auth-Cert-Subject` and `X-Auth-Cert` on every route, with the verified value
-   or with an empty one. A client that can send its own `X-Auth-Email` can claim to be anyone in the audit log;
+   or with an empty one. A client that can send its own `X-Auth-Email` can claim to be anyone in the audit log.
+   A certificate is not a secret, so a client that can send its own `X-Auth-Cert` and `X-Auth-Cert-Subject` can
+   pass for another device by sending that device's certificate;
 4. set the security headers itself (Panescope adds none in proxy mode): `Strict-Transport-Security`,
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and `X-Frame-Options: DENY` everywhere except
    under `/code/`, where the editor frames its own pages.
@@ -193,13 +195,14 @@ carries the full set. Then `sudo nginx -t && sudo systemctl reload nginx`.
 
 ### Let Panescope check the certificate too
 
-By default the proxy alone judges client certificates, and nginx does not do all of it after a revoke: a browser
-that resumes an earlier TLS session is not checked against a newly loaded list, and a terminal that is already
-open stays open. With the two keys below, Panescope checks the certificate itself on every request and websocket,
+By default the proxy alone judges client certificates, and reloading nginx with a new list does not do all of a
+revoke: a browser that resumes an earlier TLS session is not checked against the new list (sessions survive a
+reload when nginx has a shared session cache, as certbot's settings give it), and a terminal that is already open
+stays open. With the two keys below, Panescope checks the certificate itself on every request and websocket,
 and watches the open ones. They are off by default.
 
 ```toml
-[auth]
+[auth]                                         # the section you already have: add the two keys to it
 mode = "proxy"
 client_ca = "~/.config/panescope/ca/ca.crt"    # the CA that issues the device certificates
 crl = "~/.config/panescope/ca/crl.pem"         # its revocation list
@@ -215,29 +218,32 @@ overwritten on every route. Set up the proxy first, then add the keys and restar
 and no header, every certificate is refused.
 
 **The two files** must be readable by the user Panescope runs as. If the CA is this workstation's instance CA,
-name its own files as above (beside `PANESCOPE_CONFIG`, in its `ca` folder, if you use that):
-`panescope cert revoke` then takes effect with nothing to copy. If the list is written on another machine, copy
-each new one to the workstation, to a temporary name beside the old file and then rename it over it. Panescope
-reads a changed file by itself, without a restart.
+name its own files as above (when `PANESCOPE_CONFIG` is set, they are in `ca/` beside that config file):
+`panescope cert revoke` writes the list there, so it takes effect in Panescope with nothing to copy. If the list
+is written on another machine, copy each new one to the workstation, to a temporary name beside the old file, and
+then rename it over the old one. Panescope reads a changed file by itself, without a restart.
 
 **What is refused** (403), with or without an email beside it:
 
 - a certificate subject without its certificate, or a certificate without its subject;
-- either header sent twice, a value longer than 8000 bytes, or one that is not exactly one URL-encoded PEM
-  certificate;
-- a certificate that is revoked, outside its dates, not for client authentication, without a readable device
-  name, or not issued directly by the CA that signed the list;
+- either header sent twice, or an `X-Auth-Cert` that is longer than 8000 bytes or is not exactly one URL-encoded
+  PEM certificate;
+- a certificate that is revoked, outside its dates, limited to uses other than client authentication, or not
+  issued directly by the CA that signed the list;
+- a certificate without a readable device name (exactly one `CN`, of at most 40 lower-case letters, digits and
+  hyphens, not starting with a hyphen), or with an `OU` other than one `OU=decisions`;
 - a certificate whose device name or scope is not what `X-Auth-Cert-Subject` says;
-- every certificate, while the list or the CA file is missing or unreadable, the list is past its end date or not
-  signed by a CA in `client_ca`, or that CA is outside its own dates.
+- every certificate, while the list or the CA file is missing or unreadable, the list has no end date, is past
+  it or is not signed by a CA in `client_ca`, or that CA is outside its own dates.
 
 If `client_ca` holds several CAs, only certificates of the one that signed the list are accepted. A CA renewed
 with the same key and name may be in the file beside the old one.
 
-**What closes.** When a certificate is revoked, its next request is refused, and within about two seconds its open
-terminals and event streams close and a response still being sent to it (a download, a VS Code page) is cut off,
-also on a resumed TLS session. A certificate, list or CA that simply reaches its end date closes them within about
-a minute.
+**What closes.** Once the new list is in the file `crl` names, the revoked certificate's next request is refused,
+also on a resumed TLS session, and within about two seconds its open terminals and event streams close and a
+response still being sent to it (a download, a VS Code page) is cut off. A list or CA file that goes missing or
+breaks does the same to every certificate. When a certificate, the list or the CA simply reaches its end date, new
+requests are refused at once and open connections close within about a minute.
 
 **Email logins are not covered.** A login that comes through the proxy as `X-Auth-Email` alone is not watched:
 when you remove it at the proxy, a terminal it already has open ends only when its connection drops. If a request
@@ -248,9 +254,10 @@ carries both an email and a certificate, the certificate is checked and watched 
 `panescope cert revoke <device>` writes a new `crl.pem` on the workstation; nginx knows nothing of it until you
 copy it to the server (the `scp` above). What to do with nginx then depends on the keys:
 
-- **With `client_ca` and `crl` set**, the revoke already holds in Panescope. Still copy the list to the server and
-  reload nginx: nginx then turns the device away itself, and its copy does not outlive its end date (after which
-  nginx refuses every certificate).
+- **With `client_ca` and `crl` set**, the revoke holds in Panescope as soon as the file `crl` names is the new list.
+  Still copy the list to the server and reload nginx: nginx then turns the device away itself at its next full TLS
+  handshake. It also keeps nginx's copy in date; once that copy is past its end date, nginx refuses every
+  certificate.
 - **Without them**, **restart** nginx, do not merely reload it: after a reload, a browser can resume its earlier
   TLS session and get in without its certificate being checked against the new list. A restart also closes the
   device's open websockets.
@@ -269,6 +276,7 @@ on the server on `127.0.0.1:4180`, with your email allow-list, and gate the site
     location /oauth2/ {
         auth_request off;
         proxy_pass http://127.0.0.1:4180;
+        proxy_set_header X-Auth-Cert "";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
@@ -278,6 +286,7 @@ on the server on `127.0.0.1:4180`, with your email allow-list, and gate the site
         proxy_pass http://127.0.0.1:4180;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
+        proxy_set_header X-Auth-Cert "";
         proxy_set_header Host $host;
     }
 ```
@@ -290,7 +299,20 @@ registered with Google. Panescope's own `[auth] google_*` keys play no part in p
 
 To accept both a certificate and Google, set `ssl_verify_client optional`, let a verified certificate
 (`$ssl_client_verify = SUCCESS`) answer the `auth_request` itself, and send the certificate subject and the
-certificate only in that case. Test such a combined gate carefully: every path must still refuse a client that has neither.
+certificate only in that case, both under the same condition:
+
+```nginx
+# beside the site's first map, outside the server block
+map $ssl_client_verify $panescope_cert_dn  { default ""; SUCCESS $ssl_client_s_dn; }
+map $ssl_client_verify $panescope_cert_pem { default ""; SUCCESS $ssl_client_escaped_cert; }
+
+# in every location that passes requests to Panescope
+        proxy_set_header X-Auth-Cert-Subject $panescope_cert_dn;
+        proxy_set_header X-Auth-Cert         $panescope_cert_pem;
+        proxy_set_header X-Auth-Email        $panescope_email;
+```
+
+Test such a combined gate carefully: every path must still refuse a client that has neither.
 
 A hub (several machines under one console, experimental) behind this site needs two more locations and
 `ssl_verify_client optional`: [README](../README.md#a-hub-behind-a-reverse-proxy).

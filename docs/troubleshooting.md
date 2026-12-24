@@ -71,17 +71,18 @@ installs can be told apart. To be sure which one a device holds, compare its ser
 ## Every device is refused at once
 
 The revocation list (CRL) has an end date; once it passes, every device certificate is refused. `panescope cert crl`
-writes a new one. The panel warns 30 days ahead. Behind a proxy, see the next section.
+writes a new one. In standalone mode the panel warns 30 days ahead. Behind a proxy, see the next section.
 
 ## Behind a proxy, every certificate is refused
 
-First find who refuses. If the proxy does, look at its own log and its copy of the list (an nginx `ssl_crl` past
-its end date refuses every certificate). If Panescope does (403, and `journalctl --user -u panescope` has
+First find who refuses. If the proxy does (nginx answers 400, "The SSL certificate error"), look at its own log
+and its copy of the list: an nginx `ssl_crl` past its end date refuses every certificate, until you copy a new list
+to the server and reload nginx. If Panescope does (403, and `journalctl --user -u panescope` has
 `reject` lines), this applies when `[auth] client_ca` and `crl` are set ([relay](relay.md)):
 
 - Run `panescope doctor`. Its "Revocation list" line says whether the list can be read, is signed by the CA in
   `client_ca`, and when it ends. A "Client CA" line appears when that CA is outside its dates or ends within 30
-  days. These are warnings, so `doctor` still exits 0.
+  days. These are warnings: on their own they do not make `doctor` exit non-zero.
 - "certificate subject without its certificate (X-Auth-Cert)" in the log: the proxy does not send
   `X-Auth-Cert`. In nginx: `proxy_set_header X-Auth-Cert $ssl_client_escaped_cert;` in every location that sends
   the subject.

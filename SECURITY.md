@@ -35,8 +35,8 @@ What it defends against:
   sent to it (a download, a VS Code page) is cut off. The same happens when a Google login ends: sign-out,
   expiry, or the email leaving the allow-list. In proxy mode Panescope does this for certificates only when
   `[auth] client_ca` and `crl` are set (off by default) and the proxy hands over the certificate in `X-Auth-Cert`
-  ([`docs/relay.md`](docs/relay.md#let-panescope-check-the-certificate-too)); otherwise revoking is your proxy's
-  job. Logins the proxy sends as an email are not covered.
+  ([`docs/relay.md`](docs/relay.md#let-panescope-check-the-certificate-too)), counted from when the new list is in
+  the file `crl` names; otherwise revoking is your proxy's job. Logins the proxy sends as an email are not covered.
 - **Mistakes in the file browser.** File routes resolve every path on the server and refuse anything outside the
   configured projects roots. This guards against mistakes, not against people: anyone who can log in also has a
   terminal with the user's full rights. File contents are served so that a browser never runs them as part of the

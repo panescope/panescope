@@ -504,7 +504,7 @@ With oauth2-proxy instead of certificates, the two new locations carry `auth_req
 their `auth_request`. The member checks the proxy's certificate against its system's trust, so use one it
 trusts, such as Let's Encrypt.
 
-In proxy mode, a revoked certificate closes the terminals it has open on a member, within about two seconds, when
+In proxy mode, revoking a certificate closes the terminals it has open on a member, within about two seconds, when
 the hub has `[auth] client_ca` and `crl` set and the proxy hands over the certificate
 ([`docs/relay.md`](docs/relay.md#let-panescope-check-the-certificate-too)). Otherwise (after a logout at the proxy,
 or after a revoke without those keys) a terminal open on a member ends only when the proxy drops the browser's
