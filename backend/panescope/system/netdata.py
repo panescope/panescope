@@ -334,6 +334,7 @@ class Netdata:
         self._log: list[dict] = []            # relevant events, newest first
         self._log_last: int | None = None     # highest unique_id seen
         self.upstream_requests = 0            # for tests
+        self._failing: str | None = None      # the failure logged last, so a machine without Netdata logs it once
 
     # -- plumbing --
     def _ensure(self) -> httpx.AsyncClient:
@@ -369,9 +370,13 @@ class Netdata:
         async with self._sem:
             self.upstream_requests += 1
             try:
-                return await client.get(path, params=params)
+                r = await client.get(path, params=params)
+                self._failing = None
+                return r
             except httpx.HTTPError as e:
-                log.warning("netdata %s: %s", path, type(e).__name__)
+                if type(e).__name__ != self._failing:
+                    log.warning("netdata %s: %s", path, type(e).__name__)
+                self._failing = type(e).__name__
                 raise NetdataUnreachable(str(e)) from e
 
     async def _get_json(self, path: str, params: dict[str, Any]) -> Any:

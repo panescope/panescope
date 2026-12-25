@@ -17,11 +17,16 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import config
 from ..instance import get_instance
-from ..security import audit
+from ..security import LINK_AUTH, LINK_REFUSED, audit
 from ..storage import scan as scan_mod
+from ..storage.lane import lane_sizes_max_age
 from ..system import memory, mutes
 from ..system import netdata as nd
+from ..system.summary import Summary
+from ..tmux import get_service
+from .storage import get_state
 
 log = logging.getLogger("panescope.system")
 
@@ -80,13 +85,6 @@ def with_slow_drives(cat: dict, lane, points: set[str]) -> dict:
     return {**cat, "mounts": rows}
 
 
-def lane_sizes_max_age(lane) -> float:
-    """An idle drive's sizes are re-measured every ``sizes_every``, each probe taking up to ``probe_timeout``:
-    two intervals and a probe let one late probe pass. Older sizes were not re-measured (a round longer than
-    that, or a lane that stopped probing) and are no longer current."""
-    return 2 * lane.sizes_every + lane.probe_timeout
-
-
 @api.get("/data")
 async def data(
     request: Request,
@@ -117,6 +115,27 @@ async def alarms(request: Request):
         raise HTTPException(503, UNREACHABLE)
     held, warning = await asyncio.to_thread(mutes.load)
     return mutes.apply(result, held, warning)
+
+
+def get_summary(app) -> Summary:
+    s = getattr(app.state, "summary", None)
+    if s is None:
+        s = app.state.summary = Summary(storage=lambda: get_state(app), netdata=lambda: nd.get_netdata(app),
+                                        model=lambda: get_service(app).model)
+    return s
+
+
+@api.get("/summary")
+async def summary(request: Request) -> JSONResponse:
+    """This machine in one small answer (``system/summary.py``). Served over a member's link whatever is
+    refused; the session count is left out there when the ``sessions`` group is. ``refuses`` names what the
+    link refuses: what it was started with for a request that came over it, else the config."""
+    refused = request.scope.get(LINK_REFUSED)
+    if refused is None:
+        refused = config.value("member.refuse")
+    over_link = getattr(request.state, "auth", None) == LINK_AUTH
+    return JSONResponse(await get_summary(request.app).answer(
+        refuses=sorted(refused), sessions=not (over_link and "sessions" in refused)))
 
 
 class MuteBody(BaseModel):

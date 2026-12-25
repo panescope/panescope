@@ -12,6 +12,8 @@ import threading
 
 log = logging.getLogger("panescope.procs.gpu")
 
+NO_DRIVER = (9, 12)   # NVML_ERROR_DRIVER_NOT_LOADED, NVML_ERROR_LIBRARY_NOT_FOUND
+
 
 def _s(v) -> str:
     return v.decode() if isinstance(v, bytes) else str(v)
@@ -20,6 +22,7 @@ def _s(v) -> str:
 class Gpus:
     def __init__(self, nv=None) -> None:
         self.ok = False
+        self.absent = False             # no NVIDIA driver or NVML here (not: NVML is there and failed)
         self.devices: list[dict] = []   # [{index, uuid, name, mem_total}]
         self._handles: list = []
         self._lock = threading.Lock()
@@ -41,11 +44,48 @@ class Gpus:
                 self.devices.append(dev)
             self.ok = True
         except Exception as e:
+            self.absent = isinstance(e, ImportError) or getattr(e, "value", None) in NO_DRIVER
             log.info("NVML unavailable: %s", e)
 
     def uuid_to_index(self) -> dict[str, int]:
         """Netdata names GPUs by UUID (``GPU-…``); the panel by NVML index (= nvidia-smi)."""
         return {d["uuid"]: d["index"] for d in self.devices if d["uuid"]}
+
+    def usage(self) -> list[dict] | None:
+        """[{index, name, util, mem_used, mem_total, temp}] now (percent, bytes, °C); a figure a device does not
+        give is None. None without NVML. Memory as nvidia-smi shows it: what the driver reserves for itself is
+        not in ``mem_used`` (NVML's second memory form; an old driver has only the first, which counts it)."""
+        if not self.ok:
+            return None
+        nv = self._nv
+
+        def ask(fn):
+            try:
+                return int(fn())
+            except Exception:
+                return None
+
+        def used(h) -> int:
+            try:
+                return nv.nvmlDeviceGetMemoryInfo(h, version=nv.nvmlMemory_v2).used
+            except Exception:
+                return nv.nvmlDeviceGetMemoryInfo(h).used
+
+        with self._lock:
+            return [{"index": d["index"], "name": d["name"],
+                     "util": ask(lambda: nv.nvmlDeviceGetUtilizationRates(h).gpu),
+                     "mem_used": ask(lambda: used(h)), "mem_total": d["mem_total"] or None,
+                     "temp": ask(lambda: nv.nvmlDeviceGetTemperature(h, nv.NVML_TEMPERATURE_GPU))}
+                    for d, h in zip(self.devices, self._handles)]
+
+    def close(self) -> None:
+        """Gives NVML back (``nvmlInit`` is counted); the object answers None from then on."""
+        if self.ok:
+            self.ok = False
+            try:
+                self._nv.nvmlShutdown()
+            except Exception:
+                pass
 
     def per_pid(self) -> dict[int, dict[int, int]] | None:
         """{pid: {gpu_index: bytes}} over compute + graphics processes; None without NVML.

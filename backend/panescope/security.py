@@ -648,6 +648,7 @@ class GateMiddleware:
 # and hands it here; the app's own stack beneath the gate serves it (``beneath_gate``).
 
 LINK_AUTH = "hub"
+LINK_REFUSED = "panescope.link_refused"   # scope key: the groups refused to a request from the link
 # The identity the hub vouches for: an email (Google) or ``cert:<device>``.
 LINK_IDENTITY_RE = re.compile(r"[A-Za-z0-9._%+@:\-]{1,256}")
 LINK_HUB_RE = re.compile(r"[A-Za-z0-9.\-\[\]:]{1,262}")   # the hub's host[:port], from the stored join
@@ -692,6 +693,7 @@ async def enter_from_link(app, scope: Scope, receive: Receive, send: Send, *, hu
             await send({"type": "websocket.close", "code": WS_POLICY_VIOLATION})
         return
     scope["state"] = {"identity": who, "auth": LINK_AUTH, "scope": SCOPE_FULL}
+    scope[LINK_REFUSED] = frozenset(refuse)   # for a route served always that tells of a refusable group
     scope["app"] = app
     if kind == "http" and _mutating(scope):
         audit_log.info("%s %s %s", who, scope.get("method"), path)

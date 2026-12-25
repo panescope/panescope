@@ -67,6 +67,13 @@ def gave_up_reason(n: int) -> str | None:
     return None if not n else f"gave up on {n} folder{'s' if n != 1 else ''}"
 
 
+def lane_sizes_max_age(lane: "SlowLane") -> float:
+    """An idle drive's sizes are re-measured every ``sizes_every``, each probe taking up to ``probe_timeout``:
+    two intervals and a probe let one late probe pass. Older sizes were not re-measured (a round longer than
+    that, or a lane that stopped probing) and are no longer current."""
+    return 2 * lane.sizes_every + lane.probe_timeout
+
+
 def default_scope() -> tuple[str, ...]:
     """The prefix that puts a part or a probe in a scope of its own: only when the backend lives in a
     systemd service and a user manager answers to ``systemd-run --user``; else nothing (it stays in the

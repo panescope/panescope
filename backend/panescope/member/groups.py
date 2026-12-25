@@ -46,6 +46,8 @@ ROUTES: dict[str, str] = {
     "GET /api/system/catalog": ALWAYS,
     "GET /api/system/data": ALWAYS,
     "GET /api/system/alarms": ALWAYS,
+    # the hub's card of this machine; the handler leaves the session count out when ``sessions`` is refused
+    "GET /api/system/summary": ALWAYS,
     "POST /api/system/alarms/mute": SYSTEM_ACTIONS,
     "POST /api/system/alarms/unmute": SYSTEM_ACTIONS,
     "POST /api/system/memory/drop-caches": SYSTEM_ACTIONS,
