@@ -63,7 +63,7 @@ from .. import __version__, config
 from ..files import ops
 from ..member import groups
 from ..member import serve as wire          # the stream format a member reads and answers in
-from ..security import SCOPE_FULL, machine_path
+from ..security import SCOPE_FULL, machine_path, reserved_identity
 from .frames import R_CANCEL, R_LINK, R_REFUSED
 from .link import Stream, StreamReset
 from .registry import same_minor
@@ -250,7 +250,7 @@ def _hub(scope):
 
 def _identity(scope) -> str:
     state = scope.get("state") or {}
-    if state.get("scope") != SCOPE_FULL or not state.get("identity"):
+    if state.get("scope") != SCOPE_FULL or not state.get("identity") or reserved_identity(state["identity"]):
         raise Refusal(403, "forbidden", "forbidden")
     return state["identity"]
 
@@ -375,6 +375,8 @@ async def http_endpoint(scope, receive, send) -> None:
     up = asyncio.ensure_future(_request_body(s, receive))
     try:
         got, rest = await _head_or_refusal(s, name, ws=False)
+        if method not in ("GET", "HEAD") and inner.startswith("/api/decisions"):
+            scope["app"].state.collector.changed(name)   # answered there: the hub's list of it is old
         if isinstance(got, Refusal):
             await _refuse_http(send, got)
             return

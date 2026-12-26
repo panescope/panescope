@@ -104,14 +104,14 @@ def new_invite(store: HubStore, name: str) -> tuple[str, int]:
 @asynccontextmanager
 async def _lifespan(app):
     hub: Hub | None = getattr(app.state, "hub", None)
-    watch = asyncio.ensure_future(hub.registry.watch()) if hub is not None else None
+    tasks = [] if hub is None else [asyncio.ensure_future(hub.registry.watch()),
+                                    asyncio.ensure_future(app.state.collector.run())]
     try:
         yield
     finally:
-        if watch is not None:
-            watch.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watch
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if hub is not None:
             await hub.registry.close_all()
 

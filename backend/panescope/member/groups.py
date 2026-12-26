@@ -17,7 +17,9 @@ import re
 
 from starlette.routing import compile_path
 
+from .. import config
 from ..config import REFUSE_GROUPS
+from ..security import LINK_REFUSED
 
 SESSIONS, FILE_WRITES, SYSTEM_ACTIONS, CODE = REFUSE_GROUPS
 ALWAYS = "always"
@@ -95,12 +97,15 @@ ROUTES: dict[str, str] = {
     # decisions: reading is always on; posting, withdrawing and answering act on the machine
     "GET /api/decisions": ALWAYS,
     "POST /api/decisions": SYSTEM_ACTIONS,
+    "GET /api/decisions/open": ALWAYS,          # before {did}, as in the router
     "GET /api/decisions/{did}": ALWAYS,
     "DELETE /api/decisions/{did}": SYSTEM_ACTIONS,
     "POST /api/decisions/{did}/answer": SYSTEM_ACTIONS,
     "POST /api/decisions/{did}/object": SYSTEM_ACTIONS,
     # a hub's machine list and its machine addresses (the latter on a hub only): never passed on again
     "GET /api/machines": NEVER,
+    "GET /api/machines/summary": NEVER,
+    "GET /api/machines/decisions": NEVER,
     "GET /m/{name}/api/{rest:path}": NEVER,
     "HEAD /m/{name}/api/{rest:path}": NEVER,
     "POST /m/{name}/api/{rest:path}": NEVER,
@@ -147,6 +152,13 @@ def match(method: str, path: str) -> str | None:
         if m in (method, "MOUNT") and rx.fullmatch(path):
             return key
     return None
+
+
+def refused(scope) -> frozenset[str]:
+    """The groups this machine refuses over its link: what the link was started with for a request that
+    came over it, else the config."""
+    got = scope.get(LINK_REFUSED)
+    return frozenset(config.value("member.refuse")) if got is None else got
 
 
 def classify(method: str, path: str) -> str | None:

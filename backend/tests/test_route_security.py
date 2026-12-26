@@ -129,6 +129,7 @@ TABLE: dict[str, list[tuple[str, str]] | None] = {
     "GET /api/code/status": None,
     "POST /api/code/stop": None,
     "GET /api/decisions": [("GET", "/api/decisions"), ("GET", "/api/decisions?folder=/home/demo/x")],  # the folder filter
+    "GET /api/decisions/open": None,  # what a hub lists of this machine
     "POST /api/decisions": None,  # a post from another machine's decisions certificate
     "GET /api/decisions/{did}": [("GET", "/api/decisions/20261124-120000-abcdef")],  # a real id's shape
     "DELETE /api/decisions/{did}": [("DELETE", "/api/decisions/20261124-120000-abcdef")],  # withdraw
@@ -1309,9 +1310,10 @@ def hub_world(world, tmp_path_factory):
     yield World(world.pki, apps, probes, world.google, world.fake, world.pems)
 
 
-# A hub adds the machine addresses (hub/passthrough.py), and nothing else.
+# A hub adds the machine addresses (hub/passthrough.py) and the two lists over all machines
+# (hub/collector.py; who reaches them: test_hub_collector.py), and nothing else.
 HUB_ONLY = {f"{m} /m/{{name}}/api/{{rest:path}}" for m in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")} \
-    | {"WS /m/{name}/ws/{rest:path}"}
+    | {"WS /m/{name}/ws/{rest:path}", "GET /api/machines/summary", "GET /api/machines/decisions"}
 
 
 def test_the_hub_has_the_same_routes(world, hub_world):

@@ -23,6 +23,9 @@ machine posts and withdraws here with a decisions certificate, through the same 
   (``decisions.folders``: the same folder, below it, or above it up to the home folder); the counts
   count those. 422 for a path that is not absolute, too long, has control or format characters or is
   given twice, without echoing it.
+* ``GET /api/decisions/open`` → ``{entries, more, refuses}``: only what is open, decisions, risks and flags
+  together, newest first (``store.list_open``), and the groups this machine refuses over its link. A hub
+  reads it for the list of all machines; a decisions certificate does not reach it.
 * ``GET /api/decisions/{id}`` → the decision with ``kind``, ``status`` (``open`` | ``answered`` |
   ``unverified``; a flag: ``open`` | ``objected`` | ``expired`` | ``unverified``) and ``answer``
   (a flag: ``objection`` and ``expires``), ``null`` while open.
@@ -52,6 +55,7 @@ from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..decisions import folders, posting, schema, store
+from ..member import groups
 from ..security import audit
 
 api = APIRouter(prefix="/api/decisions", tags=["decisions"])
@@ -205,6 +209,11 @@ async def decision_withdraw(request: Request, did: str = ID_PATH) -> dict:
         raise HTTPException(409, _invalid(e)) from None
     audit(request, schema.AUDIT_WITHDRAW, id=did, machine=machine)
     return {"id": did, "withdrawn": True}
+
+
+@api.get("/open")                      # before /{did}
+async def decisions_open(request: Request) -> dict:
+    return {**await asyncio.to_thread(store.list_open), "refuses": sorted(groups.refused(request.scope))}
 
 
 @api.get("/{did}")

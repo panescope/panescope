@@ -40,6 +40,8 @@ from .schema import Invalid
 log = logging.getLogger("panescope.decisions")
 
 LIST_MAX = 500  # newest decision files looked at by the list
+OPEN_MAX = 200           # entries in one answer of ``list_open``
+OPEN_BYTES = 768 * 1024  # and their size as JSON (a hub reads at most 1 MiB)
 _LOCK = threading.Lock()
 
 
@@ -112,6 +114,19 @@ def _pick(ans: dict, keys: tuple) -> dict:
     return {k: ans[k] for k in keys + (("scope",) if "scope" in ans else ())}
 
 
+def _row(dec: dict, sha: str, status: str, ans: dict | None, unfiled: str | None) -> dict:
+    """One entry of a list."""
+    kind, where = schema.kind_of(dec), folders.effective(dec, unfiled)
+    if kind == "flag":
+        return {"id": dec["id"], "kind": kind, "created": dec["created"], "asked_by": dec["asked_by"],
+                "chosen": dec["chosen"], "why": dec["why"], "status": status, "sha256": sha, "folder": where,
+                "machine": dec.get("machine"), "expires": schema.flag_expires(dec).isoformat(timespec="seconds"),
+                "objection": None if ans is None else _pick(ans, ("identity", "at"))}
+    return {"id": dec["id"], "kind": kind, "created": dec["created"], "question": dec["question"],
+            "asked_by": dec["asked_by"], "status": status, "folder": where, "machine": dec.get("machine"),
+            "answer": None if ans is None else _pick(ans, ("option", "label", "identity", "at"))}
+
+
 def list_decisions(d: Path | None = None, folder: str | None = None, machine: object = folders.ANY) -> dict:
     """Decisions and risks in ``decisions`` (``open`` counts them), flags apart in ``flags``
     (``flags_open``); expired flags are left out. ``folder`` (normalized; None = all) and
@@ -135,24 +150,39 @@ def list_decisions(d: Path | None = None, folder: str | None = None, machine: ob
             kept += 1
             if kept > LIST_MAX:
                 break
-        where = folders.effective(dec, unfiled)
         status, ans = _state(d, dec, sha)
-        kind = schema.kind_of(dec)
-        if kind == "flag":
-            if status != "expired":
-                flags.append({"id": dec["id"], "kind": kind, "created": dec["created"], "asked_by": dec["asked_by"],
-                              "chosen": dec["chosen"], "why": dec["why"], "status": status, "sha256": sha, "folder": where,
-                              "machine": dec.get("machine"),
-                              "expires": schema.flag_expires(dec).isoformat(timespec="seconds"),
-                              "objection": None if ans is None else _pick(ans, ("identity", "at"))})
-            continue
-        out.append({"id": dec["id"], "kind": kind, "created": dec["created"], "question": dec["question"],
-                    "asked_by": dec["asked_by"], "status": status, "folder": where, "machine": dec.get("machine"),
-                    "answer": None if ans is None else _pick(ans, ("option", "label", "identity", "at"))})
+        if status != "expired":
+            (flags if schema.kind_of(dec) == "flag" else out).append(_row(dec, sha, status, ans, unfiled))
     out.sort(key=lambda x: x["status"] != "open")  # stable: open first, each group newest first
     flags.sort(key=lambda x: x["status"] != "open")
     return {"decisions": out, "open": sum(x["status"] == "open" for x in out),
             "flags": flags, "flags_open": sum(x["status"] == "open" for x in flags)}
+
+
+def list_open(d: Path | None = None) -> dict:
+    """``{"entries", "more"}``: the open decisions, risks and flags together, newest first, each with the
+    fields it has in ``list_decisions``; ``more`` counts the open ones left out past ``OPEN_MAX`` entries or
+    ``OPEN_BYTES``. What a hub shows of this machine. An answered file is passed over by its answer's name,
+    unread, so the audit log is not searched."""
+    d = d or schema.decisions_dir()
+    unfiled, out, more, size = _unfiled(), [], 0, 0
+    for did in _ids(d):
+        if os.path.lexists(schema.answer_path(d, did)):
+            continue
+        got = _load(d, did)
+        if got is None:
+            continue
+        dec, sha = got
+        status, _ = _state(d, dec, sha)
+        if status != "open":
+            continue
+        row = _row(dec, sha, status, None, unfiled)
+        size += len(json.dumps(row, ensure_ascii=False).encode())
+        if more or len(out) >= OPEN_MAX or size > OPEN_BYTES:
+            more += 1
+        else:
+            out.append(row)
+    return {"entries": out, "more": more}
 
 
 def get(did: str, d: Path | None = None) -> dict:

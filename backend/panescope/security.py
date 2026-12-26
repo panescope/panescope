@@ -96,7 +96,9 @@ under ``/m/`` is judged as it always was (a page of the SPA).
 
 A member (a stored join, ``panescope join``; none by default) also takes requests from its hub over the link it dialled
 out; they enter the app through ``enter_from_link``, never through this gate and never by a header,
-with the hub's name plus the identity the hub checked, after the member's own switches.
+with the hub's name plus the identity the hub checked, after the member's own switches. What the hub
+asks on its own, with nobody behind it, carries ``COLLECTOR`` in place of an identity: no login can be it
+(``reserved_identity``: refused in both modes), and the member serves it ``COLLECTOR_PATHS`` only.
 
 Implemented as a pure ASGI middleware so it covers websockets too (Starlette's
 BaseHTTPMiddleware does not see websocket scopes).
@@ -248,6 +250,23 @@ def decision_route(method: str, path: str) -> bool:
     return any(method == m and rx.fullmatch(path) for m, rx in DECISION_ROUTES)
 
 
+# The identity of the hub's own questions to its machines (``hub/collector.py``), and all it may read
+# there: ``GET`` on exactly these. Every identity with its prefix is refused to a login.
+COLLECTOR = "panescope:collector"
+SUMMARY_PATH, OPEN_DECISIONS_PATH = "/api/system/summary", "/api/decisions/open"
+COLLECTOR_PATHS = frozenset({SUMMARY_PATH, OPEN_DECISIONS_PATH})
+
+
+def reserved_identity(identity: str) -> bool:
+    return identity.strip().lower().startswith("panescope:")
+
+
+def _person(email: str) -> str:
+    if reserved_identity(email):
+        raise _Refused(403, "a reserved identity")
+    return email
+
+
 def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str, str]:
     """Proxy mode only (D8, D71): (identity, method, scope) from the headers the reverse proxy
     sets, or ``_Refused``. Never called in standalone, where a client could forge them (P42).
@@ -268,7 +287,7 @@ def _auth_from_proxy_headers(scope: Scope) -> tuple[str, str, str]:
         if reach == SCOPE_DECISIONS:
             return f"cert:{device}", "cert", reach
     if email:
-        return email, "google", SCOPE_FULL
+        return _person(email), "google", SCOPE_FULL
     if dn:
         return f"cert:{device}", "cert", SCOPE_FULL
     raise _Refused(403, "no identity header", anonymous=True)
@@ -478,7 +497,7 @@ class GateMiddleware:
             session = self._google.session(scope) if self._google is not None else None
             if session is None:
                 raise _Refused(403, "no client certificate or session", anonymous=True)
-            return session[0], "google", session[1], SCOPE_FULL, None
+            return _person(session[0]), "google", session[1], SCOPE_FULL, None
         leaf = chain[0]
         if not isinstance(leaf, str):
             raise _Refused(403, "client certificate not PEM")
@@ -677,6 +696,8 @@ async def enter_from_link(app, scope: Scope, receive: Receive, send: Send, *, hu
         why = "unreadable identity"
     elif group is None:
         why = "no such route"
+    elif reserved_identity(identity) and (identity != COLLECTOR or method != "GET" or path not in COLLECTOR_PATHS):
+        why = "not served to the hub itself"
     elif group == groups.NEVER:
         why = "not served over the link: open this machine's own panel"
     elif group != groups.ALWAYS and group in refuse:
