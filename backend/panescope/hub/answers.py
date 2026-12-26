@@ -67,6 +67,13 @@ def _list(v, what: str, most: int | None) -> list:
     return v
 
 
+def _once(rows: list, key: str) -> list:
+    """``rows``, or ``BadAnswer`` when two of them have the same ``key``: the page tells them apart by it."""
+    if len({r[key] for r in rows}) != len(rows):
+        raise BadAnswer(f"the same {key} twice")
+    return rows
+
+
 def _refuses(doc: dict) -> list[str]:
     """The groups the machine says it refuses, of the ones that exist."""
     got = [_text(g, "a refused group") for g in _list(_get(doc, "refuses"), "refuses", 32)]
@@ -104,7 +111,7 @@ def _disks(d) -> dict | None:
     rows = [{"mount": _text(_get(r, "mount"), "a mount"), **_sizes(r, "used", "free"),
              "updated": _num(r, "updated", 0, MAX_TIME)} for r in _list(_get(d, "fullest"), "fullest", MAX_DISKS)]
     silent = [_text(m, "a mount") for m in _list(_get(d, "silent"), "silent", None)[:MAX_SILENT]]
-    return {"count": _num(d, "count", 0, MAX_COUNT), "fullest": rows, "silent": silent}
+    return {"count": _num(d, "count", 0, MAX_COUNT), "fullest": _once(rows, "mount"), "silent": silent}
 
 
 def _alarms(d) -> dict:
@@ -120,7 +127,7 @@ def summary(doc: dict) -> dict:
     memory, gpus, refuses = _get(doc, "memory"), _get(doc, "gpus"), _refuses(doc)
     out = {"ts": _num(doc, "ts", 0, MAX_TIME), "cpu": _cpu(_get(doc, "cpu")),
            "memory": None if memory is None else _sizes(memory, "used", "available"),
-           "gpus": None if gpus is None else [_gpu(g) for g in _list(gpus, "gpus", MAX_GPUS)],
+           "gpus": None if gpus is None else _once([_gpu(g) for g in _list(gpus, "gpus", MAX_GPUS)], "index"),
            "disks": _disks(_get(doc, "disks")), "alarms": _alarms(_get(doc, "alarms")), "refuses": refuses}
     if "sessions" not in refuses:
         out["sessions"] = _num(doc, "sessions", 0, MAX_COUNT, none=True)

@@ -154,8 +154,10 @@ def test_unknown_fields_are_dropped_everywhere():
     {"memory": {"total": 10, "used": 11, "available": 0}}, {"memory": {"total": 2**70, "used": 0, "available": 0}},
     {"memory": {"total": 10, "used": 1}}, {"memory": []}, {"gpus": {}}, {"gpus": [1]},
     {"gpus": [{**good()["gpus"][0], "name": EVIL * 50}]}, {"gpus": [{**good()["gpus"][0], "temp": 1e9}]},
-    {"gpus": [{**good()["gpus"][0], "name": None}]}, {"gpus": good()["gpus"] * 65},
-    {"disks": {"count": 1, "fullest": good()["disks"]["fullest"] * 17, "silent": []}},
+    {"gpus": [{**good()["gpus"][0], "name": None}]}, {"gpus": [{**good()["gpus"][0], "index": i} for i in range(65)]}, {"gpus": good()["gpus"] * 2},
+    {"disks": {"count": 2, "fullest": good()["disks"]["fullest"] * 2, "silent": []}},
+    {"disks": {"count": 1, "fullest": [
+        {**good()["disks"]["fullest"][0], "mount": f"/{i}"} for i in range(17)], "silent": []}},
     {"disks": {"count": 1, "fullest": [], "silent": [{}]}}, {"disks": {"count": 1, "fullest": []}},
     {"alarms": None}, {"alarms": {"state": EVIL}}, {"alarms": {"state": ["ok"]}},
     {"alarms": {"state": "ok", "critical": None, "warning": 0, "muted": 0}},
