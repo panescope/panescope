@@ -2,9 +2,9 @@
 // No library: pushState/replaceState + one "panescope:navigate" event, and a
 // useSyncExternalStore subscription to it and to popstate.
 import { useCallback, useSyncExternalStore } from "react";
-import { pagePath } from "./api/address";
+import { machineOf, pagePath } from "./api/address";
 
-export type View = "sessions" | "system" | "storage" | "projects" | "files" | "decisions";
+export type View = "sessions" | "system" | "storage" | "projects" | "files" | "decisions" | "machines";
 
 /** Path → view (a machine's prefix /m/<name> aside). Unknown paths fall back to Sessions (the web
  * server serves index.html for every path). */
@@ -15,13 +15,14 @@ export function viewOf(pathname: string): View {
   if (p === "/projects" || p.startsWith("/projects/")) return "projects";
   if (p === "/files" || p.startsWith("/files/")) return "files";
   if (p === "/decisions" || p.startsWith("/decisions/")) return "decisions";
+  if (p === "/machines" && machineOf(pathname) === null) return "machines"; // the hub's alone (App asks if this is one)
   return "sessions";
 }
 
-export const VIEW_PATH: Record<View, string> = { sessions: "/sessions", system: "/system", storage: "/storage", projects: "/projects", files: "/files", decisions: "/decisions" };
+export const VIEW_PATH: Record<View, string> = { sessions: "/sessions", system: "/system", storage: "/storage", projects: "/projects", files: "/files", decisions: "/decisions", machines: "/machines" };
 
 /** The header tab lit for a view: Files lives under Projects (D62). */
-export const TAB_OF: Record<View, View> = { sessions: "sessions", system: "system", storage: "storage", projects: "projects", files: "projects", decisions: "decisions" };
+export const TAB_OF: Record<View, View> = { sessions: "sessions", system: "system", storage: "storage", projects: "projects", files: "projects", decisions: "decisions", machines: "machines" };
 
 /** Query params that survive switching views (mock mode must survive a reload). */
 const STICKY = ["mock"];

@@ -1,7 +1,7 @@
 import { transport } from "./transport";
 import type { Health, NamedKey, Preset, Session, Snapshot } from "./types";
 import { idNum, serverQuery } from "./types";
-import { addr, hubAddr, machineBase, pageMachine } from "./address";
+import { addr, hubAddr, machineBase, machineOf, pageMachine } from "./address";
 import { isHeld, refusalOf, refusalText, type MachineRefusal } from "./machines";
 
 export const SIGN_IN_URL = hubAddr("/oauth2/start?rd=/");
@@ -42,13 +42,13 @@ export class ApiError extends Error {
 
 export const MACHINE_HEADER = "x-panescope-machine";
 
-/** The hub refused a request to the machine shown: an ApiError in plain words, else null. */
-async function machineError(r: Response): Promise<ApiError | null> {
+/** The hub refused a request to a machine: an ApiError in plain words, else null. */
+async function machineError(r: Response, name?: string): Promise<ApiError | null> {
   const state = r.headers.get(MACHINE_HEADER);
   if (!state) return null;
   const body: unknown = await r.clone().json().catch(() => null);
   const m = refusalOf(state, body)!;
-  return new ApiError(refusalText(m), r.status, r.status >= 502 ? "unreachable" : "http", null, null, m);
+  return new ApiError(refusalText(m, undefined, name), r.status, r.status >= 502 ? "unreachable" : "http", null, null, m);
 }
 
 /** The drive of a "the drive does not answer" error, else null. */
@@ -103,9 +103,10 @@ async function backendDetail(r: Response): Promise<ApiError | null> {
   }
 }
 
-/** Classify a failed/odd response; returns null if it is a JSON success. */
-export async function readJson<T>(r: Response): Promise<T> {
-  const refused = r.ok ? null : await machineError(r);
+/** Classify a failed/odd response; returns null if it is a JSON success. `machine`: whose answer it is, when
+ * that may not be the machine shown. */
+export async function readJson<T>(r: Response, machine?: string): Promise<T> {
+  const refused = r.ok ? null : await machineError(r, machine);
   if (refused) throw refused;
   if (r.status === 502 || r.status === 503 || r.status === 504) {
     // A 503 with a JSON detail comes from the backend itself (a feature is off:
@@ -146,7 +147,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   } catch (e) {
     throw new ApiError(`Network error: ${(e as Error).message ?? e}`, 0, "network");
   }
-  return readJson<T>(r);
+  return readJson<T>(r, machineOf(path) ?? undefined);
 }
 
 /** GET a JSON API path (used by api/system.ts, api/storage.ts). */

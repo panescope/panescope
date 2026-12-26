@@ -167,7 +167,7 @@ export default function SystemView() {
         {!cat && (noNetdata || error) ? (
           <>
             {/* P24: no Netdata → no charts, but processes and history come from psutil. */}
-            {noNetdata ? <MissingDep feature="netdata" /> : <div className="py-6 text-center text-sm text-slate-500">Could not load the system catalog: {error}</div>}
+            {noNetdata ? <MissingDep feature="netdata" quiet /> : <div className="py-6 text-center text-sm text-slate-500">Could not load the system catalog: {error}</div>}
             <SwapSection />
             {processes([], inst?.features.gpu.count ?? 0)}
           </>

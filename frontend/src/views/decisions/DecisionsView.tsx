@@ -9,81 +9,25 @@
 // A post from another machine (its decisions certificate) names that machine beside the folder;
 // the menu then groups folders by machine and keeps machines apart (?machine=). An answer or
 // objection given with such a certificate is marked as the machine's, never shown as the user's.
+// On a hub's own page the list is everyone's open entries (AllDecisions.tsx); ?on=<machine>&id= is one of
+// that machine's, and ?only=hub this page as every other instance has it, about the hub alone.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Bell, Bot, Check, ChevronRight, RefreshCw } from "lucide-react";
-import { COMMENT_MAX, decisionsApi, isFlag, machineAnswer, type Decision, type DecisionList, type DecisionStatus, type Flag, type FlagStatus, type FlagSummary } from "../../api/decisions";
+import { AlertTriangle, ArrowLeft, Bot, Check, ChevronRight, RefreshCw } from "lucide-react";
+import { COMMENT_MAX, decisionsApi, isFlag, machineAnswer, type Decision, type DecisionList, type Flag, type FlagSummary } from "../../api/decisions";
 import { errorText } from "../../api/client";
 import { useTicker } from "../../hooks/useTabVisible";
 import { linkClick, qget, stickyQuery, useSearch, withQuery } from "../../router";
-import { page } from "../../api/address";
+import { isMachineName, page, pageMachine } from "../../api/address";
+import { machineRows, showPicker } from "../../api/machines";
 import { useShell } from "../../shell";
-import { commentError, expiresText, FLAG_STATUS_TEXT, formatWhen, notifyPermission, refreshDecisions, STATUS_TEXT, useDecisionCount } from "../../state/decisions";
+import { commentError, decisionKey, formatWhen, refreshDecisions, settled, useDecisionCount } from "../../state/decisions";
 import { useInstance } from "../../state/instance";
 import { folderText, folderTree, machinesOf, narrow, parsePlace, placeValue, storedPlace, storePlace, type FolderNode, type Place } from "./folderTree";
+import { AllDecisionsList, Scope } from "./AllDecisions";
+import { card, Chip, FlagCard, Folder, MachineMark, muted, NoAnswers, NotifyOffer, RiskMark, StoredThere, type Target } from "./parts";
 
-const card = "rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900";
-const muted = "text-xs text-slate-500 dark:text-slate-400";
-
-const STATUS_CLS: Record<DecisionStatus, string> = {
-  open: "bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200",
-  answered: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200",
-  unverified: "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200",
-};
-
-const FLAG_CLS: Record<FlagStatus, string> = {
-  open: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200",
-  objected: "bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200",
-  expired: STATUS_CLS.answered,
-  unverified: STATUS_CLS.unverified,
-};
-
-function Chip({ status }: { status: DecisionStatus }) {
-  return <span className={"shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold " + STATUS_CLS[status]}>{STATUS_TEXT[status]}</span>;
-}
-
-function RiskMark({ kind }: { kind?: string }) {
-  if (kind !== "risk") return null;
-  return (
-    <span className="shrink-0 rounded border border-amber-500 px-1 py-px text-[11px] font-semibold text-amber-700 dark:border-amber-500 dark:text-amber-300" data-risk>
-      Risk
-    </span>
-  );
-}
-
-const hrefOf = (search: string, id: string | null) => page("/decisions") + withQuery(stickyQuery(search), { id });
-
-/** The machine a post came from, beside its folder; nothing for this server's own posts. */
-function MachineName({ machine }: { machine?: string | null }) {
-  if (!machine) return null;
-  return (
-    <span className="mr-1 inline-flex items-center rounded border border-violet-400 px-1 font-mono text-[11px] text-violet-800 dark:border-violet-600 dark:text-violet-200" title={`Posted from the machine ${machine}`} data-machine>
-      {machine}
-    </span>
-  );
-}
-
-/** The card's folder, with ~ for home (this server's only); the full path on hover. */
-function Folder({ folder, machine }: { folder?: string | null; machine?: string | null }) {
-  const home = useInstance()?.home ?? null;
-  return (
-    <>
-      <MachineName machine={machine} />
-      <span className="font-mono" title={folder ?? undefined} data-folder>
-        {folderText(folder, machine ? null : home)}
-      </span>
-    </>
-  );
-}
-
-/** "Machine's answer": an answer or objection given with a machine's decisions certificate. */
-function MachineMark({ who, what = "answer" }: { who: string | null; what?: "answer" | "objection" }) {
-  if (!who) return null;
-  return (
-    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-violet-600 px-1.5 py-0.5 text-[11px] font-semibold text-white" title={`Given by the machine ${who}, not by you`} data-machine-answer>
-      <Bot size={12} aria-hidden /> {`Machine's ${what}`}
-    </span>
-  );
-}
+/** `only`: on a hub, the page about the hub alone. */
+const hrefOf = (search: string, id: string | null, only = false) => page("/decisions") + withQuery(stickyQuery(search), { only: only ? "hub" : null, id });
 
 /** The menu: "All folders", then the tree (projects by name), each with its count. With posts from other
  * machines, one group per machine (this server first), each with its own "All folders" and tree. */
@@ -166,30 +110,36 @@ export default function DecisionsView() {
       document.title = "Panescope";
     };
   }, []);
-  const { health } = useShell();
+  const { health, machines } = useShell();
+  const all = pageMachine() === null && showPicker(machines);
+  const on = qget(search, "on");
+  const only = qget(search, "only") === "hub";
+  let body: React.ReactNode;
+  if (!all) {
+    // A link to another machine's decision while the hub's machines are still unknown: wait, ask nobody.
+    const wait = id && on && machines === null && pageMachine() === null;
+    body = wait ? <div className="py-20 text-center text-sm text-slate-500">Loading…</div> : id ? <DecisionPage key={id} id={id} /> : <DecisionsList />;
+  } else if (!id) {
+    body = (
+      <>
+        <Scope search={search} only={only} hub={machineRows(machines).find((m) => m.self)?.name ?? "this hub"} />
+        {only ? <DecisionsList only /> : <AllDecisionsList />}
+      </>
+    );
+  } else if (on !== null && !isMachineName(on)) {
+    body = <div className="py-20 text-center text-sm text-slate-500">This address names no machine.</div>;
+  } else {
+    const name = on ?? machineRows(machines).find((m) => m.self)?.name ?? "this hub";
+    body = <DecisionPage key={decisionKey(on, id)} id={id} at={{ machine: on, name }} only={only} />;
+  }
   return (
     <main className={"mx-auto max-w-[900px] space-y-3 px-3 py-3 sm:px-4 " + (health.state === "unreachable" ? "opacity-40 grayscale" : "")}>
-      {id ? <DecisionPage key={id} id={id} /> : <DecisionsList />}
+      {body}
     </main>
   );
 }
 
-function NotifyOffer() {
-  const [perm, setPerm] = useState(notifyPermission);
-  if (perm === "granted" || perm === "unsupported") return null;
-  if (perm === "denied") return <p className={muted}>Browser notifications are blocked for this site; the count in the header still updates.</p>;
-  return (
-    <div className={card + " flex flex-wrap items-center gap-2 px-3 py-2 text-sm"}>
-      <Bell size={16} className="shrink-0 text-slate-500" />
-      <span className="min-w-0 flex-1">Get a browser notification when an agent asks something while the panel is open.</span>
-      <button className="btn" onClick={() => void Notification.requestPermission().then(setPerm, () => undefined)}>
-        Turn on
-      </button>
-    </div>
-  );
-}
-
-function DecisionsList() {
+function DecisionsList({ only = false }: { only?: boolean }) {
   const search = useSearch();
   const count = useDecisionCount();
   const now = useTicker(60_000) * 1000;
@@ -259,7 +209,7 @@ function DecisionsList() {
               </div>
             )}
             {list.decisions.map((d) => {
-              const url = hrefOf(search, d.id);
+              const url = hrefOf(search, d.id, only);
               // whose answer it is comes from its scope, whatever the status: an unverified one stays the machine's
               const bot = machineAnswer(d.answer);
               return (
@@ -310,102 +260,13 @@ function Flags({ flags, open, now, onChange }: { flags: FlagSummary[]; open: num
   );
 }
 
-type FlagView = Omit<FlagSummary, "objection"> & { objection: { identity: string; at: string; comment?: string; scope?: "decisions" } | null };
-
-function FlagCard({ f, now, onChange }: { f: FlagView; now: number; onChange: (next?: Flag) => void }) {
-  const [writing, setWriting] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [comment, setComment] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const cErr = commentError(comment, COMMENT_MAX);
-  const confirm = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      const next = await decisionsApi.object(f.id, comment, f.sha256 || undefined);
-      setWriting(false);
-      onChange(next);
-    } catch (e) {
-      setErr(errorText(e));
-      onChange(); // 409: objected meanwhile, expired or changed; show the current state
-    } finally {
-      setBusy(false);
-      setConfirming(false);
-    }
-  };
-  return (
-    <article className={card + " space-y-1.5 p-3"} data-flag={f.status}>
-      <div className="flex items-start gap-2">
-        <span className={"shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold " + FLAG_CLS[f.status]}>{FLAG_STATUS_TEXT[f.status]}</span>
-        <MachineMark who={machineAnswer(f.objection)} what="objection" />
-        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm font-medium">{f.chosen}</span>
-      </div>
-      <p className="whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-300">{f.why}</p>
-      <p className={muted + " break-words"}>
-        <Folder folder={f.folder} machine={f.machine} /> · {f.asked_by.phase} · {f.asked_by.step} · {formatWhen(f.created, now)}
-        {f.status === "open" && ` · ${expiresText(f.expires, now)}`}
-        {f.status === "objected" && f.objection &&
-          (machineAnswer(f.objection)
-            ? ` · the machine ${machineAnswer(f.objection)} objected ${formatWhen(f.objection.at, now)}, not you`
-            : ` · you objected ${formatWhen(f.objection.at, now)}, as ${f.objection.identity}`)}
-      </p>
-      {f.objection?.comment && <p className="whitespace-pre-wrap break-words rounded bg-rose-50 p-2 text-sm dark:bg-rose-950/40">{f.objection.comment}</p>}
-      {f.status === "unverified" && <p className="text-xs text-amber-800 dark:text-amber-200" data-unverified>An objection is on file, but the panel could not confirm it against its audit log, so it does not count.</p>}
-      {f.status === "open" && !writing && (
-        <button className="btn" onClick={() => setWriting(true)}>
-          Object
-        </button>
-      )}
-      {f.status === "open" && writing && (
-        <div className="space-y-2 border-t border-slate-200 pt-2 dark:border-slate-800">
-          <label className="block">
-            <span className="label">Comment for the agent (optional)</span>
-            <textarea className="input min-h-[4rem] w-full" value={comment} onChange={(e) => setComment(e.target.value)} disabled={busy} />
-          </label>
-          {cErr && <p className="text-xs text-red-600 dark:text-red-400">{cErr}</p>}
-          {!confirming ? (
-            <div className="flex flex-wrap gap-2">
-              <button className="btn-primary" onClick={() => setConfirming(true)} disabled={!!cErr}>
-                Object
-              </button>
-              <button className="btn" onClick={() => setWriting(false)}>
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <div className="rounded-md border border-rose-400 bg-rose-50 p-3 text-sm dark:border-rose-700 dark:bg-rose-950/40">
-              <p className="break-words">
-                You object to this flag{comment.trim() ? ", with your comment." : ", without a comment."} It cannot be changed here afterwards.
-              </p>
-              <div className="mt-2 flex gap-2">
-                <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr}>
-                  {busy ? "Saving…" : "Confirm"}
-                </button>
-                <button className="btn" onClick={() => setConfirming(false)} disabled={busy}>
-                  Back
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-      {err && (
-        <p className="flex items-start gap-1.5 rounded-md bg-red-50 p-2 text-sm text-red-700 dark:bg-red-950/50 dark:text-red-300" role="alert">
-          <AlertTriangle size={16} className="mt-0.5 shrink-0" /> {err}
-        </p>
-      )}
-    </article>
-  );
-}
-
 /** A flag opened by its id (?id=): the same card, with "All decisions" above it. */
-function FlagPage({ f, reload, header }: { f: Flag; reload: (next?: Flag) => void; header: React.ReactNode }) {
+function FlagPage({ f, reload, header, target }: { f: Flag; reload: (next?: Flag) => void; header: React.ReactNode; target?: Target }) {
   const now = useTicker(60_000) * 1000;
   return (
     <>
       {header}
-      <FlagCard f={{ ...f, sha256: f.sha256 ?? "" }} now={now} onChange={reload} />
+      <FlagCard f={{ ...f, sha256: f.sha256 ?? "" }} now={now} onChange={reload} target={target} />
     </>
   );
 }
@@ -436,7 +297,12 @@ function Text({ label, text }: { label: string; text: string }) {
   );
 }
 
-function DecisionPage({ id }: { id: string }) {
+/** `at`: on a hub's page of all machines, the machine that stores it; it is read there and answered there. */
+function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answerable">; only?: boolean }) {
+  const { all } = useDecisionCount();
+  const row = at && all?.machines.find((m) => (at.machine === null ? m.self : !m.self && m.name === at.machine));
+  const target: Target | undefined = at && { ...at, answerable: row?.answerable !== false };
+  const machine = at?.machine;
   const search = useSearch();
   const now = useTicker(60_000) * 1000;
   const [d, setD] = useState<Decision | Flag | null>(null);
@@ -448,15 +314,15 @@ function DecisionPage({ id }: { id: string }) {
 
   const load = useCallback(async () => {
     try {
-      setD(await decisionsApi.get(id));
+      setD(await decisionsApi.get(id, machine));
       setLoadErr(null);
     } catch (e) {
       setLoadErr(errorText(e));
     }
-  }, [id]);
+  }, [id, machine]);
   useEffect(() => void load(), [load]);
 
-  const back = hrefOf(search, null);
+  const back = hrefOf(search, null, only);
   const header = (
     <a href={back} onClick={(e) => linkClick(e, back)} className="inline-flex items-center gap-1 text-sm text-sky-700 hover:underline dark:text-sky-400">
       <ArrowLeft size={15} /> All decisions
@@ -468,10 +334,12 @@ function DecisionPage({ id }: { id: string }) {
       <FlagPage
         f={d}
         header={header}
+        target={target}
         reload={(next) => {
           if (next) setD(next);
           else void load();
-          void refreshDecisions();
+          if (next && machine !== undefined) settled(machine, id);
+          else void refreshDecisions();
         }}
       />
     );
@@ -485,8 +353,9 @@ function DecisionPage({ id }: { id: string }) {
     setBusy(true);
     setErr(null);
     try {
-      setD(await decisionsApi.answer(d.id, pick, comment, d.sha256));
+      setD(await decisionsApi.answer(d.id, pick, comment, d.sha256, machine));
       setPick(null);
+      if (machine !== undefined) settled(machine, d.id);
     } catch (e) {
       setErr(errorText(e));
       setPick(null); // pick again after reading the reloaded decision
@@ -507,7 +376,7 @@ function DecisionPage({ id }: { id: string }) {
             <RiskMark kind={d.kind} />
             <MachineMark who={bot} />
             <p className={muted + " min-w-0 flex-1 break-words"}>
-              <Folder folder={d.folder} machine={d.machine} /> · {d.asked_by.phase} · {d.asked_by.step} · {formatWhen(d.created, now)}
+              <Folder folder={d.folder} machine={d.machine} target={target} /> · {d.asked_by.phase} · {d.asked_by.step} · {formatWhen(d.created, now)}
             </p>
           </div>
           <h2 className="mt-2 whitespace-pre-wrap break-words text-base font-semibold">{d.question}</h2>
@@ -589,7 +458,8 @@ function DecisionPage({ id }: { id: string }) {
           </section>
         )}
 
-        {d.status === "open" && (
+        {d.status === "open" && target?.answerable === false && <NoAnswers target={target} />}
+        {d.status === "open" && target?.answerable !== false && (
           <section className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
             <label className="block">
               <span className="label">Comment for the agent (optional)</span>
@@ -611,7 +481,7 @@ function DecisionPage({ id }: { id: string }) {
               <div className="rounded-md border border-sky-400 bg-sky-50 p-3 text-sm dark:border-sky-700 dark:bg-sky-950/40">
                 <p className="break-words">
                   Your answer: <b>{labelOf(pick)}</b>
-                  {comment.trim() ? ", with your comment." : ", without a comment."} It cannot be changed here afterwards.
+                  {comment.trim() ? ", with your comment." : ", without a comment."} {target && <StoredThere target={target} />}It cannot be changed here afterwards.
                 </p>
                 <div className="mt-2 flex gap-2">
                   <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr}>

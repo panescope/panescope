@@ -9,6 +9,8 @@
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PREFIX = /^\/m(?:\/([^/]*))?(?=\/|$)/;
 
+export const isMachineName = (name: string): boolean => NAME.test(name);
+
 /** The machine named by a page path ("/m/lab/files" → "lab"), or null for the hub's own pages. */
 export function machineOf(pathname: string): string | null {
   const m = PREFIX.exec(pathname);
@@ -46,9 +48,11 @@ export function machineBase(machine: string | null = pageMachine()): string {
   return machine ? `/m/${machine}` : "";
 }
 
-/** An API or socket path ("/api/…", "/ws/…") of the machine shown. */
-export function addr(path: string): string {
-  return machineBase() + path;
+/** An API or socket path ("/api/…", "/ws/…") of the machine shown, or of `machine` (null: the hub
+ * itself) on a hub page that acts on several. A name no machine can have gets no address. */
+export function addr(path: string, machine: string | null = pageMachine()): string {
+  if (machine !== null && !isMachineName(machine)) throw new Error("not a machine name");
+  return machineBase(machine) + path;
 }
 
 /** A path of the instance that served the page (the hub), whatever machine is shown: the

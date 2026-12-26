@@ -82,6 +82,9 @@ describe("a machine's pages under /m/<name>/", () => {
     expect(addr("/api/files/list")).toBe("/m/lab/api/files/list");
     expect(addr("/ws/term/3?cols=80")).toBe("/m/lab/ws/term/3?cols=80");
     expect(hubAddr("/api/machines")).toBe("/api/machines"); // the hub's own, whatever is shown
+    expect(addr("/api/decisions/x", "other")).toBe("/m/other/api/decisions/x"); // a machine named
+    expect(addr("/api/decisions/x", null)).toBe("/api/decisions/x"); // the hub itself
+    for (const bad of ["", "..", "a/b", "Lab", "//evil.example", "lab?x"]) expect(() => addr("/api/x", bad)).toThrow();
     expect(page("/files")).toBe("/m/lab/files");
     expect(filesHref("", "a/b")).toBe("/m/lab/files?path=a%2Fb");
     expect(projectHref("", "p")).toBe("/m/lab/projects?p=p");
@@ -230,7 +233,7 @@ export function lex(src: string): { lits: Lit[]; code: string } {
 }
 
 /** Paths of the hub that hubAddr() may be given (before any "?"); nothing else goes through it. */
-export const HUB_ONLY = ["/api/machines", "/api/whoami", "/auth/login", "/auth/logout", "/oauth2/start"];
+export const HUB_ONLY = ["/api/machines", "/api/machines/summary", "/api/machines/decisions", "/api/machines/mute", "/api/machines/unmute", "/api/whoami", "/auth/login", "/auth/logout", "/oauth2/start"];
 /** The view table (VIEW_PATH) and viewOf's own comparisons: page paths without a machine, by design. */
 const PAGE_TABLE = ["/router.ts"];
 /** Literals that look like addresses and are not: file → exact texts, with the reason. */
@@ -240,7 +243,7 @@ const NOT_ADDRESSES: Record<string, string[]> = {
 };
 
 const API = /(?:^|[/\0])(?:api|ws)(?:[/?\0]|$)/; // "/api/x", "api/x", "${…}/ws/x", "/api"
-const PAGE = /^\0?\/(?:sessions|system|storage|projects|files|decisions)(?:[/?#\0]|$)/;
+const PAGE = /^\0?\/(?:sessions|system|storage|projects|files|decisions|machines)(?:[/?#\0]|$)/;
 const MACHINE = /^\0?\/m(?:[/\0]|$)/;
 const HUB_PATH = /^\0?\/(?:auth|oauth2)(?:[/?\0]|$)/;
 const IMPORT = /(?:^|[^\w$.])(?:from|import)\s*\(?$/;

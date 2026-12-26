@@ -2,7 +2,7 @@
 // from another machine over the API with a decisions certificate; the panel reads decisions and records the user's answer
 // (a flag: the objection), which is final. An answer given with a decisions certificate carries `scope: "decisions"`:
 // a machine's answer, never the user's.
-import { getJson, postJson } from "./client";
+import { ApiError, getJson, postJson } from "./client";
 import { addr } from "./address";
 
 export type DecisionStatus = "open" | "answered" | "unverified";
@@ -84,6 +84,34 @@ const enc = encodeURIComponent;
 export const machineAnswer = (a: { identity: string; scope?: string } | null | undefined): string | null =>
   a && a.scope === "decisions" ? a.identity.replace(/^cert:/, "") : null;
 
+const str = (v: unknown): boolean => typeof v === "string";
+const strOr = (v: unknown): boolean => v == null || str(v);
+const strs = (v: unknown): boolean => Array.isArray(v) && v.every(str);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const reply = (v: unknown): boolean => v === null || (isObj(v) && [v.identity, v.at, v.comment].every(str) && [v.option, v.label, v.scope].every(strOr));
+
+/** A decision read through the hub from `machine`: that machine wrote it and the hub passed it on unread, so
+ * it is shown only when it is the one asked for and every field has its type. */
+export function checkedDecision(v: unknown, id: string, machine: string | null): Decision | Flag {
+  const bad = new ApiError(`${machine ?? "The hub"} sent something that is not this decision, so it is not shown.`, 200, "http");
+  if (!isObj(v) || v.id !== id || !isObj(v.asked_by)) throw bad;
+  if (![v.created, v.asked_by.phase, v.asked_by.step].every(str) || ![v.folder, v.machine, v.sha256].every(strOr)) throw bad;
+  const kind = v.kind ?? "decision";
+  if (kind === "flag") {
+    if (![v.chosen, v.why, v.expires].every(str) || !["open", "objected", "expired", "unverified"].includes(v.status as string) || !reply(v.objection)) throw bad;
+    return v as unknown as Flag;
+  }
+  if ((kind !== "decision" && kind !== "risk") || !["open", "answered", "unverified"].includes(v.status as string) || !reply(v.answer)) throw bad;
+  if (![v.question, v.context, v.recommendation, v.why, v.why_otherwise].every(str) || ![v.accepted, v.could_affect, v.protected_by].every(strOr)) throw bad;
+  if (!Array.isArray(v.options) || !v.options.every((o) => isObj(o) && str(o.key) && str(o.label) && strs(o.pluses) && strs(o.minuses))) throw bad;
+  return v as unknown as Decision;
+}
+
+const checked = async <T extends Decision | Flag>(p: Promise<T>, id: string, on?: string | null): Promise<T> =>
+  on === undefined ? p : (checkedDecision(await p, id, on) as T);
+
+/** `on`: the machine that stores the decision (null: the hub itself), on the hub's page of all machines;
+ * left out, the machine shown. */
 export const decisionsApi = {
   /** Every decision; with `folder`, only those the server connects to it (the counts too): a folder of `machine`
    * when it is named, else of this server; with `machine` alone, all of that machine's. */
@@ -91,11 +119,11 @@ export const decisionsApi = {
     const q = [machine ? `machine=${enc(machine)}` : "", folder ? `folder=${enc(folder)}` : ""].filter(Boolean).join("&");
     return getJson<DecisionList>(q ? addr(`/api/decisions?${q}`) : addr("/api/decisions"));
   },
-  get: (id: string) => getJson<Decision | Flag>(addr(`/api/decisions/${enc(id)}`)),
-  answer: (id: string, option: string, comment: string, sha256?: string) =>
-    postJson<Decision>(addr(`/api/decisions/${enc(id)}/answer`), sha256 ? { option, comment, sha256 } : { option, comment }),
-  object: (id: string, comment: string, sha256?: string) =>
-    postJson<Flag>(addr(`/api/decisions/${enc(id)}/object`), sha256 ? { comment, sha256 } : { comment }),
+  get: (id: string, on?: string | null) => checked(getJson<Decision | Flag>(addr(`/api/decisions/${enc(id)}`, on)), id, on),
+  answer: (id: string, option: string, comment: string, sha256?: string, on?: string | null) =>
+    checked(postJson<Decision>(addr(`/api/decisions/${enc(id)}/answer`, on), sha256 ? { option, comment, sha256 } : { option, comment }), id, on),
+  object: (id: string, comment: string, sha256?: string, on?: string | null) =>
+    checked(postJson<Flag>(addr(`/api/decisions/${enc(id)}/object`, on), sha256 ? { comment, sha256 } : { comment }), id, on),
 };
 
 export const isFlag = (d: Decision | Flag): d is Flag => d.kind === "flag";

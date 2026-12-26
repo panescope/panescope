@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { Plus, TerminalSquare, X } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../api/client";
+import { pageMachine } from "../api/address";
 import { isHeld, refusalText } from "../api/machines";
 import { type Pane, type ServerInfo, type Snapshot } from "../api/types";
 import { useLayout } from "../hooks/useLayout";
@@ -71,6 +72,9 @@ async function fetchSessions(pick: Pick | null, servers: ServerInfo[]): Promise<
   return { ...snap, sessions: [...snap.sessions, ...rest.flatMap((r) => r?.sessions ?? [])] };
 }
 
+/** The machine shown does not open its sessions to the hub (its own answer, not the hub's about it). */
+export const sessionsRefused = (e: unknown): boolean => pageMachine() !== null && e instanceof ApiError && e.status === 403 && !e.machine;
+
 /** P22: without a usable tmux (missing, < 3.8, or fixed but not restarted) no
  * control-mode client may attach, so the wall is not even mounted. */
 export default function SessionsView() {
@@ -91,7 +95,7 @@ function SessionsWall() {
   const watcher = useMemo(() => new ViewportWatcher("300px 0px"), []);
   const visible = useMemo(() => new VisibleSet(), []);
   const [sock, setSock] = useState<SocketState>("closed");
-  const [sessionsApi, setSessionsApi] = useState<"ok" | "missing" | "error">("ok");
+  const [sessionsApi, setSessionsApi] = useState<"ok" | "missing" | "refused" | "error">("ok");
   const keys = useMemo<KeyState>(() => ({ defaultName: null }), []);
   const conn = useMemo(() => new EventsConnection((m) => routeEvent(m, dispatch, streams, keys), setSock, streams), [streams, keys]);
   const { health, slots, narrow } = useShell();
@@ -178,7 +182,13 @@ function SessionsWall() {
   const serversRef = useRef(model.servers);
   serversRef.current = model.servers;
   // Fallback: poll GET /api/sessions while the events socket is not open.
+  const refused = useRef(false); // the socket rests: it would only be refused too, again and again
   useEffect(() => {
+    const wake = () => {
+      if (refused.current) conn.start();
+      refused.current = false;
+    };
+    if (health.state !== "ok") wake(); // the machine may come back with other settings
     if (sock === "open" || health.state !== "ok") return;
     let stop = false;
     let t: ReturnType<typeof setTimeout>;
@@ -188,18 +198,24 @@ function SessionsWall() {
         if (stop) return;
         dispatch({ type: "snapshot", snap });
         setSessionsApi("ok");
+        wake();
       } catch (e) {
         if (stop) return;
-        setSessionsApi(e instanceof ApiError && e.status === 404 ? "missing" : "error");
+        const no = sessionsRefused(e);
+        setSessionsApi(no ? "refused" : e instanceof ApiError && e.status === 404 ? "missing" : "error");
+        if (no) {
+          refused.current = true;
+          conn.stop();
+        }
       }
-      if (!stop) t = setTimeout(poll, 5000);
+      if (!stop) t = setTimeout(poll, refused.current ? 30_000 : 5000);
     };
-    t = setTimeout(poll, model.loaded ? 2000 : 300);
+    t = setTimeout(poll, refused.current ? 30_000 : model.loaded ? 2000 : 300);
     return () => {
       stop = true;
       clearTimeout(t);
     };
-  }, [sock, health.state]);
+  }, [sock, health.state, conn]);
   useEffect(() => {
     if (sock === "open") setSessionsApi("ok");
   }, [sock]);
@@ -324,6 +340,7 @@ function SessionsWall() {
   const unreachable = health.state === "unreachable";
   // The hub refuses the machine shown (offline, update needed): every action here could only be refused.
   const refusedWhy = unreachable && isHeld(health.machine) ? refusalText(health.machine) : null;
+  const closedWhy = sessionsApi === "refused" ? `${pageMachine()} does not open its sessions and terminals to the hub.` : null;
   const degraded =
     !unreachable && health.state === "ok" && model.loaded
       ? sock !== "open"
@@ -344,7 +361,7 @@ function SessionsWall() {
   const sessionNames = useMemo(() => [...new Set(model.sessions.map((s) => s.name))], [model.sessions]);
 
   const actions = (
-    <SessionsActions layout={layout} hidden={hidden} updateLayout={updateLayout} onNewSession={() => setDialog({ kind: "new" })} refused={refusedWhy} />
+    <SessionsActions layout={layout} hidden={hidden} updateLayout={updateLayout} onNewSession={() => setDialog({ kind: "new" })} refused={refusedWhy ?? closedWhy} />
   );
 
   return (
@@ -380,7 +397,12 @@ function SessionsWall() {
           className={"mx-auto max-w-[1920px] px-3 py-3 sm:px-4 " + (unreachable ? "opacity-40 grayscale" : "") + (refusedWhy ? " pointer-events-none select-none" : "")}
           aria-disabled={refusedWhy ? true : undefined}
         >
-          {!model.loaded ? (
+          {closedWhy ? (
+            <div className="py-20 text-center text-sm text-slate-500" data-sessions-refused>
+              <p className="font-medium text-slate-700 dark:text-slate-300">{closedWhy}</p>
+              <p className="mt-1">That is its own setting. Open that machine's own panel to see them.</p>
+            </div>
+          ) : !model.loaded ? (
             <div className="py-20 text-center text-sm text-slate-500">
               {sessionsApi === "missing"
                 ? "The backend has no sessions API yet (GET /api/sessions → 404)."

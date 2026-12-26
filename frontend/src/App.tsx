@@ -3,8 +3,9 @@
 // dnd-kit, ECharts) lives in the view chunks.
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { Activity, FolderGit2, HardDrive, Monitor, Moon, Scale, Sun, TerminalSquare } from "lucide-react";
-import { badMachineOf, machineOf, page, pageMachine } from "./api/address";
+import { Activity, FolderGit2, HardDrive, LayoutDashboard, Monitor, Moon, Scale, Sun, TerminalSquare } from "lucide-react";
+import { badMachineOf, machineBase, machineOf, page, pageMachine } from "./api/address";
+import { isHub, showPicker } from "./api/machines";
 import { transport } from "./api/transport";
 import { MachineBanner, MachinePicker, NoSuchMachine, useMachines } from "./components/Machines";
 import { AlarmBadge, CriticalBanner } from "./components/Alarms";
@@ -26,6 +27,7 @@ const StorageView = lazy(() => import("./views/storage/StorageView"));
 const ProjectsView = lazy(() => import("./views/projects/ProjectsView"));
 const FilesView = lazy(() => import("./views/files/FilesView"));
 const DecisionsView = lazy(() => import("./views/decisions/DecisionsView"));
+const MachinesView = lazy(() => import("./views/machines/MachinesView"));
 
 const TABS: { view: View; label: string; Icon: typeof Activity }[] = [
   { view: "sessions", label: "Sessions", Icon: TerminalSquare },
@@ -35,7 +37,10 @@ const TABS: { view: View; label: string; Icon: typeof Activity }[] = [
   { view: "decisions", label: "Decisions", Icon: Scale },
 ];
 
-const VIEW_LABEL: Record<View, string> = { sessions: "Sessions", system: "System", storage: "Storage", projects: "Projects", files: "Files", decisions: "Decisions" };
+/** On a hub, first: the page of all machines, the hub's own whatever machine is shown. */
+const MACHINES_TAB: (typeof TABS)[number] = { view: "machines", label: "Machines", Icon: LayoutDashboard };
+
+const VIEW_LABEL: Record<View, string> = { sessions: "Sessions", system: "System", storage: "Storage", projects: "Projects", files: "Files", decisions: "Decisions", machines: "Machines" };
 
 export function App() {
   // An address under /m/ with a name no machine can have: say so, and load nothing of the hub's.
@@ -58,7 +63,13 @@ function NoMachinePage({ name }: { name: string }) {
 function Console() {
   const path = usePath();
   const search = useSearch();
-  const view = viewOf(path);
+  const machines = useMachines(true);
+  const hub = isHub(machines);
+  // Only a hub has the Machines page: elsewhere its address is Sessions, as any unknown one.
+  const asked = viewOf(path);
+  const view = asked === "machines" && machines && !hub ? "sessions" : asked;
+  // Where the picker leads: the same page there; a machine has no Machines page.
+  const samePath = view === "machines" ? VIEW_PATH.sessions : VIEW_PATH[view];
   const theme = useThemeChoice();
   const dark = useTheme(theme);
   const health = useHealth();
@@ -73,15 +84,18 @@ function Console() {
   const mock = transport().mock;
   // The Decisions count: polled every 30 s while the backend answers.
   const healthy = health.state === "ok";
-  useEffect(() => (healthy ? startDecisionsPoll() : undefined), [healthy]);
+  // On a hub's own pages it counts the open ones of all its machines.
+  const everyone = pageMachine() === null && showPicker(machines);
+  useEffect(() => (healthy ? startDecisionsPoll(everyone) : undefined), [healthy, everyone]);
   const openDecisions = useDecisionCount().open ?? 0;
-  const machines = useMachines(true);
   // Back or Forward to another machine's page: load it afresh, so nothing of one machine stays.
   useEffect(() => {
     if (machineOf(path) !== pageMachine() || badMachineOf(path) !== null) window.location.reload();
   }, [path]);
 
-  const ctx: ShellCtx = useMemo(() => ({ dark, health, slots: { actions, toolbar }, narrow }), [dark, health, actions, toolbar, narrow]);
+  const ctx: ShellCtx = useMemo(() => ({ dark, health, slots: { actions, toolbar }, machines, narrow }), [dark, health, actions, toolbar, machines, narrow]);
+  // Six tabs beside a machine's name need a wide window: on a hub the tabs get a row of their own below that.
+  const twoRows = !useMediaQuery("(min-width: 1200px)") && hub;
 
   return (
     <Shell.Provider value={ctx}>
@@ -90,23 +104,27 @@ function Console() {
           terminal's compose bar. clip (not hidden) keeps the header sticky. */}
       <div className="min-h-[100dvh] overflow-x-clip">
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-950/90">
-          <div className="mx-auto flex max-w-[1920px] items-center gap-2 px-3 py-2 sm:px-4">
+          <div className={"mx-auto flex max-w-[1920px] items-center gap-2 px-3 py-2 sm:px-4 " + (twoRows ? "flex-wrap" : "")}>
             <div className="flex min-w-0 shrink items-baseline gap-2 overflow-hidden">
-              <h1 className="text-lg font-bold tracking-tight">Panescope</h1>
+              <h1 className={"text-lg font-bold tracking-tight " + (twoRows ? "max-[359px]:hidden" : "")}>Panescope</h1>
               {health.host && <span className="hidden truncate font-mono text-xs text-slate-500 md:inline">{health.host}</span>}
               {mock && <span className="rounded bg-fuchsia-600 px-1.5 text-[10px] font-bold text-white">MOCK</span>}
             </div>
-            <MachinePicker machines={machines} path={VIEW_PATH[view]} />
-            <nav className="flex shrink-0 items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/70" aria-label="Views">
-              {TABS.map(({ view: v, label, Icon }) => {
-                const url = page(VIEW_PATH[v]) + stickyQuery(search);
+            <MachinePicker machines={machines} path={samePath} roomy={twoRows} />
+            <nav
+              className={"flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/70 " + (twoRows ? "order-last w-full justify-between sm:justify-start" : "shrink-0")}
+              aria-label="Views"
+            >
+              {(hub ? [MACHINES_TAB, ...TABS] : TABS).map(({ view: v, label, Icon }) => {
+                const away = v === "machines" && pageMachine() !== null; // from a machine's page to the hub's: a full load
+                const url = (away ? machineBase(null) + VIEW_PATH[v] : page(VIEW_PATH[v])) + stickyQuery(search);
                 const on = v === TAB_OF[view];
                 const badge = v === "decisions" && openDecisions > 0 ? openDecisions : 0;
                 return (
                   <a
                     key={v}
                     href={url}
-                    onClick={(e) => linkClick(e, url)}
+                    onClick={away ? undefined : (e) => linkClick(e, url)}
                     aria-current={on ? "page" : undefined}
                     aria-label={badge ? `${label}: ${badge} open` : label}
                     title={badge ? `${label}: ${badge} waiting for you` : label}
@@ -146,13 +164,15 @@ function Console() {
           <div ref={setToolbar} />
         </header>
         {health.state === "auth" && <AuthBanner />}
-        {health.state === "unreachable" && health.machine && <MachineBanner refusal={health.machine} path={VIEW_PATH[view]} onRetry={health.recheck} />}
+        {health.state === "unreachable" && health.machine && <MachineBanner refusal={health.machine} path={samePath} onRetry={health.recheck} />}
         {health.state === "unreachable" && !health.machine && <UnreachableBanner name={machineName(instance, true)} error={health.error} onRetry={health.recheck} />}
         <CriticalBanner alarms={alarms.alarms} />
         {healthy && instance?.warnings && <ExpiryBanner warnings={instance.warnings} />}
         <ErrorBoundary label={VIEW_LABEL[view]} resetKey={view}>
           <Suspense fallback={<div className="py-20 text-center text-sm text-slate-500">Loading…</div>}>
-            {view === "decisions" ? (
+            {view === "machines" ? (
+              hub ? <MachinesView /> : <div className="py-20 text-center text-sm text-slate-500">Loading…</div>
+            ) : view === "decisions" ? (
               <DecisionsView />
             ) : view === "system" ? (
               <SystemView />

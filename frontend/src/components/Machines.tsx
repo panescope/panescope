@@ -4,39 +4,50 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, CloudOff, MonitorSmartphone } from "lucide-react";
 import { machineBase, pageMachine } from "../api/address";
+import { ApiError } from "../api/client";
 import { canOpen, isHeld, isShown, machineHref, machineRows, machinesApi, refusalText, showPicker, statusText, type Machine, type MachineRefusal, type Machines } from "../api/machines";
 import { Menu } from "./Menu";
 
 const REFRESH_MS = 30_000;
+/** Until the first answer, when the instance cannot be reached. */
+const RETRY_MS = 5_000;
+const NO_HUB: Machines = { hub: false, machines: [] };
 
-/** The hub's machine list, read now and every 30 s; null until (or unless) it answers. */
+/** The hub's machine list, read now and every 30 s; null until it is known (an instance that refuses or does
+ * not have it is no hub). */
 export function useMachines(enabled: boolean): Machines | null {
   const [ms, setMs] = useState<Machines | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let stop = false;
-    let t: ReturnType<typeof setInterval> | undefined;
+    let known = false;
+    let t: ReturnType<typeof setTimeout> | undefined;
     const load = () =>
       machinesApi.get().then(
         (v) => {
           if (stop) return;
           setMs(v);
-          if (v.hub !== true) clearInterval(t); // not a hub: asked once
+          known = true;
+          if (v.hub === true) t = setTimeout(load, REFRESH_MS); // not a hub: asked once
         },
-        () => clearInterval(t), // an older instance, or no full scope: no picker
+        (e) => {
+          if (stop) return;
+          if (e instanceof ApiError && (e.kind === "unreachable" || e.kind === "network")) t = setTimeout(load, known ? REFRESH_MS : RETRY_MS);
+          else setMs((was) => was ?? NO_HUB); // an older instance, or no full scope: no picker
+        },
       );
     void load();
-    t = setInterval(load, REFRESH_MS);
     return () => {
       stop = true;
-      clearInterval(t);
+      clearTimeout(t);
     };
   }, [enabled]);
   return ms;
 }
 
-/** The header's machine picker; `path` is the page path (without a machine) to open on the one picked. */
-export function MachinePicker({ machines, path }: { machines: Machines | null; path: string }) {
+/** The header's machine picker; `path` is the page path (without a machine) to open on the one picked.
+ * `roomy`: the tabs have a row of their own, so on a phone too the name has room. */
+export function MachinePicker({ machines, path, roomy = false }: { machines: Machines | null; path: string; roomy?: boolean }) {
   if (!showPicker(machines)) return null;
   const rows = machineRows(machines);
   const shown = rows.find(isShown);
@@ -46,15 +57,17 @@ export function MachinePicker({ machines, path }: { machines: Machines | null; p
     <Menu
       label={`Machine: ${label}`}
       align="left"
-      // Phones: the name alone, so the six tabs and the header's icons still fit at 320 px.
-      buttonClass="inline-flex h-8 max-w-[4.5rem] shrink-0 items-center gap-1 rounded-md border border-slate-300 px-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 sm:max-w-[13rem] dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+      buttonClass={
+        "inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 px-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 sm:max-w-[13rem] dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 " +
+        (roomy ? "max-w-[42vw]" : "max-w-[4.5rem] shrink-0")
+      }
       button={
         <>
           <MonitorSmartphone size={14} className="hidden shrink-0 opacity-70 sm:block" />
           <span className="truncate font-mono" data-machine-pick={pageMachine() ?? ""}>
             {label}
           </span>
-          <ChevronDown size={13} className="hidden shrink-0 opacity-70 sm:block" />
+          <ChevronDown size={13} className={"shrink-0 opacity-70 sm:block " + (roomy ? "" : "hidden")} />
         </>
       }
     >

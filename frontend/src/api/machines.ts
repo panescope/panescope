@@ -1,7 +1,7 @@
 // The machines of a hub (GET /api/machines on the instance that served the page) and the hub's
 // answers about one of them: a refusal under /m/<name>/ carries the header X-Panescope-Machine
 // with its state, and a refused socket closes with 4000 + the status and the state as its reason.
-import { hubAddr, machineBase, pageMachine } from "./address";
+import { hubAddr, isMachineName, machineBase, pageMachine } from "./address";
 import { getJson } from "./client";
 import { formatAge } from "../lib/format";
 
@@ -18,16 +18,21 @@ export type Machines = { hub: boolean; machines: Machine[] };
 
 export const machinesApi = { get: () => getJson<Machines>(hubAddr("/api/machines")) };
 
-const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** A row whose name can be a machine's (the instance itself may have any). */
+export const hasMachineName = (m: { name: string; self: boolean } | null): boolean =>
+  !!m && typeof m.name === "string" && (m.self || isMachineName(m.name));
 
 /** The rows the picker may show: the instance itself, then machines with a valid name. */
-export function machineRows(ms: Machines | null): Machine[] {
+export function machineRows(ms: Machines | null | undefined): Machine[] {
   if (!ms || !Array.isArray(ms.machines)) return [];
-  return ms.machines.filter((m) => m && typeof m.name === "string" && (m.self || NAME.test(m.name)));
+  return ms.machines.filter(hasMachineName);
 }
 
+/** This instance is a hub (it may have no machine yet). */
+export const isHub = (ms: Machines | null | undefined): boolean => ms?.hub === true;
+
 /** A picker only on a hub with at least one machine besides itself. */
-export function showPicker(ms: Machines | null): boolean {
+export function showPicker(ms: Machines | null | undefined): boolean {
   return !!ms && ms.hub === true && machineRows(ms).length > 1;
 }
 
@@ -80,9 +85,8 @@ export function isHeld(r: MachineRefusal | null | undefined): r is MachineRefusa
 /** The machine shown, for texts ("lab is offline"). */
 const shownName = () => pageMachine() ?? "This machine";
 
-/** Plain words for a refusal about the machine shown. */
-export function refusalText(r: MachineRefusal, now = Date.now() / 1000): string {
-  const name = shownName();
+/** Plain words for a refusal about the machine shown, or the one named. */
+export function refusalText(r: MachineRefusal, now = Date.now() / 1000, name = shownName()): string {
   switch (r.state) {
     case "offline":
       return `${name} is offline (${seenText(r.lastSeen, now)}). It reconnects to the hub by itself.`;
