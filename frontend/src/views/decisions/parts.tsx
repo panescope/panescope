@@ -126,6 +126,17 @@ export function NotifyOffer() {
   );
 }
 
+/** A comment written while another decision or flag stood under this id is not sent for the one shown now. */
+export const staleText = (comment: string, textFor: string, sha256: string | undefined) => comment !== "" && textFor !== (sha256 ?? "");
+
+export function StaleNote() {
+  return (
+    <p className="text-xs font-medium text-amber-700 dark:text-amber-300" role="alert" data-stale-text>
+      This changed since you wrote your comment. Read it again, then edit or clear the comment: as it stands it is not sent.
+    </p>
+  );
+}
+
 export type FlagView = Omit<FlagSummary, "objection"> & { objection: { identity: string; at: string; comment?: string; scope?: "decisions" } | null };
 
 /** `away`: its machine does not answer now, in words; the card is there for the text typed into it. */
@@ -139,6 +150,9 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
   const setWriting = (on: boolean) => setWrittenFor(on ? (f.sha256 ?? "") : null);
   const [confirming, setConfirming] = useState(false);
   const [comment, setComment] = useState("");
+  // The hash of the flag the comment was last edited under: a text kept over Cancel is not sent for another flag.
+  const [textFor, setTextFor] = useState("");
+  const stale = staleText(comment, textFor, f.sha256);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const cErr = commentError(comment, COMMENT_MAX);
@@ -149,7 +163,7 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
     setBusy(true);
     setErr(null);
     try {
-      if (changed) return; // the buttons are disabled; this holds even so
+      if (changed || stale) return; // the buttons are disabled; this holds even so
       const next = await decisionsApi.object(f.id, comment, writtenFor || undefined, target?.machine);
       setWriting(false);
       onChange(next);
@@ -197,7 +211,15 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
         <div className="space-y-2 border-t border-slate-200 pt-2 dark:border-slate-800">
           <label className="block">
             <span className="label">Comment for the agent (optional)</span>
-            <textarea className="input min-h-[4rem] w-full" value={comment} onChange={(e) => setComment(e.target.value)} disabled={busy} />
+            <textarea
+              className="input min-h-[4rem] w-full"
+              value={comment}
+              onChange={(e) => {
+                setComment(e.target.value);
+                setTextFor(f.sha256 ?? "");
+              }}
+              disabled={busy}
+            />
           </label>
           {cErr && <p className="text-xs text-red-600 dark:text-red-400">{cErr}</p>}
           {away && (
@@ -207,12 +229,13 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
           )}
           {changed && (
             <p className="text-xs font-medium text-amber-700 dark:text-amber-300" role="alert" data-flag-changed>
-              This flag changed while you were writing. Your text was written for the earlier one and is not sent. Read the flag again; to object to it as it is now, copy your text, press Cancel, then Object.
+              This flag changed while you were writing. Your text was written for the earlier one and is not sent. Read the flag again; to object to it as it is now, press Cancel, then Object.
             </p>
           )}
+          {stale && !changed && <StaleNote />}
           {!confirming ? (
             <div className="flex flex-wrap gap-2">
-              <button className="btn-primary" onClick={() => setConfirming(true)} disabled={!!cErr || changed}>
+              <button className="btn-primary" onClick={() => setConfirming(true)} disabled={!!cErr || changed || stale}>
                 Object
               </button>
               <button className="btn" onClick={() => setWriting(false)}>
@@ -225,7 +248,7 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
                 You object to this flag{comment.trim() ? ", with your comment." : ", without a comment."} {target && <StoredThere target={target} />}It cannot be changed here afterwards.
               </p>
               <div className="mt-2 flex gap-2">
-                <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr || changed}>
+                <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr || changed || stale}>
                   {busy ? "Saving…" : "Confirm"}
                 </button>
                 <button className="btn" onClick={() => setConfirming(false)} disabled={busy}>

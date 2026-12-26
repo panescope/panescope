@@ -25,7 +25,7 @@ import { commentError, decisionKey, formatWhen, refreshDecisions, settled, useDe
 import { useInstance } from "../../state/instance";
 import { folderText, folderTree, machinesOf, narrow, parsePlace, placeValue, storedPlace, storePlace, type FolderNode, type Place } from "./folderTree";
 import { AllDecisionsList, Scope } from "./AllDecisions";
-import { card, Chip, FlagCard, Folder, MachineMark, muted, NoAnswers, NotifyOffer, RiskMark, StoredThere, type Target } from "./parts";
+import { card, Chip, FlagCard, Folder, MachineMark, muted, NoAnswers, NotifyOffer, RiskMark, StaleNote, staleText, StoredThere, type Target } from "./parts";
 
 /** `only`: on a hub, the page about the hub alone. */
 const hrefOf = (search: string, id: string | null, only = false) => page("/decisions") + withQuery(stickyQuery(search), { only: only ? "hub" : null, id });
@@ -339,6 +339,10 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const [pick, setPick] = useState<string | null>(null);
+  // The hashes of the decision the comment was last edited under and the option was picked on: an answer is
+  // sent only for the decision it was made for, whatever was loaded under this id meanwhile.
+  const [textFor, setTextFor] = useState("");
+  const [pickFor, setPickFor] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -378,8 +382,11 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
   const bot = machineAnswer(d.answer); // from the scope, whatever the status
   const confirmed = d.status === "answered";
   const cErr = commentError(comment, COMMENT_MAX);
+  const stale = staleText(comment, textFor, d.sha256);
+  const picked = pick !== null && pickFor === (d.sha256 ?? "") ? pick : null; // a pick made on another decision is none
   const confirm = async () => {
-    if (!pick) return;
+    const pick = picked;
+    if (!pick || stale) return;
     setBusy(true);
     setErr(null);
     try {
@@ -498,15 +505,29 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
           <section className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
             <label className="block">
               <span className="label">Comment for the agent (optional)</span>
-              <textarea className="input min-h-[5rem] w-full" value={comment} onChange={(e) => setComment(e.target.value)} disabled={busy} />
+              <textarea
+                className="input min-h-[5rem] w-full"
+                value={comment}
+                onChange={(e) => {
+                  setComment(e.target.value);
+                  setTextFor(d.sha256 ?? "");
+                }}
+                disabled={busy}
+              />
             </label>
             {cErr && <p className="text-xs text-red-600 dark:text-red-400">{cErr}</p>}
-            {pick === null ? (
+            {stale && <StaleNote />}
+            {picked === null ? (
               <>
                 <p className={muted}>Pick one. You confirm in the next step; after that the answer is final.</p>
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                   {d.options.map((o) => (
-                    <button key={o.key} className={o.key === d.recommendation ? "btn-primary" : "btn"} onClick={() => setPick(o.key)} disabled={!!cErr}>
+                    <button key={o.key} className={o.key === d.recommendation ? "btn-primary" : "btn"} onClick={() => {
+                      setPick(o.key);
+                      setPickFor(d.sha256 ?? "");
+                    }}
+                    disabled={!!cErr || stale}
+                  >
                       <span className="break-words text-left">{o.label}</span>
                     </button>
                   ))}
@@ -515,11 +536,11 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
             ) : (
               <div className="rounded-md border border-sky-400 bg-sky-50 p-3 text-sm dark:border-sky-700 dark:bg-sky-950/40">
                 <p className="break-words">
-                  Your answer: <b><Said>{labelOf(pick)}</Said></b>
+                  Your answer: <b><Said>{labelOf(picked)}</Said></b>
                   {comment.trim() ? ", with your comment." : ", without a comment."} {target && <StoredThere target={target} />}It cannot be changed here afterwards.
                 </p>
                 <div className="mt-2 flex gap-2">
-                  <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr}>
+                  <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr || stale}>
                     {busy ? "Saving…" : "Confirm"}
                   </button>
                   <button className="btn" onClick={() => setPick(null)} disabled={busy}>

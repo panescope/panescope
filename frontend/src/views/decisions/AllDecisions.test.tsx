@@ -82,6 +82,7 @@ describe("the page", () => {
   let details: Record<string, unknown>;
   let posts: { path: string; body: unknown }[];
   let gets: string[];
+  let refuse: boolean;
   const MACHINES: Machines = {
     hub: true,
     machines: [
@@ -99,6 +100,7 @@ describe("the page", () => {
     root = createRoot(host);
     posts = [];
     gets = [];
+    refuse = false;
     details = {};
     prev = transport();
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -108,6 +110,7 @@ describe("the page", () => {
         if (init?.method === "POST") {
           const body = JSON.parse(String(init.body)) as { option?: string; comment: string };
           posts.push({ path, body });
+          if (refuse) return json(409, { detail: "the decision changed" });
           const of = path.replace(/\/(answer|object)$/, "");
           const reply = { id: ID, comment: body.comment, identity: "hub:hub.example.test/demo@example.test", at: "2026-12-25T13:00:00+00:00" };
           return path.endsWith("/object")
@@ -140,6 +143,11 @@ describe("the page", () => {
     await vi.waitFor(() => expect(host.textContent).not.toContain("Loading…"));
   };
   const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent!.trim() === text)!;
+  const type = (area: HTMLTextAreaElement, text: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
 
   it("two machines with the same id are two entries; the answer goes to the one that was opened", async () => {
     details[`/api/decisions/${ID}`] = full({ question: "Which on hubbox?" });
@@ -240,9 +248,69 @@ describe("the page", () => {
     act(() => button("Cancel").click());
     act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
     expect(card().querySelector("[data-flag-changed]")).toBeNull();
-    act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    // the text is still the one written for the first flag: not sent until it is edited
+    expect(card().querySelector("[data-stale-text]")!.textContent).toContain("is not sent");
+    const again = () => [...card().querySelectorAll("button")].find((b) => b.textContent!.trim() === "Object")!;
+    expect(again().disabled).toBe(true);
+    act(() => again().click());
+    expect(posts).toEqual([]);
+    type(card().querySelector("textarea")!, "for the second flag");
+    expect(card().querySelector("[data-stale-text]")).toBeNull();
+    act(() => again().click());
     await act(async () => [...card().querySelectorAll("button")].find((b) => b.textContent === "Confirm")!.click());
-    expect(posts).toEqual([{ path: `/m/lab/api/decisions/${id}/object`, body: { comment: "for the first flag", sha256: "2".repeat(64) } }]);
+    expect(posts).toEqual([{ path: `/m/lab/api/decisions/${id}/object`, body: { comment: "for the second flag", sha256: "2".repeat(64) } }]);
+  });
+
+  it("text left in a flag's box over Cancel is not sent for another flag under that id", async () => {
+    const id = "20261225-170000-0000b3";
+    const rows = [mrow("hubbox", "ok", { self: true }), mrow("lab")];
+    await show("/decisions", { machines: rows, entries: [flag("lab", id, { sha256: "1".repeat(64) })] });
+    const card = () => host.querySelector<HTMLElement>("[data-flag]")!;
+    const object = () => [...card().querySelectorAll("button")].find((b) => b.textContent!.trim() === "Object")!;
+    act(() => object().click());
+    type(card().querySelector("textarea")!, "for flag one");
+    act(() => button("Cancel").click());
+    list = { machines: rows, entries: [flag("lab", id, { sha256: "2".repeat(64), chosen: "ANOTHER FLAG" })] }; // its machine stays "ok"
+    await act(async () => refreshDecisions());
+    act(() => object().click());
+    expect(card().querySelector("textarea")!.value).toBe("for flag one");
+    expect(card().querySelector("[data-stale-text]")).not.toBeNull();
+    expect(object().disabled).toBe(true);
+    act(() => object().click());
+    expect(card().querySelector("[data-goes-to]")).toBeNull();
+    expect(posts).toEqual([]);
+    type(card().querySelector("textarea")!, ""); // cleared: an objection without a comment, to the flag shown
+    act(() => object().click());
+    await act(async () => [...card().querySelectorAll("button")].find((b) => b.textContent === "Confirm")!.click());
+    expect(posts).toEqual([{ path: `/m/lab/api/decisions/${id}/object`, body: { comment: "", sha256: "2".repeat(64) } }]);
+  });
+
+  it("a comment written for one decision is not sent with an answer to another that took its id", async () => {
+    const at = `/m/lab/api/decisions/${ID}`;
+    details[at] = full({ question: "Which first?" });
+    await show(`/decisions?on=lab&id=${ID}`, { machines: [mrow("hubbox", "ok", { self: true }), mrow("lab")], entries: [ask("lab")] });
+    await vi.waitFor(() => expect(host.textContent).toContain("Which first?"));
+    type(host.querySelector("textarea")!, "comment for the first");
+    await act(async () => button("First").click());
+    // the machine now holds another decision under this id, and refuses the answer made for the first
+    details[at] = full({ question: "Which second?", sha256: "b".repeat(64), options: [{ key: "a", label: "Delete all", pluses: [], minuses: [] }, { key: "b", label: "Keep", pluses: [], minuses: [] }] });
+    refuse = true;
+    await act(async () => button("Confirm").click());
+    await vi.waitFor(() => expect(host.textContent).toContain("Which second?"));
+    expect(posts).toEqual([{ path: `${at}/answer`, body: { option: "a", comment: "comment for the first", sha256: "a".repeat(64) } }]);
+    refuse = false;
+    expect(host.querySelector("textarea")!.value).toBe("comment for the first");
+    expect(host.querySelector("[data-stale-text]")!.textContent).toContain("is not sent");
+    expect(host.querySelector("[data-goes-to]")).toBeNull(); // the pick made on the first is gone
+    expect(button("Delete all").disabled).toBe(true);
+    expect(button("Keep").disabled).toBe(true);
+    act(() => button("Delete all").click());
+    expect(host.querySelector("[data-goes-to]")).toBeNull();
+    expect(posts).toHaveLength(1);
+    type(host.querySelector("textarea")!, "comment for the second");
+    await act(async () => button("Keep").click());
+    await act(async () => button("Confirm").click());
+    expect(posts[1]).toEqual({ path: `${at}/answer`, body: { option: "b", comment: "comment for the second", sha256: "b".repeat(64) } });
   });
 
   it("a flag that changes after the confirm step is open is not objected to with the old text", async () => {
