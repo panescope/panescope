@@ -52,7 +52,7 @@ class Desk:
         self.t0 = self.clock.t
         self.pushed: list[float] = []
         self.asked = 0
-        self.fails = False
+        self.fails = self.unsure = False                    # ``unsure``: ntfy takes it, and its answer gets lost
         self.links: dict[str, tuple] = {}
         self.restart()
         (self.p.root / "pushes.json").unlink(missing_ok=True)       # the hub fixture's folder is the module's
@@ -69,6 +69,8 @@ class Desk:
         if self.fails:
             raise ntfy.NotSent("HTTP 500")
         self.pushed.append(self.clock.t - self.t0)
+        if self.unsure:
+            raise ntfy.NotSent("TimeoutError", unsure=True)
 
     @property
     def now(self):
@@ -401,12 +403,126 @@ def test_a_failed_push_is_tried_again_and_not_doubled(hub, caplog):
         await d.wait(10)
         assert d.asked == 2
         await d.wait(3600)
-        assert d.pushed == [] and 5 <= d.asked <= 8         # more and more slowly
+        assert d.pushed == [] and 13 <= d.asked <= 15       # more slowly, down to one in SPACING seconds
         d.fails = False
         await d.wait(3 * 3600)
         assert len(d.pushed) == 1
     play(hub, story)
     assert "HTTP 500" in caplog.text
+
+
+def test_a_push_whose_answer_gets_lost_is_sent_twice_and_not_again(hub, caplog):
+    async def story(d):
+        await settled(d)
+        d.unsure = True
+        await d.down()
+        await d.wait(24 * 3600)
+        assert len(d.pushed) == 2 and d.pushed[1] - d.pushed[0] == pushes.RETRY[0]
+        assert list(stored(d)["sent"].values()) == [["failing"]] and d.p.unsure == {}
+        d.restart()
+        await d.wait(3600)
+        assert len(d.pushed) == 2
+        d.unsure = False
+        await d.up()
+        await d.wait(11 * MIN)
+        await d.down()                                      # another trouble: pushed as ever
+        await d.wait(6 * MIN)
+        assert len(d.pushed) == 3
+    play(hub, story, step=20)
+    assert "sent 2 times without an answer" in caplog.text
+
+
+def test_lost_answers_are_counted_for_each_trouble_and_refusals_are_not(hub):
+    async def story(d):
+        await d.up("late")
+        await settled(d)
+        d.unsure = True
+        await d.down()
+        await d.wait(5 * MIN + 10)
+        assert len(d.pushed) == 1
+        d.fails = True                                      # refused now: no push was made
+        await d.wait(30 * MIN)
+        assert len(d.pushed) == 1 and d.asked > 5
+        await d.down("late")
+        await d.wait(5 * MIN + 10)
+        d.fails = False
+        await d.wait(5 * MIN)
+        assert len(d.pushed) == 2 and len(d.p.sent) == 1    # the first one's second, the other one's first
+        await d.wait(3600)
+        assert len(d.pushed) == 3 and len(d.p.sent) == 2
+    play(hub, story)
+
+
+@pytest.mark.parametrize("good_for, more", [(5 * MIN, 1), (11 * MIN, 2)])
+def test_the_count_of_lost_answers_ends_with_the_trouble(hub, good_for, more):
+    async def story(d):
+        await settled(d)
+        d.unsure = True
+        await d.down()
+        await d.wait(5 * MIN + 10)
+        await d.up()
+        await d.wait(good_for)
+        assert len(d.pushed) == 1
+        await d.down()
+        await d.wait(3600)
+        assert len(d.pushed) == 1 + more
+        d.p.unsure["gone", "failing"] = 1
+        await d.wait(10)
+        assert d.p.unsure == {}
+    play(hub, story)
+
+
+def test_a_trouble_waits_no_longer_after_a_failed_push_than_after_one_that_worked(hub):
+    async def story(d):
+        await d.up("other")
+        await settled(d)
+        d.fails = True
+        await d.down()
+        await d.wait(3 * 3600)
+
+        async def next_try():
+            asked = d.asked
+            while d.asked == asked:
+                await d.wait(10)
+        await next_try()
+        await d.down("other")                               # due just after the next try, which fails too
+        await next_try()
+        await d.up()
+        d.fails = False
+        t = d.now
+        await d.wait(20 * MIN)
+        assert len(d.pushed) == 1 and d.pushed[0] - t <= pushes.SPACING
+    play(hub, story)
+
+
+def test_an_alarm_is_pushed_though_its_source_dies(hub):
+    async def story(d):
+        a = await settled(d)
+        a.says[SUMMARY] = critical(1)
+        await d.wait(4 * MIN)
+        a.says[SUMMARY] = critical(0, "none")
+        await d.wait(3 * MIN)
+        assert len(d.pushed) == 1
+        await d.wait(24 * 3600)                             # the source never comes back
+        assert len(d.pushed) == 1
+        a.says[SUMMARY] = critical(0)
+        await d.wait(12 * MIN)
+        a.says[SUMMARY] = critical(0, "none")               # it was over before the source went
+        await d.wait(3600)
+        assert len(d.pushed) == 1 and stored(d)["sent"] == {}
+    play(hub, story, step=20)
+
+
+def test_a_short_alarm_of_a_machine_that_goes_off_is_no_push_of_its_own(hub):
+    async def story(d):
+        a = await settled(d)
+        a.says[SUMMARY] = critical(1)
+        while d.c.machines["box"].critical.run is None:
+            await d.wait(10)
+        await d.down()
+        await d.wait(60 * MIN)
+        assert len(d.pushed) == 1 and list(d.p.sent.values()) == [{"failing"}]
+    play(hub, story)
 
 
 def test_a_failed_push_for_a_trouble_that_ended_is_dropped(hub):
@@ -588,6 +704,37 @@ def test_a_mute_that_cannot_be_stored_is_not_there(hub, monkeypatch):
         await post(hub, MUTE, {"machine": "box"}, 503)
         assert (await get(hub, CARDS))["machines"][1]["mute"] is None
     play(hub, story)
+
+
+def test_a_browser_that_leaves_ends_neither_the_change_nor_its_audit_line(hub, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="panescope.audit")
+
+    async def story(d):
+        await d.up()
+        gate, writing, real = threading.Event(), threading.Event(), d.p._write_file
+
+        def slow(*a):
+            writing.set()
+            gate.wait(5)
+            real(*a)
+        monkeypatch.setattr(d.p, "_write_file", slow)
+
+        async def receive():
+            return {"type": "http.request", "body": b'{"machine": "box"}', "more_body": False}
+        t = asyncio.ensure_future(pushes.mute(Request(
+            {"type": "http", "headers": [], "app": hub, "client": None, "method": "POST", "path": MUTE,
+             "state": {"scope": "full", "identity": ALICE}}, receive)))
+        while not writing.is_set():
+            await asyncio.sleep(0.01)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        gate.set()
+        while pushes._running:
+            await asyncio.sleep(0.01)
+        assert len(d.p.mutes) == 1 and len(stored(d)["mutes"]) == 1
+    play(hub, story)
+    assert "machines.mute" in caplog.text
 
 
 def test_a_change_is_audited_with_the_identity(hub, caplog):
@@ -777,6 +924,7 @@ def test_only_the_fixed_text_and_the_link_leave(tmp_path):
     (b"HTTP/1.1 500 " + TOPIC.encode() + b"\r\n\r\n", "HTTP 500"), (b"HTTP/1.1 429 x\r\n\r\n", "HTTP 429"),
     (b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\n\r\n", "HTTP 302"), (b"", "the server gave no HTTP answer"),
     (TOPIC.encode() * 60, "the server gave no HTTP answer"), (None, "TimeoutError"), ("drip", "TimeoutError"),
+    (b"HTTP/1.1 502 x\r\n\r\n", "HTTP 502"), (b"HTTP/1.1 504 x\r\n\r\n", "HTTP 504"),
 ])
 def test_a_push_the_server_does_not_take(tmp_path, monkeypatch, reply, why):
     monkeypatch.setattr(ntfy, "DEADLINE", 0.5)
@@ -785,6 +933,7 @@ def test_a_push_the_server_does_not_take(tmp_path, monkeypatch, reply, why):
         with pytest.raises(ntfy.NotSent) as e:
             ntfy.send(n.url, str(topic(tmp_path)), None)
         assert str(e.value) == why and time.monotonic() - t0 < 2 and len(n.got) == 1
+        assert e.value.unsure is (why not in ("HTTP 429", "HTTP 302", "HTTP 502"))        # else the phone may have it
 
 
 def test_the_next_address_is_tried_only_while_none_took_the_request(tmp_path, monkeypatch):
@@ -811,6 +960,13 @@ def test_the_next_address_is_tried_only_while_none_took_the_request(tmp_path, mo
         monkeypatch.setattr(ntfy, "_addresses", lambda h, p: [mute.getsockname()])
         with pytest.raises(ntfy.NotSent, match="TimeoutError"):
             ntfy.send(f"https://127.0.0.2:{mute.getsockname()[1]}", str(topic(tmp_path)), None)
+
+
+def test_a_push_that_never_left_is_surely_not_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(ntfy, "_addresses", lambda h, p: [("127.0.0.3", 1)])
+    with pytest.raises(ntfy.NotSent, match="ConnectionRefusedError") as e:
+        ntfy.send("http://ntfy.test", str(topic(tmp_path)), None)
+    assert e.value.unsure is False
 
 
 def test_the_servers_certificate_is_checked(tmp_path, monkeypatch):
@@ -849,6 +1005,13 @@ def test_the_topic_file(tmp_path):
         with pytest.raises(ntfy.NotSent) as e:
             ntfy.read_topic(str(f))
         assert not text or text not in str(e.value)
+
+
+def test_the_topic_file_of_another_user_is_refused(tmp_path, monkeypatch):
+    f, me = str(topic(tmp_path)), os.getuid()
+    monkeypatch.setattr(ntfy.os, "getuid", lambda: me + 1)
+    with pytest.raises(ntfy.NotSent, match="of this user"):
+        ntfy.read_topic(f)
 
 
 def test_the_topic_is_nowhere_but_in_the_request(hub, tmp_path, caplog, monkeypatch):
@@ -904,6 +1067,19 @@ def test_a_push_on_its_way_when_the_hub_stops_is_stored(hub):
         asyncio.get_running_loop().call_later(0.1, gate.set)
         await d.p.stop()
         assert list(stored(d)["sent"].values()) == [["failing"]]
+        await d.close()
+    run(go())
+
+
+def test_what_is_not_stored_yet_is_stored_when_the_hub_stops(hub):
+    async def go():
+        d = Desk(hub)
+        await d.up()
+        await d.wait(20)
+        d.p.sent[d.c.machines["box"].id] = {"failing"}
+        d.p.dirty = True
+        await d.p.stop()
+        assert list(stored(d)["sent"].values()) == [["failing"]] and not d.p.dirty
         await d.close()
     run(go())
 

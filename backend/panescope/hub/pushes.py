@@ -12,9 +12,12 @@ no row carries ``mute`` and the two routes answer 404. ``Collector.run`` calls `
 * the machine is not muted. When a mute ends and the trouble is still there, the push comes then;
 * no push was made for this trouble. It may have another one only after it was over for ``AGAIN`` seconds.
 
-Two pushes are at least ``SPACING`` seconds apart, whatever the machines do; what is due by then shares one
-push (its text names no machine). A failed one is tried again after ``RETRY``. A push whose answer got lost
-is tried again too: rather twice than never.
+After a push that worked the next one waits ``SPACING`` seconds, whatever the machines do; what is due by then
+shares one push (its text names no machine). A failed one is tried again after ``RETRY``, never later than
+``SPACING``: a trouble that falls due meanwhile waits no longer than after a push that worked. One that may have
+arrived (``ntfy.NotSent.unsure``: its answer got lost or came too late) is tried again too, ``UNSURE`` times in all
+for a trouble, and then counts as made: rather twice than never, and never without end. That count is in memory
+only.
 
 **What leaves** is ``ntfy.TEXT`` and the address of this hub's Machines page, nothing else.
 
@@ -58,7 +61,8 @@ log = logging.getLogger("panescope.hub")
 FILE = "pushes.json"
 FORMAT = 1
 LONG, LEAST, QUIET, AGAIN, SPACING = 300.0, 60.0, 330.0, 600.0, 300.0
-RETRY = (60.0, 120.0, 240.0, 480.0, 900.0)
+RETRY = (60.0, 120.0, 240.0, SPACING)
+UNSURE = 2
 STORE_AGAIN = 60.0
 STOP_WAIT = 3.0            # a push on its way when the hub stops: so long for its answer, so that it is stored
 KINDS = ("failing", "critical")
@@ -85,12 +89,12 @@ def _parse(raw: bytes) -> tuple[dict[str, set[str]], dict[str, dict]]:
     return sent, mutes
 
 
-async def _in_thread(fn: Callable[[], None]) -> str | None:
+async def _in_thread(fn: Callable[[], None]) -> ntfy.NotSent | None:
     """Run ``fn`` in a thread of its own that never holds up the exit; None, or why it failed."""
     loop = asyncio.get_running_loop()
     done: asyncio.Future = loop.create_future()
 
-    def tell(why: str | None) -> None:
+    def tell(why: ntfy.NotSent | None) -> None:
         if not done.done():
             done.set_result(why)
 
@@ -99,9 +103,9 @@ async def _in_thread(fn: Callable[[], None]) -> str | None:
         try:
             fn()
         except ntfy.NotSent as e:
-            why = str(e)
+            why = e
         except BaseException as e:  # noqa: BLE001 - only its kind is told
-            why = type(e).__name__
+            why = ntfy.NotSent(type(e).__name__)
         with contextlib.suppress(RuntimeError):             # the loop is closed: nobody is left to tell
             loop.call_soon_threadsafe(tell, why)
 
@@ -122,6 +126,7 @@ class Pushes:
         self.started: float | None = None
         self.next = self.store_at = 0.0            # no push, no try to store before (the collector's clock)
         self.tries = 0
+        self.unsure: dict[tuple[str, str], int] = {}       # (id, kind): pushes for it that may have arrived
         self.task: asyncio.Task | None = None      # one push, or one try to store, at a time
         self.writing = asyncio.Lock()
 
@@ -218,8 +223,11 @@ class Pushes:
         due, known = [], set()
         for m, kind, e in self.collector.troubles():
             known.add(m.id)
+            over = e.fine is not None and now - e.fine >= AGAIN
+            if over:
+                self.unsure.pop((m.id, kind), None)
             if kind in self.sent.get(m.id, ()):
-                if e.fine is not None and now - e.fine >= AGAIN:
+                if over:
                     self.sent[m.id].discard(kind)
                     self.dirty = True
             elif self.due(e, now) and self.mute_of(m) is None:
@@ -229,6 +237,7 @@ class Pushes:
                 for gone in held.keys() - known:
                     del held[gone]
                     self.dirty = True
+            self.unsure = {k: n for k, n in self.unsure.items() if k[0] in known}
         if self.task is not None and not self.task.done():
             return
         if due and now >= self.next and now - self.started >= QUIET:
@@ -238,16 +247,30 @@ class Pushes:
 
     async def _push(self, due: list[tuple[Machine, str]]) -> None:
         why = await _in_thread(partial(self.send, self.server, self.topic_file, self.link, self.tries))
-        now = self.collector.clock()
+        now, made = self.collector.clock(), due
         if why is not None:
+            if why.unsure:
+                for m, kind in due:
+                    self.unsure[m.id, kind] = self.unsure.get((m.id, kind), 0) + 1
+            made = [(m, kind) for m, kind in due if self.unsure.get((m.id, kind), 0) >= UNSURE]
+        if len(made) == len(due):
+            self.tries, self.next = 0, now + SPACING
+        else:
             wait = RETRY[min(self.tries, len(RETRY) - 1)]
             self.tries, self.next = self.tries + 1, now + wait
-            log.warning("hub: a push was not sent: %s; the next try in %d s", why, wait)
+            log.warning("hub: a push was not sent%s: %s; the next try in %d s",
+                        ", or its answer got lost" if why.unsure else "", why, wait)
+        if not made:
             return
-        self.tries, self.next = 0, now + SPACING
-        for m, kind in due:
+        for m, kind in made:
             self.sent.setdefault(m.id, set()).add(kind)
-        log.info("hub: a push was sent for %s", ", ".join(f"{m.name} ({kind})" for m, kind in due))
+            self.unsure.pop((m.id, kind), None)
+        names = ", ".join(f"{m.name} ({kind})" for m, kind in made)
+        if why is None:
+            log.info("hub: a push was sent for %s", names)
+        else:
+            log.warning("hub: a push for %s was sent %d times without an answer (%s): it is not sent again",
+                        names, UNSURE, why)
         await self.store()
 
     async def stop(self) -> None:

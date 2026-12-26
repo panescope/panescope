@@ -57,7 +57,11 @@ Said on a link where the machine gave a good answer before, that is a ``bad-answ
 ``no-answer``, ``bad-answer``, a link replaced before it answered) and that it has a critical alarm. A trouble
 keeps its start through short good moments and is over after ``OVER`` seconds without it (``Episode``), so a
 machine that flaps does not start from zero each time. A summary that cannot tell the alarms ends no alarm:
-only one that counts zero does. Alarms muted on the machine are not counted.
+only one that counts zero does. An alarm that was critical when its source stopped answering goes on, with every
+summary that cannot tell, until the source counts zero again. If it never comes back, that is one trouble that
+does not end (one push), until the machine joins again or the hub restarts, which starts from "nobody can tell".
+While the machine itself gives no summary, no time is counted for the alarm. Alarms muted on the machine are not
+counted.
 """
 from __future__ import annotations
 
@@ -168,6 +172,11 @@ class Episode:
         if self.run is not None:
             self._before += now - self.run
             self.run = None
+
+    @property
+    def held(self) -> bool:
+        """Trouble is the last thing that was known."""
+        return self.since is not None and self.fine is None
 
     def lasted(self, now: float) -> float:
         """Seconds of trouble since ``since``, without the good moments between."""
@@ -316,12 +325,12 @@ class Collector:
         else:
             m.failing.bad(now)
         critical = answer["alarms"]["critical"] if answer is not None else None
-        if critical is None:
-            m.critical.unknown(now)
-        elif critical == 0:
+        if critical == 0:
             m.critical.good(now)
+        elif critical is not None or (answer is not None and m.critical.held):
+            m.critical.bad(now)                    # an alarm whose source went silent is still there
         else:
-            m.critical.bad(now)
+            m.critical.unknown(now)
 
     async def _outcome(self, m: Machine, q: Question) -> tuple[str, dict | None, str]:
         try:

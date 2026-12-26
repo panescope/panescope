@@ -7,8 +7,10 @@ read from its file at every push, a regular file only this user can read, and is
 
 The server's addresses are tried one after the other while none has taken the request: one that accepts a
 connection and then stalls costs ``EACH`` seconds, not the push. Once a request went out whole, no other
-address gets it in the same call, so one call never makes two pushes. A redirect is a failure: the request
-never goes to another host. Proxy settings of the environment are not used.
+address gets it in the same call, so one call never makes two pushes. When it went out whole and nothing says
+that it was refused (no answer in time, none that is HTTP, or a status of ``MAYBE``), ``NotSent.unsure`` is
+true: the phone may have the push. A redirect is a failure: the request never goes to another host. Proxy
+settings of the environment are not used.
 """
 from __future__ import annotations
 
@@ -24,12 +26,17 @@ from urllib.parse import urlsplit
 TEXT = "A machine needs a look"
 DEADLINE = 12.0
 EACH = 3.0                # for one address to connect, and again for its TLS handshake
+MAYBE = frozenset({500, 504})    # may come after the push was made: a server that could not store it, a proxy that gave up
 _TOPIC = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _STATUS = re.compile(rb"HTTP/1\.[01] ([0-9]{3})[ \r]")
 
 
 class NotSent(Exception):
-    """No push was made as far as we know; the text holds nothing secret."""
+    """No push was made as far as we know (``unsure``: it may have been); the text holds nothing secret."""
+
+    def __init__(self, why: str, unsure: bool = False) -> None:
+        super().__init__(why)
+        self.unsure = unsure
 
 
 def read_topic(path: str) -> str:
@@ -106,11 +113,16 @@ def _send(server: str, topic_file: str, link: str | None, turn: int) -> None:
             conn.request("POST", f"/{topic}", TEXT.encode(), {
                 "Content-Type": "text/plain; charset=utf-8", "User-Agent": "panescope", "Connection": "close",
                 **({"Click": link} if link else {})})
-            status = _status(sock, end)
+            try:
+                status = _status(sock, end)
+            except NotSent as e:
+                raise NotSent(str(e), unsure=True) from None
+            except OSError as e:
+                raise NotSent(type(e).__name__, unsure=True) from None
         finally:
             conn.close()
         if not 200 <= status < 300:
-            raise NotSent(f"HTTP {status}")
+            raise NotSent(f"HTTP {status}", unsure=status in MAYBE)
         return
     raise why
 

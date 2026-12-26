@@ -797,9 +797,9 @@ def test_since_when_a_machine_is_in_trouble(hub):
             assert await after(20) == (None, 1020)
             assert await after(20) == (None, 1020)                    # its first time, however often it is seen
             a.says[SUMMARY] = critical(0, "no-answer")                # nobody can tell: it is not over
-            assert await after(20) == (None, 1020)
+            assert await after(20) == (None, 1020) and w.box.critical.run == 1020
             a.says[SUMMARY] = {"x": 1}
-            assert await after(20) == (1080, 1020)
+            assert await after(20) == (1080, 1020) and w.box.critical.run is None     # no summary: no time for the alarm
             assert await after(20) == (1080, 1020) and w.row["failing_for"] == 20
         assert await after(20) == (1080, 1020)                        # offline now: the same trouble goes on
         assert w.row["failing_for"] == 40
@@ -811,6 +811,73 @@ def test_since_when_a_machine_is_in_trouble(hub):
             assert await after(20) == (1080, 1020) and w.row["failing_for"] is None     # fine now, not over yet
             assert await after(collector.OVER - 1) == (1080, 1020)
             assert await after(1 + collector.FAST) == (None, None)
+    run(go())
+
+
+@pytest.mark.parametrize("silent", ["none", "no-answer"])
+def test_an_alarm_whose_source_went_silent_goes_on_until_it_counts_zero(hub, silent):
+    w = Watched(hub)
+    a, after = w.a, w.after
+
+    async def go():
+        async with w.linked():
+            a.says[SUMMARY] = critical(0, silent)
+            await after(0)
+            assert w.box.critical.run is None                         # nothing was known: silence is no alarm
+            a.says[SUMMARY] = critical(1)
+            assert await after(20) == (None, 1020)
+            a.says[SUMMARY] = critical(0, silent)
+            await after(600)
+            assert w.box.critical.run == 1020 and w.box.critical.lasted(w.clock()) == 600
+        await after(20)                                               # offline: not counted
+        assert w.box.critical.run is None and w.box.critical.since == 1020
+        async with w.back():
+            await after(20)
+            assert w.box.critical.run == w.clock()                    # back, its source still silent: it goes on
+            a.says[SUMMARY] = critical(0)
+            await after(20)
+            assert w.box.critical.run is None and w.box.critical.fine == w.clock()
+            a.says[SUMMARY] = critical(0, silent)
+            await after(20)
+            assert w.box.critical.run is None                         # it ended before the source went silent
+    run(go())
+
+
+def test_a_list_that_cannot_be_read_marks_the_machines_offline_whose_link_is_gone(hub, monkeypatch):
+    w = Watched(hub)
+
+    def broken():
+        raise OSError("odd")
+
+    async def go():
+        async with w.linked():
+            await w.after(0)
+            with monkeypatch.context() as mp:
+                mp.setattr(hub.state.hub.store, "machines", broken)
+                with pytest.raises(OSError):
+                    await w.c.sync()
+                assert w.box.link == "ok" and w.box.on is not None and w.box.summary.answer is not None
+                online = hub.state.hub.registry._online.pop("box")
+                with pytest.raises(OSError):
+                    await w.c.sync()
+                assert w.box.link == "offline" and w.box.on is None and w.box.summary.answer is None
+                assert w.box.failing.run == w.clock()
+                hub.state.hub.registry._online["box"] = online
+    run(go())
+
+
+def test_an_older_release_on_a_new_link_is_no_bad_answer(hub):
+    w = Watched(hub)
+
+    async def go():
+        async with w.linked():
+            await w.after(0)
+            assert w.row["state"] == "ok"
+        await w.after(20)
+        w.a.says[SUMMARY] = lie({"detail": "no such route"}, status=403)
+        async with w.back():
+            await w.after(20)
+            assert w.row["state"] == "update" and w.box.failing.run is None
     run(go())
 
 
