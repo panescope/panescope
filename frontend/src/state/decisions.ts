@@ -30,12 +30,17 @@ export function freshOpen(seen: Set<string> | null, list: DecisionSummary[]): { 
 export const decisionKey = (machine: string | null, id: string): string => `${machineBase(machine)}/${id}`;
 const keyOfEntry = (e: OpenEntry) => decisionKey(e.self ? null : e.stored_on, e.id);
 
-/** What to show after a new answer of the hub: while a machine is being asked again its entries stay, so a
- * comment being written is not lost and the count does not jump; what was answered here (`gone`) never
- * comes back. */
-export function mergeAll(prev: AllDecisions | null, next: AllDecisions, gone: ReadonlySet<string>): AllDecisions {
-  const asking = new Set(next.machines.filter((m) => m.state === "asking" && !m.self).map((m) => m.name));
-  const kept = (prev?.entries ?? []).filter((e) => !e.self && asking.has(e.stored_on));
+/** The row of the machine that stores an entry. */
+export const rowOfEntry = (all: AllDecisions, e: OpenEntry) => all.machines.find((m) => m.self === e.self && (e.self || m.name === e.stored_on));
+
+/** What to show after a new answer of the hub: while a machine is being asked again its entries stay, so the
+ * count does not jump; an entry somebody writes an objection to (`held`) stays for as long as its machine
+ * does not answer, so the text is not lost; what was answered here (`gone`) never comes back. */
+export function mergeAll(prev: AllDecisions | null, next: AllDecisions, gone: ReadonlySet<string>, held: { has(key: string): boolean } = new Set()): AllDecisions {
+  const kept = (prev?.entries ?? []).filter((e) => {
+    const state = rowOfEntry(next, e)?.state;
+    return (state === "asking" && !e.self) || (state !== undefined && state !== "ok" && held.has(keyOfEntry(e)));
+  });
   const entries = [...next.entries, ...kept].filter((e) => !gone.has(keyOfEntry(e)));
   if (kept.length) entries.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)); // newest first, as the hub sorts
   return { machines: next.machines, entries };
@@ -114,6 +119,7 @@ let seen: Set<string> | null = null;
 let seenAll = new Map<string, Set<string>>();
 let combined = false;
 const gone = new Set<string>();
+const held = new Map<string, number>(); // how many cards write to an entry
 let seq = 0;
 const subs = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -149,7 +155,7 @@ function notify(fresh: Pick<DecisionSummary, "id" | "question">[], on: string | 
 async function refreshAll(n: number): Promise<void> {
   const got = await overviewApi.decisions();
   if (n !== seq) return;
-  const all = mergeAll(snap.all, got, gone);
+  const all = mergeAll(snap.all, got, gone, held);
   const r = freshAll(seenAll, all);
   seenAll = r.seen;
   set({ open: countAll(all), error: null, all });
@@ -189,6 +195,17 @@ export function settled(machine: string | null, id: string): void {
     set({ ...snap, all, open: countAll(all) });
   }
   void refreshDecisions();
+}
+
+/** An objection to this entry is being written; returns the end of it. */
+export function holdEntry(machine: string | null, id: string): () => void {
+  const key = decisionKey(machine, id);
+  held.set(key, (held.get(key) ?? 0) + 1);
+  return () => {
+    const n = held.get(key)! - 1;
+    if (n > 0) held.set(key, n);
+    else held.delete(key);
+  };
 }
 
 /** Start polling (refcounted); returns the stop function. `all`: everyone's open decisions (a hub's own pages). */

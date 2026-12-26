@@ -9,7 +9,7 @@ import type { AllDecisions, DecisionsRow, OpenEntry, OpenFlag, OpenQuestion, Row
 import { setTransport, transport, type Transport } from "../../api/transport";
 import { navigate } from "../../router";
 import { Shell, type ShellCtx } from "../../shell";
-import { countAll, freshAll, mergeAll, startDecisionsPoll } from "../../state/decisions";
+import { countAll, freshAll, mergeAll, refreshDecisions, startDecisionsPoll } from "../../state/decisions";
 import DecisionsView from "./DecisionsView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,6 +50,16 @@ describe("the list in memory", () => {
     const gone = new Set([`/m/b/${ID}`]);
     expect(mergeAll(before, all([mrow("a"), mrow("b", "asking")], [ask("a")]), gone).entries.map((e) => e.stored_on)).toEqual(["a"]);
     expect(mergeAll(null, before, gone).entries.map((e) => e.stored_on)).toEqual(["a"]); // the same id on "a" stays
+  });
+
+  it("keeps the entry somebody writes to while its machine does not answer, and only that one", () => {
+    const before = all([mrow("a"), mrow("b")], [ask("a"), flag("b", "f1"), flag("b", "f2")]);
+    const held = new Set(["/m/b/f1", `/m/a/${ID}`]);
+    const ids = (next: AllDecisions, gone: string[] = []) => mergeAll(before, next, new Set(gone), held).entries.map((e) => e.key);
+    for (const state of ["offline", "no-answer", "bad-answer", "update-needed"] as const) expect(ids(all([mrow("a"), mrow("b", state)], []))).toEqual(["/m/b/f1"]);
+    expect(ids(all([mrow("a"), mrow("b", "offline")], []), ["/m/b/f1"])).toEqual([]); // sent meanwhile
+    expect(ids(all([mrow("a"), mrow("b")], []))).toEqual([]); // the machine says it is no longer open
+    expect(ids(all([mrow("a")], []))).toEqual([]); // no machine of the hub any more
   });
 
   it("each machine's first list is its baseline, however late it comes", () => {
@@ -170,6 +180,38 @@ describe("the page", () => {
     expect([...host.querySelectorAll("[data-stored-on]")].map((e) => e.textContent)).toEqual(["on box"]); // though the hub still lists both
   });
 
+  it("an objection being typed outlives a machine that stops answering, and can be sent once it is back", async () => {
+    const [f1, f2] = ["20261225-160000-0000a1", "20261225-160000-0000a2"];
+    const up = { machines: [mrow("hubbox", "ok", { self: true }), mrow("lab")], entries: [flag("lab", f1), flag("lab", f2)] };
+    await show("/decisions", up);
+    const first = () => host.querySelector<HTMLElement>("[data-flag]")!;
+    act(() => [...first().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    const area = first().querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "please do not");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    for (const state of ["no-answer", "offline"] as const) {
+      list = { machines: [mrow("hubbox", "ok", { self: true }), mrow("lab", state)], entries: [] };
+      await act(async () => refreshDecisions());
+      expect(host.querySelectorAll("[data-flag]")).toHaveLength(1);
+      expect(host.querySelector("textarea")).toBe(area);
+      expect(area.value).toBe("please do not");
+      expect(host.querySelector("[data-away]")!.textContent).toMatch(/^lab is not answering now: /);
+    }
+    list = up;
+    await act(async () => refreshDecisions());
+    expect(host.querySelector("[data-away]")).toBeNull();
+    expect(host.querySelectorAll("[data-flag]")).toHaveLength(2);
+    expect(host.querySelector("textarea")!.value).toBe("please do not");
+    // given up while the machine is away: the card goes
+    list = { machines: [mrow("hubbox", "ok", { self: true }), mrow("lab", "offline")], entries: [] };
+    await act(async () => refreshDecisions());
+    act(() => button("Cancel").click());
+    await act(async () => refreshDecisions());
+    expect(host.querySelector("[data-flag]")).toBeNull();
+  });
+
   it("names the machines whose entries are missing, and says when a list was cut", async () => {
     await show("/decisions", {
       machines: [mrow("hubbox", "ok", { self: true }), mrow("lab", "ok", { more: 7 }), mrow("cold", "offline"), mrow("slow", "no-answer"), mrow("liar", "bad-answer"), mrow("old", "update-needed", { version: EVIL }), mrow("older", "update")],
@@ -218,6 +260,30 @@ describe("the page", () => {
     await show(`/decisions?on=..%2F..&id=${ID}`, { machines: [mrow("hubbox", "ok", { self: true })], entries: [] });
     expect(host.textContent).toContain("This address names no machine.");
     expect(gets.every((g) => g === "/api/machines/decisions")).toBe(true);
+  });
+
+  it("a link to a machine that is gone shows and answers nothing, though the hub has a decision of that id", async () => {
+    details[`/api/decisions/${ID}`] = full({ question: "The hub's own" });
+    const others = [MACHINES, { hub: true, machines: [MACHINES.machines[0]!] }, { hub: false, machines: [] }];
+    for (const machines of others) {
+      await show(`/decisions?on=prdt&id=${ID}`, { machines: [mrow("hubbox", "ok", { self: true })], entries: [] }, { ...shell, machines } as ShellCtx);
+      expect(host.querySelector("[data-no-machine=prdt]")!.textContent).toContain("no such machine here");
+      expect(host.textContent).not.toContain("The hub's own");
+      expect(host.querySelector("button")).toBeNull();
+      stop();
+    }
+    expect(gets.filter((g) => g.includes(ID))).toEqual([]);
+  });
+
+  it("a label that turns the direction of text does not reach the words around it", async () => {
+    const label = "Yes\u2069\u202e";
+    details[`/m/lab/api/decisions/${ID}`] = full({ options: [{ key: "a", label, pluses: [], minuses: [] }, { key: "b", label: "No", pluses: [], minuses: [] }] });
+    await show(`/decisions?on=lab&id=${ID}`, { machines: [mrow("hubbox", "ok", { self: true }), mrow("lab")], entries: [] });
+    await vi.waitFor(() => expect(button(label)).toBeDefined());
+    await act(async () => button(label).click());
+    const sentence = host.querySelector("[data-goes-to]")!.parentElement!;
+    expect(sentence.querySelector("bdi")!.textContent).toBe("Yes");
+    expect(sentence.textContent).toMatch(/^Your answer: Yes, without a comment\. It goes to lab and counts on that machine only\. It cannot be changed here afterwards\.$/);
   });
 
   it("an instance that is no hub, or has no machine yet, has the page it always had", async () => {

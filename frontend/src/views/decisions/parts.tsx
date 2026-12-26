@@ -1,10 +1,11 @@
 // What the Decisions page of one machine and the hub's page of all machines both show: marks, where an entry
 // comes from, and a flag with its objection. Every text is an agent's, so it is a React text node, never HTML.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Bell, Bot } from "lucide-react";
 import { errorText } from "../../api/client";
 import { COMMENT_MAX, decisionsApi, machineAnswer, type DecisionStatus, type Flag, type FlagStatus, type FlagSummary } from "../../api/decisions";
-import { commentError, expiresText, FLAG_STATUS_TEXT, formatWhen, notifyPermission, STATUS_TEXT } from "../../state/decisions";
+import { Said } from "../../components/Said";
+import { commentError, expiresText, FLAG_STATUS_TEXT, formatWhen, holdEntry, notifyPermission, STATUS_TEXT } from "../../state/decisions";
 import { useInstance } from "../../state/instance";
 import { folderText } from "./folderTree";
 
@@ -58,7 +59,7 @@ export function Folder({ folder, machine, target }: { folder?: string | null; ma
     <>
       {target ? <StoredOn target={target} poster={machine} /> : <MachineName machine={machine} />}
       <span className="font-mono" title={folder ?? undefined} data-folder>
-        {folderText(folder, machine || target?.machine ? null : home)}
+        <Said>{folderText(folder, machine || target?.machine ? null : home)}</Said>
       </span>
     </>
   );
@@ -82,7 +83,11 @@ export function StoredOn({ target, poster }: { target: Target; poster?: string |
         on {target.name}
         {target.machine === null && " (this hub)"}
       </span>
-      {poster && <span data-posted-by>{`${target.name} says: posted by ${poster} · `}</span>}
+      {poster && (
+        <span data-posted-by>
+          {target.name} says: posted by <Said>{poster}</Said> ·{" "}
+        </span>
+      )}
     </>
   );
 }
@@ -123,13 +128,17 @@ export function NotifyOffer() {
 
 export type FlagView = Omit<FlagSummary, "objection"> & { objection: { identity: string; at: string; comment?: string; scope?: "decisions" } | null };
 
-export function FlagCard({ f, now, onChange, target }: { f: FlagView; now: number; onChange: (next?: Flag) => void; target?: Target }) {
+/** `away`: its machine does not answer now, in words; the card is there for the text typed into it. */
+export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagView; now: number; onChange: (next?: Flag) => void; target?: Target; away?: string | null }) {
   const [writing, setWriting] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const cErr = commentError(comment, COMMENT_MAX);
+  const on = target?.machine;
+  useEffect(() => (writing && on !== undefined ? holdEntry(on, f.id) : undefined), [writing, on, f.id]);
+  const objector = machineAnswer(f.objection);
   const confirm = async () => {
     setBusy(true);
     setErr(null);
@@ -149,17 +158,25 @@ export function FlagCard({ f, now, onChange, target }: { f: FlagView; now: numbe
     <article className={card + " space-y-1.5 p-3"} data-flag={f.status}>
       <div className="flex items-start gap-2">
         <span className={"shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold " + FLAG_CLS[f.status]}>{FLAG_STATUS_TEXT[f.status]}</span>
-        <MachineMark who={machineAnswer(f.objection)} what="objection" />
+        <MachineMark who={objector} what="objection" />
         <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm font-medium">{f.chosen}</span>
       </div>
       <p className="whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-300">{f.why}</p>
       <p className={muted + " break-words"}>
-        <Folder folder={f.folder} machine={f.machine} target={target} /> · {f.asked_by.phase} · {f.asked_by.step} · {formatWhen(f.created, now)}
+        <Folder folder={f.folder} machine={f.machine} target={target} /> · <Said>{f.asked_by.phase}</Said> · <Said>{f.asked_by.step}</Said> · <Said>{formatWhen(f.created, now)}</Said>
         {f.status === "open" && ` · ${expiresText(f.expires, now)}`}
         {f.status === "objected" && f.objection &&
-          (machineAnswer(f.objection)
-            ? ` · the machine ${machineAnswer(f.objection)} objected ${formatWhen(f.objection.at, now)}, not you`
-            : ` · you objected ${formatWhen(f.objection.at, now)}, as ${f.objection.identity}`)}
+          (objector ? (
+            <>
+              {" "}
+              · the machine <Said>{objector}</Said> objected <Said>{formatWhen(f.objection.at, now)}</Said>, not you
+            </>
+          ) : (
+            <>
+              {" "}
+              · you objected <Said>{formatWhen(f.objection.at, now)}</Said>, as <Said>{f.objection.identity}</Said>
+            </>
+          ))}
       </p>
       {f.objection?.comment && <p className="whitespace-pre-wrap break-words rounded bg-rose-50 p-2 text-sm dark:bg-rose-950/40">{f.objection.comment}</p>}
       {f.status === "unverified" && <p className="text-xs text-amber-800 dark:text-amber-200" data-unverified>An objection is on file, but the panel could not confirm it against its audit log, so it does not count.</p>}
@@ -176,6 +193,11 @@ export function FlagCard({ f, now, onChange, target }: { f: FlagView; now: numbe
             <textarea className="input min-h-[4rem] w-full" value={comment} onChange={(e) => setComment(e.target.value)} disabled={busy} />
           </label>
           {cErr && <p className="text-xs text-red-600 dark:text-red-400">{cErr}</p>}
+          {away && (
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-300" role="status" data-away>
+              {away}
+            </p>
+          )}
           {!confirming ? (
             <div className="flex flex-wrap gap-2">
               <button className="btn-primary" onClick={() => setConfirming(true)} disabled={!!cErr}>

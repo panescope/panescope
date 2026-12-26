@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, Bot, Check, ChevronRight, RefreshCw } from "lucide-react";
 import { COMMENT_MAX, decisionsApi, isFlag, machineAnswer, type Decision, type DecisionList, type Flag, type FlagSummary } from "../../api/decisions";
 import { errorText } from "../../api/client";
+import { Said } from "../../components/Said";
 import { useTicker } from "../../hooks/useTabVisible";
 import { linkClick, qget, stickyQuery, useSearch, withQuery } from "../../router";
 import { isMachineName, page, pageMachine } from "../../api/address";
@@ -114,11 +115,27 @@ export default function DecisionsView() {
   const all = pageMachine() === null && showPicker(machines);
   const on = qget(search, "on");
   const only = qget(search, "only") === "hub";
+  const elsewhere = !!id && on !== null && on !== pageMachine(); // a link to another machine's decision
   let body: React.ReactNode;
-  if (!all) {
-    // A link to another machine's decision while the hub's machines are still unknown: wait, ask nobody.
-    const wait = id && on && machines === null && pageMachine() === null;
-    body = wait ? <div className="py-20 text-center text-sm text-slate-500">Loading…</div> : id ? <DecisionPage key={id} id={id} /> : <DecisionsList />;
+  if (elsewhere && !isMachineName(on)) {
+    body = <div className="py-20 text-center text-sm text-slate-500">This address names no machine.</div>;
+  } else if (elsewhere && pageMachine() === null && machines === null) {
+    body = <div className="py-20 text-center text-sm text-slate-500">Loading…</div>; // the machines are not known yet: ask nobody
+  } else if (elsewhere && (pageMachine() !== null || !machineRows(machines).some((m) => !m.self && m.name === on))) {
+    // Never this instance's own decision of that id: an answer to it would go to the wrong machine.
+    const back = hrefOf(search, null);
+    body = (
+      <div className="space-y-2 py-20 text-center text-sm text-slate-500" role="alert" data-no-machine={on}>
+        <p>
+          This link is for a decision on <span className="font-mono">{on}</span>, and there is no such machine here now. It cannot be shown or answered.
+        </p>
+        <a href={back} onClick={(e) => linkClick(e, back)} className="text-sky-700 hover:underline dark:text-sky-400">
+          All decisions
+        </a>
+      </div>
+    );
+  } else if (!all) {
+    body = id ? <DecisionPage key={id} id={id} /> : <DecisionsList />;
   } else if (!id) {
     body = (
       <>
@@ -126,8 +143,6 @@ export default function DecisionsView() {
         {only ? <DecisionsList only /> : <AllDecisionsList />}
       </>
     );
-  } else if (on !== null && !isMachineName(on)) {
-    body = <div className="py-20 text-center text-sm text-slate-500">This address names no machine.</div>;
   } else {
     const name = on ?? machineRows(machines).find((m) => m.self)?.name ?? "this hub";
     body = <DecisionPage key={decisionKey(on, id)} id={id} at={{ machine: on, name }} only={only} />;
@@ -221,8 +236,13 @@ function DecisionsList({ only = false }: { only?: boolean }) {
                     <span className={"min-w-0 flex-1 break-words text-sm " + (d.status === "open" ? "font-semibold" : "")}>{d.question}</span>
                   </div>
                   <p className={muted + " mt-1 break-words"}>
-                    <Folder folder={d.folder} machine={d.machine} /> · {d.asked_by.phase} · {d.asked_by.step} · {formatWhen(d.created, now)}
-                    {d.status === "answered" && d.answer && ` · answered “${d.answer.label ?? d.answer.option}” by ${bot ? `the machine ${bot}, not you` : d.answer.identity}`}
+                    <Folder folder={d.folder} machine={d.machine} /> · <Said>{d.asked_by.phase}</Said> · <Said>{d.asked_by.step}</Said> · {formatWhen(d.created, now)}
+                    {d.status === "answered" && d.answer && (
+                      <>
+                        {" "}
+                        · answered “<Said>{d.answer.label ?? d.answer.option}</Said>” by <By who={d.answer.identity} bot={bot} />
+                      </>
+                    )}
                   </p>
                 </a>
               );
@@ -287,7 +307,17 @@ function Points({ items, sign, cls }: { items: string[]; sign: string; cls: stri
   );
 }
 
-function Text({ label, text }: { label: string; text: string }) {
+/** Who answered: "the machine X, not you", or the identity. */
+const By = ({ who, bot }: { who: string; bot: string | null }) =>
+  bot ? (
+    <>
+      the machine <Said>{bot}</Said>, not you
+    </>
+  ) : (
+    <Said>{who}</Said>
+  );
+
+function Text({ label, text }: { label: React.ReactNode; text: string }) {
   if (!text.trim()) return null;
   return (
     <section>
@@ -376,7 +406,7 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
             <RiskMark kind={d.kind} />
             <MachineMark who={bot} />
             <p className={muted + " min-w-0 flex-1 break-words"}>
-              <Folder folder={d.folder} machine={d.machine} target={target} /> · {d.asked_by.phase} · {d.asked_by.step} · {formatWhen(d.created, now)}
+              <Folder folder={d.folder} machine={d.machine} target={target} /> · <Said>{d.asked_by.phase}</Said> · <Said>{d.asked_by.step}</Said> · {formatWhen(d.created, now)}
             </p>
           </div>
           <h2 className="mt-2 whitespace-pre-wrap break-words text-base font-semibold">{d.question}</h2>
@@ -402,10 +432,10 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
                     <span className="min-w-0 break-words font-medium">{o.label}</span>
                     {rec && <span className="rounded bg-sky-600 px-1.5 text-[11px] font-semibold text-white">Recommended</span>}
                     {chosen && confirmed && !bot && <span className="rounded bg-emerald-600 px-1.5 text-[11px] font-semibold text-white">Your answer</span>}
-                    {chosen && confirmed && bot && <span className="rounded bg-violet-600 px-1.5 text-[11px] font-semibold text-white">{`${bot}'s answer`}</span>}
+                    {chosen && confirmed && bot && <span className="rounded bg-violet-600 px-1.5 text-[11px] font-semibold text-white"><Said>{bot}</Said>'s answer</span>}
                     {chosen && !confirmed && (
                       <span className="rounded bg-amber-500 px-1.5 text-[11px] font-semibold text-white" data-unconfirmed-choice>
-                        {bot ? `${bot}'s answer, not confirmed` : "On file, not confirmed"}
+                        {bot ? <><Said>{bot}</Said>'s answer, not confirmed</> : "On file, not confirmed"}
                       </span>
                     )}
                   </div>
@@ -416,7 +446,7 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
             })}
           </div>
         </section>
-        <Text label={`Why “${labelOf(d.recommendation)}” is recommended`} text={d.why} />
+        <Text label={<>Why “<Said>{labelOf(d.recommendation)}</Said>” is recommended</>} text={d.why} />
         <Text label="Why you might choose otherwise" text={d.why_otherwise} />
 
         {d.status === "answered" && d.answer && bot && (
@@ -424,7 +454,7 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
             <p className="flex items-start gap-1.5 font-medium">
               <Bot size={16} className="mt-0.5 shrink-0 text-violet-600" />
               <span className="min-w-0 break-words">
-                Answered by the machine {bot}, not by you: {d.answer.label ?? labelOf(d.answer.option)} · {formatWhen(d.answer.at, now)}
+                Answered by the machine <Said>{bot}</Said>, not by you: <Said>{d.answer.label ?? labelOf(d.answer.option)}</Said> · {formatWhen(d.answer.at, now)}
               </span>
             </p>
             <p className="mt-1">An agent answered with that machine's decisions certificate; you did not answer this.</p>
@@ -436,7 +466,7 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
             <p className="flex items-start gap-1.5 font-medium">
               <Check size={16} className="mt-0.5 shrink-0 text-emerald-600" />
               <span className="min-w-0 break-words">
-                Answered: {d.answer.label ?? labelOf(d.answer.option)} · by {d.answer.identity} · {formatWhen(d.answer.at, now)}
+                Answered: <Said>{d.answer.label ?? labelOf(d.answer.option)}</Said> · by <Said>{d.answer.identity}</Said> · {formatWhen(d.answer.at, now)}
               </span>
             </p>
             {d.answer.comment && <p className="mt-2 whitespace-pre-wrap break-words">{d.answer.comment}</p>}
@@ -448,9 +478,14 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
               <span className="min-w-0 break-words">
                 An answer is on file, but the panel could not confirm it against its audit log, so it does not count.
-                {d.answer
-                  ? ` It says: ${d.answer.label ?? labelOf(d.answer.option)}, by ${bot ? `the machine ${bot}, not you` : d.answer.identity}, ${formatWhen(d.answer.at, now)}.`
-                  : " The answer file cannot be read."}
+                {d.answer ? (
+                  <>
+                    {" "}
+                    It says: <Said>{d.answer.label ?? labelOf(d.answer.option)}</Said>, by <By who={d.answer.identity} bot={bot} />, <Said>{formatWhen(d.answer.at, now)}</Said>.
+                  </>
+                ) : (
+                  " The answer file cannot be read."
+                )}
               </span>
             </p>
             {d.answer?.comment && <p className="mt-2 whitespace-pre-wrap break-words">{d.answer.comment}</p>}
@@ -480,7 +515,7 @@ function DecisionPage({ id, at, only }: { id: string; at?: Omit<Target, "answera
             ) : (
               <div className="rounded-md border border-sky-400 bg-sky-50 p-3 text-sm dark:border-sky-700 dark:bg-sky-950/40">
                 <p className="break-words">
-                  Your answer: <b>{labelOf(pick)}</b>
+                  Your answer: <b><Said>{labelOf(pick)}</Said></b>
                   {comment.trim() ? ", with your comment." : ", without a comment."} {target && <StoredThere target={target} />}It cannot be changed here afterwards.
                 </p>
                 <div className="mt-2 flex gap-2">

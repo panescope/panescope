@@ -6,9 +6,10 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { page } from "../../api/address";
 import { machineHref, seenText } from "../../api/machines";
 import type { AllDecisions, DecisionsRow, OpenEntry } from "../../api/overview";
+import { Said } from "../../components/Said";
 import { useTabVisible, useTicker } from "../../hooks/useTabVisible";
 import { linkClick, stickyQuery, useSearch, VIEW_PATH, withQuery } from "../../router";
-import { countAll, formatWhen, refreshDecisions, settled, useDecisionCount } from "../../state/decisions";
+import { countAll, formatWhen, refreshDecisions, rowOfEntry, settled, useDecisionCount } from "../../state/decisions";
 import { card, FlagCard, Folder, muted, NotifyOffer, RiskMark, type Target } from "./parts";
 
 const POLL_MS = 10_000;
@@ -37,6 +38,13 @@ export function missingText(m: DecisionsRow, now = Date.now() / 1000): string | 
     default:
       return "its state is not known";
   }
+}
+
+/** On a card kept only for the text in it (`mergeAll`); null while its machine answers or is being asked. */
+function awayText(all: AllDecisions, e: OpenEntry, now: number): string | null {
+  const m = rowOfEntry(all, e);
+  const why = !m || m.state === "asking" ? null : missingText(m, now);
+  return why && `${e.stored_on} is not answering now: ${why}. What you typed stays here and is not sent yet.`;
 }
 
 /** The two lists a hub has: everyone's open entries, or the hub's own with the answered ones. */
@@ -150,7 +158,7 @@ export function AllDecisionsList() {
                       <span className="min-w-0 flex-1 break-words text-sm font-semibold">{e.question}</span>
                     </div>
                     <p className={muted + " mt-1 break-words"}>
-                      <Folder folder={e.folder} machine={e.posted_by} target={targetOf(e)} /> · {e.asked_by.phase} · {e.asked_by.step} · {formatWhen(e.created, now)}
+                      <Folder folder={e.folder} machine={e.posted_by} target={targetOf(e)} /> · <Said>{e.asked_by.phase}</Said> · <Said>{e.asked_by.step}</Said> · {formatWhen(e.created, now)}
                       {!e.answerable && " · cannot be answered through the hub"}
                     </p>
                   </a>
@@ -171,6 +179,7 @@ export function AllDecisionsList() {
                     f={{ ...e, machine: e.posted_by, status: "open", objection: null }}
                     now={now}
                     target={targetOf(e)}
+                    away={awayText(all, e, now / 1000)}
                     onChange={(next) => {
                       if (!next) return void refreshDecisions();
                       setNote(`Your objection is stored on ${e.stored_on}.`);

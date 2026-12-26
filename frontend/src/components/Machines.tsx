@@ -46,7 +46,8 @@ export function useMachines(enabled: boolean): Machines | null {
 }
 
 /** The header's machine picker; `path` is the page path (without a machine) to open on the one picked.
- * `roomy`: the tabs have a row of their own, so on a phone too the name has room. */
+ * `roomy`: the tabs have a row of their own, so on a phone too the name has room: what the title and the
+ * buttons leave of the first row, and a longer name is cut there. */
 export function MachinePicker({ machines, path, roomy = false }: { machines: Machines | null; path: string; roomy?: boolean }) {
   if (!showPicker(machines)) return null;
   const rows = machineRows(machines);
@@ -57,9 +58,10 @@ export function MachinePicker({ machines, path, roomy = false }: { machines: Mac
     <Menu
       label={`Machine: ${label}`}
       align="left"
+      className={roomy ? "min-w-0 flex-1 basis-[4.5rem]" : ""}
       buttonClass={
         "inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 px-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 sm:max-w-[13rem] dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 " +
-        (roomy ? "max-w-[42vw]" : "max-w-[4.5rem] shrink-0")
+        (roomy ? "max-w-full" : "max-w-[4.5rem] shrink-0")
       }
       button={
         <>

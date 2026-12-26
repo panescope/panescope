@@ -26,7 +26,9 @@ function useSummaries(): { got: Got | null; error: string | null; refresh: () =>
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const last = useRef<SummaryRow[] | null>(null);
+  const live = useRef(false); // open and visible: a mute that ends after that must not start the polls again
   const refresh = useCallback(async () => {
+    if (!live.current) return;
     const n = ++seq.current;
     clearTimeout(timer.current);
     try {
@@ -43,8 +45,10 @@ function useSummaries(): { got: Got | null; error: string | null; refresh: () =>
   }, []);
   useEffect(() => {
     if (!visible) return;
+    live.current = true;
     void refresh();
     return () => {
+      live.current = false;
       seq.current++;
       clearTimeout(timer.current);
     };
@@ -187,6 +191,7 @@ function Item({ name, text, bar, short = false }: { name: string; text: string; 
   );
 }
 
+// Rows are keyed by their place: were two GPUs or disks named alike, keys made of the names would leave old rows behind.
 function Numbers({ s }: { s: Summary }) {
   const gpus = s.gpus ?? [];
   const oneName = gpus.every((g) => g.name === gpus[0]!.name);
@@ -203,19 +208,19 @@ function Numbers({ s }: { s: Summary }) {
       </Line>
       <Line label="GPUs" tone={gpus.length ? "ok" : "wait"}>
         {gpusText(s.gpus)}
-        {gpus.slice(0, MAX_GPUS).map((g) => (
-          <Item key={g.index} short={oneName} name={oneName ? `#${g.index}` : `#${g.index} ${g.name}`} text={gpuText(g)} bar={share(g.mem_used, g.mem_total)} />
+        {gpus.slice(0, MAX_GPUS).map((g, i) => (
+          <Item key={i} short={oneName} name={oneName ? `#${g.index}` : `#${g.index} ${g.name}`} text={gpuText(g)} bar={share(g.mem_used, g.mem_total)} />
         ))}
         {gpus.length > MAX_GPUS && <span className={muted}>and {gpus.length - MAX_GPUS} more</span>}
       </Line>
       <Line label="Disks">
         {!s.disks ? "cannot be read now" : s.disks.count > MAX_DISKS ? `${s.disks.count}, the fullest:` : s.disks.count || "none"}
-        {disks.slice(0, MAX_DISKS).map((d) => (
-          <Item key={d.mount} name={d.mount} text={diskText(d, s.ts)} bar={diskShare(d)} />
+        {disks.slice(0, MAX_DISKS).map((d, i) => (
+          <Item key={i} name={d.mount} text={diskText(d, s.ts)} bar={diskShare(d)} />
         ))}
         {!!s.disks?.silent.length && (
           <span className="mt-1 block text-xs text-amber-700 dark:text-amber-300" data-silent>
-            Does not answer: <span className="break-all font-mono">{s.disks.silent.slice(0, 5).join(", ")}</span>
+            Does not answer: <bdi className="break-all font-mono">{s.disks.silent.slice(0, 5).join(", ")}</bdi>
             {s.disks.silent.length > 5 && ` and ${s.disks.silent.length - 5} more`}
           </span>
         )}

@@ -7,6 +7,7 @@ export function Menu({
   children,
   align = "right",
   buttonClass,
+  className = "",
 }: {
   button: React.ReactNode;
   label: string;
@@ -14,6 +15,8 @@ export function Menu({
   align?: "left" | "right";
   /** Replaces the square icon button's classes (a button with text). */
   buttonClass?: string;
+  /** Added to the box around the button. */
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
@@ -34,7 +37,7 @@ export function Menu({
     };
   }, [open]);
   return (
-    <div ref={ref} className="relative" onClick={(e) => e.stopPropagation()}>
+    <div ref={ref} className={"relative " + className} onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
         aria-label={label}

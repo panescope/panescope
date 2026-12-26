@@ -28,6 +28,8 @@ let prev: Transport;
 let rows: SummaryRow[];
 let posts: { path: string; body: unknown }[];
 let postStatus: number;
+let postWait: Promise<void> | null;
+let asked: number;
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/machines");
@@ -36,6 +38,8 @@ beforeEach(() => {
   root = createRoot(host);
   posts = [];
   postStatus = 200;
+  postWait = null;
+  asked = 0;
   prev = transport();
   setTransport({
     ...prev,
@@ -43,8 +47,10 @@ beforeEach(() => {
       const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
       if (init?.method === "POST") {
         posts.push({ path, body: JSON.parse(String(init.body)) });
+        await postWait;
         return json(postStatus, postStatus === 200 ? {} : { detail: "no such machine" });
       }
+      if (path === "/api/machines/summary") asked++;
       return path === "/api/machines/summary" ? json(200, { machines: rows }) : json(404, {});
     },
   } as Transport);
@@ -105,7 +111,42 @@ it("what a machine sends is text, never markup or a link", async () => {
   for (const a of host.querySelectorAll("a")) expect(a.getAttribute("href")).toMatch(/^\/m\/lab\/[a-z]+$/);
 });
 
+it("two GPUs or disks of one name leave no old rows behind when they change places", async () => {
+  const G = 2 ** 30;
+  const gpu = (index: number, util: number) => ({ index, name: "Demo", util, mem_used: 1, mem_total: 2, temp: 3 });
+  const disk = (mount: string, used: number) => ({ mount, total: 10 * G, used: used * G, free: (10 - used) * G, updated: NOW });
+  const turn = (n: number) => {
+    const [gpus, fullest] = [[gpu(1, n), gpu(1, n), gpu(2, n)], [disk("/a", n), disk("/a", n), disk("/b", n)]];
+    return row("lab", "ok", { summary: summary({ gpus: n % 2 ? gpus : gpus.reverse(), disks: { count: 3, fullest: n % 2 ? fullest : fullest.reverse(), silent: [] } }) });
+  };
+  await show([turn(1)]);
+  const size = card("lab").querySelectorAll("*").length;
+  for (const n of [2, 3, 4, 5]) {
+    rows = [turn(n)];
+    await act(async () => host.querySelector<HTMLButtonElement>("[aria-label=Refresh]")!.click());
+    await vi.waitFor(() => expect(card("lab").textContent).toContain(`${10 - n}.0 GiB free`));
+    expect(card("lab").textContent).not.toContain(`${11 - n}.0 GiB free`);
+    expect(card("lab").querySelectorAll("*")).toHaveLength(size);
+  }
+});
+
 describe("muting pushes", () => {
+  it("a mute that ends after the page was left asks for nothing more", async () => {
+    await show([row("lab", "ok", { mute: null })]);
+    let end = () => undefined as void;
+    postWait = new Promise((r) => (end = r));
+    act(() => button(card("lab"), "Mute phone pushes")!.click());
+    await act(async () => button(card("lab"), "1 hour")!.click());
+    expect(posts).toHaveLength(1);
+    act(() => root.render(null));
+    const before = asked;
+    await act(async () => {
+      end();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(asked).toBe(before);
+  });
+
   it("is not there on a hub that does not offer it", async () => {
     await show([row("hubbox", "ok", { self: true }), row("lab", "ok")]);
     expect(host.querySelector("[data-mute]")).toBeNull();
