@@ -130,7 +130,13 @@ export type FlagView = Omit<FlagSummary, "objection"> & { objection: { identity:
 
 /** `away`: its machine does not answer now, in words; the card is there for the text typed into it. */
 export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagView; now: number; onChange: (next?: Flag) => void; target?: Target; away?: string | null }) {
-  const [writing, setWriting] = useState(false);
+  // The hash of the flag the text is being written for; null while nothing is being written. The card is keyed
+  // by machine and id, and a machine can come back with another flag under the same id: the text then belongs
+  // to a flag that is no longer shown, so it is neither sent nor silently carried over.
+  const [writtenFor, setWrittenFor] = useState<string | null>(null);
+  const writing = writtenFor !== null;
+  const changed = writing && writtenFor !== (f.sha256 ?? "");
+  const setWriting = (on: boolean) => setWrittenFor(on ? (f.sha256 ?? "") : null);
   const [confirming, setConfirming] = useState(false);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -143,7 +149,8 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
     setBusy(true);
     setErr(null);
     try {
-      const next = await decisionsApi.object(f.id, comment, f.sha256 || undefined, target?.machine);
+      if (changed) return; // the buttons are disabled; this holds even so
+      const next = await decisionsApi.object(f.id, comment, writtenFor || undefined, target?.machine);
       setWriting(false);
       onChange(next);
     } catch (e) {
@@ -198,9 +205,14 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
               {away}
             </p>
           )}
+          {changed && (
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-300" role="alert" data-flag-changed>
+              This flag changed while you were writing. Your text was written for the earlier one and is not sent. Read the flag again; to object to it as it is now, copy your text, press Cancel, then Object.
+            </p>
+          )}
           {!confirming ? (
             <div className="flex flex-wrap gap-2">
-              <button className="btn-primary" onClick={() => setConfirming(true)} disabled={!!cErr}>
+              <button className="btn-primary" onClick={() => setConfirming(true)} disabled={!!cErr || changed}>
                 Object
               </button>
               <button className="btn" onClick={() => setWriting(false)}>
@@ -213,7 +225,7 @@ export function FlagCard({ f, now, onChange, target, away = null }: { f: FlagVie
                 You object to this flag{comment.trim() ? ", with your comment." : ", without a comment."} {target && <StoredThere target={target} />}It cannot be changed here afterwards.
               </p>
               <div className="mt-2 flex gap-2">
-                <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr}>
+                <button className="btn-primary" onClick={() => void confirm()} disabled={busy || !!cErr || changed}>
                   {busy ? "Saving…" : "Confirm"}
                 </button>
                 <button className="btn" onClick={() => setConfirming(false)} disabled={busy}>

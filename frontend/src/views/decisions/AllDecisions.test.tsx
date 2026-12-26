@@ -212,6 +212,54 @@ describe("the page", () => {
     expect(host.querySelector("[data-flag]")).toBeNull();
   });
 
+  it("text typed for a flag is never sent to another flag that took its id", async () => {
+    const id = "20261225-170000-0000b1";
+    const rows = [mrow("hubbox", "ok", { self: true }), mrow("lab")];
+    await show("/decisions", { machines: rows, entries: [flag("lab", id, { sha256: "1".repeat(64) })] });
+    const card = () => host.querySelector<HTMLElement>("[data-flag]")!;
+    act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    const area = card().querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "for the first flag");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // the machine goes away and comes back with another flag under the same id
+    list = { machines: [rows[0]!, mrow("lab", "offline")], entries: [] };
+    await act(async () => refreshDecisions());
+    list = { machines: rows, entries: [flag("lab", id, { sha256: "2".repeat(64), chosen: "ANOTHER FLAG" })] };
+    await act(async () => refreshDecisions());
+    expect(card().textContent).toContain("ANOTHER FLAG");
+    expect(card().querySelector("[data-flag-changed]")!.textContent).toContain("is not sent");
+    expect(card().querySelector("textarea")!.value).toBe("for the first flag"); // kept, to copy
+    const object = [...card().querySelectorAll("button")].find((b) => b.textContent!.trim() === "Object")!;
+    expect(object.disabled).toBe(true);
+    act(() => object.click());
+    expect(card().querySelector("[data-goes-to]")).toBeNull(); // no confirm step
+    expect(posts).toEqual([]);
+    // starting again is for the flag as it is now
+    act(() => button("Cancel").click());
+    act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    expect(card().querySelector("[data-flag-changed]")).toBeNull();
+    act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    await act(async () => [...card().querySelectorAll("button")].find((b) => b.textContent === "Confirm")!.click());
+    expect(posts).toEqual([{ path: `/m/lab/api/decisions/${id}/object`, body: { comment: "for the first flag", sha256: "2".repeat(64) } }]);
+  });
+
+  it("a flag that changes after the confirm step is open is not objected to with the old text", async () => {
+    const id = "20261225-170000-0000b2";
+    const rows = [mrow("hubbox", "ok", { self: true }), mrow("lab")];
+    await show("/decisions", { machines: rows, entries: [flag("lab", id, { sha256: "1".repeat(64) })] });
+    const card = () => host.querySelector<HTMLElement>("[data-flag]")!;
+    act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    act(() => [...card().querySelectorAll("button")].find((b) => b.textContent === "Object")!.click());
+    list = { machines: rows, entries: [flag("lab", id, { sha256: "2".repeat(64) })] };
+    await act(async () => refreshDecisions());
+    const confirm = [...card().querySelectorAll("button")].find((b) => b.textContent === "Confirm")!;
+    expect(confirm.disabled).toBe(true);
+    await act(async () => confirm.click());
+    expect(posts).toEqual([]);
+  });
+
   it("names the machines whose entries are missing, and says when a list was cut", async () => {
     await show("/decisions", {
       machines: [mrow("hubbox", "ok", { self: true }), mrow("lab", "ok", { more: 7 }), mrow("cold", "offline"), mrow("slow", "no-answer"), mrow("liar", "bad-answer"), mrow("old", "update-needed", { version: EVIL }), mrow("older", "update")],
