@@ -425,14 +425,22 @@ A hub has pages of its own for all its machines:
   Machines whose entries are missing are named.
 
 **Phone pushes** (off by default). A hub can send a push through [ntfy](https://ntfy.sh) when a machine has been
-in trouble for 5 minutes: the hub gets no usable answer from it (offline included), or it has a critical alarm
-that is not muted there (the hub's own alarms count too). The text is always "A machine needs a look", with a link
-to the hub's Machines page; it names no machine.
+in trouble for 5 minutes: it is offline or gives the hub no usable answer, or it reports a critical alarm that is
+not muted there (the hub's own alarms count too). The text is always "A machine needs a look", with a link to the
+hub's Machines page; it names no machine.
 
-- A few quick restarts are no trouble; a machine that keeps flapping is one.
-- One push per trouble, another only after it was over for 10 minutes. (A send whose answer got lost is repeated.)
-- None in the first five and a half minutes after the hub starts. Pushes are at least 5 minutes apart, and what
-  falls due meanwhile shares one. A failed send is tried again, more and more slowly.
+- Not watched: a linked member of another minor version, or one whose build is too old for the card.
+- A critical alarm needs the machine's Netdata. An alarm that was critical when Netdata stopped answering keeps
+  counting until Netdata reports none; a machine whose Netdata never answered gets no alarm push.
+- A few quick restarts are no trouble (under a minute of trouble in all). A trouble is over after 3 minutes
+  without it: a machine that is down for under 5 minutes and up for over 3, again and again, causes no push.
+- One push per trouble, another only after it was over for 10 minutes.
+- None in the first five and a half minutes after the hub starts. After a push that went through, the next one
+  waits 5 minutes, and what falls due meanwhile shares it.
+- A send that the ntfy server refuses, or that does not reach it, is tried again after 1, 2 and 4 minutes, then
+  every 5 minutes. When the server's answer is lost or late, or is 500 or 504, the push may have arrived: it is
+  sent once more and then counts as made, so you may get the same push twice. That count starts again when
+  the hub restarts.
 - A card's "Mute phone pushes" silences one machine for 1 hour, 8 hours, 1 day or until unmuted. The card still
   shows the trouble.
 - Nobody watches the hub: if it is down, no push comes.

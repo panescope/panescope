@@ -297,7 +297,7 @@ programs), set with `sysctl` and kept in `/etc/sysctl.d/`. Panescope does not ch
 A hub ([several machines](../README.md#several-machines-under-one-console)) can push to your phone when a machine
 needs a look; the [README](../README.md#all-machines-on-one-page) says when. Off by default.
 
-1. Make a topic nobody can guess, in a file only you can read:
+1. Make a topic nobody can guess, in a file only you can read. If the file exists already, delete it first.
 
    ```bash
    (umask 077; python3 -c 'import secrets; print(secrets.token_hex(16))' > ~/.config/panescope/ntfy-topic)
@@ -316,8 +316,12 @@ needs a look; the [README](../README.md#all-machines-on-one-page) says when. Off
 
 The topic file must be a regular file (no symlink) of the user who runs Panescope, with mode `0600` or `0400`,
 holding one topic of 1 to 64 letters, digits, `-` or `_`. It is read at every push; a file that cannot be used is
-reported in the service's journal. `ntfy_server` is scheme, host and port only, without a path. Redirects are not
-followed and the environment's proxy settings are not used.
+reported in the service's journal. `ntfy_server` is scheme, host and port only, without a path. Use `https://`:
+over `http://` anyone on the way can read the topic. Redirects are not followed and the environment's proxy
+settings are not used.
+
+What was pushed and which machines are muted is kept in the hub's state folder. If that record cannot be read, the
+hub starts without it: a push may come again and the mutes are gone. A machine that joins again starts unmuted.
 
 The topic is a secret: whoever has it reads your pushes and can send some. Before you start an older release that
 does not know `[notify]`, remove the section: that release does not start with it.

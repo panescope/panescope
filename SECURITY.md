@@ -133,16 +133,16 @@ path.
 
 **The pages of all machines.** A hub asks each linked machine for a small summary (about every minute, every 10
 seconds while somebody looks) and, when a page asks, for its open decisions. No person is behind these requests:
-they carry the fixed identity `panescope:collector`. A login whose name starts with `panescope:` is refused, and
-a member serves that identity `GET /api/system/summary` and `GET /api/decisions/open` only (a member that runs an
+they carry the fixed identity `panescope:collector`. An email login that starts with `panescope:` is refused in
+both auth modes, and a certificate's identity always starts with `cert:`. A member serves that identity `GET /api/system/summary` and `GET /api/decisions/open` only (a member that runs an
 older build does not apply this limit). The limit does not restrain a taken-over hub, which can name any identity.
 The hub bounds each answer in time and size, checks the type and range of every field it uses, drops fields it does
 not know and refuses a wrong answer as a whole; the pages show a machine's text as text. The two combined lists
 need a login with full access.
 
 A member that lies can still show wrong numbers and invented decisions (an answer to one goes to that machine
-only). It can claim to have no critical alarm, or another minor version, and so never be pushed while it stays
-linked; it can claim alarms and cause pushes. It cannot hide from the hub that it has no link.
+only). It can claim to have no critical alarm, no alarms source, a build too old for the summary, or another
+minor version, and so never be pushed while it stays linked; it can claim alarms and cause pushes. It cannot hide from the hub that it has no link.
 
 **Phone pushes** (`[notify]`, off by default) go from the hub to the ntfy server you name: a fixed text and the
 address of the hub's Machines page, naming no machine. Whoever runs that server sees that a push happened, when,
