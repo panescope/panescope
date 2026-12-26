@@ -16,7 +16,7 @@ from ..config import REFUSE_GROUPS
 from ..decisions import schema
 from .passthrough import BadAnswer
 
-MAX_BYTES = 2**60           # of memory or disk: an exbibyte
+MAX_BYTES = 2**64           # of memory or disk: a network mount may say 8 EiB (2**63)
 MAX_TIME = 2**53            # a Unix time the browser holds exactly
 MAX_COUNT = 1_000_000
 MAX_NAME = 256

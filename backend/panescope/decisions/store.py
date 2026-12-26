@@ -162,11 +162,11 @@ def list_decisions(d: Path | None = None, folder: str | None = None, machine: ob
 def list_open(d: Path | None = None) -> dict:
     """``{"entries", "more"}``: the open decisions, risks and flags together, newest first, each with the
     fields it has in ``list_decisions``; ``more`` counts the open ones left out past ``OPEN_MAX`` entries or
-    ``OPEN_BYTES``. What a hub shows of this machine. An answered file is passed over by its answer's name,
-    unread, so the audit log is not searched."""
+    ``OPEN_BYTES``. What a hub shows of this machine. Every file is looked at, however many newer ones there
+    are; an answered one is passed over by its answer's name, unread, so the audit log is not searched."""
     d = d or schema.decisions_dir()
     unfiled, out, more, size = _unfiled(), [], 0, 0
-    for did in _ids(d):
+    for did in _ids(d, cap=False):
         if os.path.lexists(schema.answer_path(d, did)):
             continue
         got = _load(d, did)

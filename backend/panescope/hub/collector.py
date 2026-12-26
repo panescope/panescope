@@ -43,14 +43,19 @@ Only machines in state ``ok`` have entries: every other one is missing from the 
 Details, answers and objections go through ``{base}/api/decisions/{id}[/answer|/object]``, the machine's own
 routes. An answer passed on that way makes the hub ask that machine again (``changed``).
 
+``failing_for`` is about now: it is null while the last answer was a good one.
+
 ``state``: ``ok``; ``asking`` (no answer yet: show nothing, ask again soon); ``offline`` (no link);
 ``no-answer`` (linked, but not in time); ``bad-answer`` (it answered what the hub does not accept);
 ``update-needed`` (another minor version: nothing is passed to it); ``update`` (the same minor version, but it
-does not have this route yet: "update for details", it can be opened).
+does not have this route yet: "update for details", it can be opened; asked again every ``SLOW`` seconds).
+Said on a link where the machine gave a good answer before, that is a ``bad-answer``.
 
-**Trouble** (``troubles()``, for whoever watches): since when a machine gives no good summary (``offline``,
-``no-answer``, ``bad-answer``), and since when it has a critical alarm. A summary that cannot tell the alarms
-ends no alarm: only one that counts zero does. Alarms muted on the machine are not counted.
+**Trouble** (``troubles()``, for whoever watches): two per machine, that it gives no good summary (``offline``,
+``no-answer``, ``bad-answer``, a link replaced before it answered) and that it has a critical alarm. A trouble
+keeps its start through short good moments and is over after ``OVER`` seconds without it (``Episode``), so a
+machine that flaps does not start from zero each time. A summary that cannot tell the alarms ends no alarm:
+only one that counts zero does. Alarms muted on the machine are not counted.
 """
 from __future__ import annotations
 
@@ -59,7 +64,7 @@ import hmac
 import logging
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterator
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -79,6 +84,7 @@ TICK = 1.0
 FAST, SLOW = 10.0, 60.0
 LOOKED = 30.0
 LOOK_WAIT = 1.0
+OVER = 180.0         # a trouble is over after so long without it (three of the slow rounds)
 # How a member says over its link that it does not have a path (the 403's detail, ``enter_from_link``; the second
 # for a GET, which its table takes for a page). Releases that are out say it so: these texts do not change.
 NO_ROUTE = ("no such route", "not served over the link: open this machine's own panel")
@@ -128,6 +134,43 @@ def read(status: int, body: bytes, q: Question) -> dict | None:
     return q.check(answers.parse(body))
 
 
+class Episode:
+    """One trouble of a machine. ``since`` is its start, kept until ``OVER`` seconds went by without it; ``run``
+    the start of the stretch that goes on now, None while it is fine or nobody can tell; ``fine`` since when it
+    is known to be fine (still, when nobody can tell since)."""
+
+    def __init__(self) -> None:
+        self.since: float | None = None
+        self.run: float | None = None
+        self.fine: float | None = None
+        self._before = 0.0                         # the stretches of this trouble that ended
+
+    def _settle(self, now: float) -> None:
+        if self.fine is not None and now - self.fine >= OVER:
+            self.since, self._before = None, 0.0
+
+    def bad(self, now: float) -> None:
+        self._settle(now)
+        self.since = now if self.since is None else self.since
+        self.run = now if self.run is None else self.run
+        self.fine = None
+
+    def good(self, now: float) -> None:
+        self.unknown(now)
+        self.fine = now if self.fine is None else self.fine
+        self._settle(now)
+
+    def unknown(self, now: float) -> None:
+        """Nobody can tell just now: what was last known stays, and no time of trouble is counted."""
+        if self.run is not None:
+            self._before += now - self.run
+            self.run = None
+
+    def lasted(self, now: float) -> float:
+        """Seconds of trouble since ``since``, without the good moments between."""
+        return self._before + (0.0 if self.run is None else now - self.run)
+
+
 class Slot:
     """One question to one machine: its last outcome, and the task while it is out."""
 
@@ -138,6 +181,8 @@ class Slot:
         self.asked: float | None = None            # when the last question went out
         self.changes = self.seen = 0               # what it asks about changed; the last question knew of so many
         self.task: asyncio.Task | None = None
+        self.proper = False                        # a good answer came over this link
+        self.waited = True                         # a page waits for its answer: not after one that failed or was late
 
     @property
     def out(self) -> bool:
@@ -148,7 +193,7 @@ class Slot:
             return False
         if self.asked is None or self.changes != self.seen:
             return True
-        return self.state != UPDATE and now - self.asked >= every    # it gets the route with a new link, not before
+        return now - self.asked >= (max(every, SLOW) if self.state == UPDATE else every)
 
     def forget(self) -> None:
         self.state, self.answer = ASKING, None
@@ -166,8 +211,7 @@ class Machine:
         self.version: str | None = None
         self.summary, self.decisions = Slot(SUMMARY), Slot(DECISIONS)
         self.one = asyncio.Lock()                  # one question at a time
-        self.failing_since: float | None = None
-        self.critical_since: float | None = None
+        self.failing, self.critical = Episode(), Episode()
 
     @property
     def base(self) -> str:
@@ -178,15 +222,8 @@ class Machine:
             if slot.task is not None:
                 slot.task.cancel()
                 slot.task = None
+            slot.proper = False
             slot.forget()
-
-
-@dataclass(frozen=True)
-class Trouble:
-    name: str
-    me: bool
-    failing_since: float | None       # by the collector's clock; always None for the hub itself
-    critical_since: float | None
 
 
 class Collector:
@@ -218,12 +255,16 @@ class Collector:
             m.last_seen, m.version = row.last_seen, on.version if on is not None else row.version
             m.link = OFFLINE if on is None else OK if same_minor(reg.version, on.version) else UPDATE_NEEDED
             if on is not m.on:
+                if m.summary.out:
+                    m.failing.bad(now)                         # the link went before the machine answered on it
                 m.drop()
                 m.on = on
             if m.link == OFFLINE:
-                m.failing_since = now if m.failing_since is None else m.failing_since
+                m.failing.bad(now)
             elif m.link == UPDATE_NEEDED:
-                m.failing_since = None
+                m.failing.good(now)
+            if m.link != OK:
+                m.critical.unknown(now)
 
     # --- asking --------------------------------------------------------------------------------
 
@@ -241,20 +282,27 @@ class Collector:
             if slot.seen == slot.changes:
                 break                                          # else it changed meanwhile: that answer is old
         now = self.clock()
+        if state == OK:
+            slot.proper = True
+        elif state == UPDATE and slot.proper:
+            state, why = BAD, "it had this route before on the same link"
+        slot.waited = state not in FAILING
         if state in FAILING and state != slot.state:
             log.warning("hub: %s: %s: %s (%s)", m.name, slot.q.path, state, why)
         slot.state, slot.answer, slot.at = state, answer, now
         if slot is not m.summary:
             return
         if m.me or state not in FAILING:
-            m.failing_since = None
-        elif m.failing_since is None:
-            m.failing_since = now
+            m.failing.good(now)
+        else:
+            m.failing.bad(now)
         critical = answer["alarms"]["critical"] if answer is not None else None
-        if critical == 0:
-            m.critical_since = None
-        elif critical is not None and m.critical_since is None:
-            m.critical_since = now
+        if critical is None:
+            m.critical.unknown(now)
+        elif critical == 0:
+            m.critical.good(now)
+        else:
+            m.critical.bad(now)
 
     async def _outcome(self, m: Machine, q: Question) -> tuple[str, dict | None, str]:
         try:
@@ -309,10 +357,13 @@ class Collector:
         wait = []
         for m, slot in slots:
             self.start(m, slot, every)
-            if slot.out and slot.state not in FAILING:
-                wait.append(slot.task)
+            if slot.out and slot.waited:
+                wait.append(slot)
         if wait:
-            await asyncio.wait(wait, timeout=LOOK_WAIT)
+            await asyncio.wait([s.task for s in wait], timeout=LOOK_WAIT)
+        for s in wait:
+            if s.out or s.state == ASKING:
+                s.waited = False             # late, or its link was replaced: the next page does not wait for it
 
     def _all(self) -> list[Machine]:
         return [self.me, *(self.machines[n] for n in sorted(self.machines))]
@@ -337,7 +388,7 @@ class Collector:
         rows = []
         for m in self._all():
             row, answer = self._row(m, m.summary)
-            failing = None if m.failing_since is None else int(self.clock() - m.failing_since)
+            failing = None if m.failing.run is None else int(self.clock() - m.failing.run)
             rows.append({**row, "failing_for": failing, "summary": answer})
         return {"machines": rows}
 
@@ -367,8 +418,11 @@ class Collector:
         entries.sort(key=lambda e: e["id"], reverse=True)      # an id starts with the time of the post
         return {"machines": rows, "entries": entries}
 
-    def troubles(self) -> list[Trouble]:
-        return [Trouble(m.name, m.me, m.failing_since, m.critical_since) for m in self._all()]
+    def troubles(self) -> Iterator[tuple[Machine, str, Episode]]:
+        """Both troubles of every machine, the hub first (its own ``failing`` never starts)."""
+        for m in self._all():
+            yield m, "failing", m.failing
+            yield m, "critical", m.critical
 
 
 # --- the routes ------------------------------------------------------------------------------------

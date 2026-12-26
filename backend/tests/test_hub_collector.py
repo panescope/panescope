@@ -5,6 +5,7 @@ app, its links are memory pairs, and the members speak raw bytes or are the real
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import time
@@ -131,6 +132,9 @@ def test_a_good_summary_comes_through_as_it_is():
     bare = good(cpu=None, memory=None, gpus=None, disks=None, sessions=None,
                 alarms={"state": "none", "critical": None, "warning": None, "muted": None})
     assert answers.summary(bare) == bare
+    mount = {"mount": "/mnt/net", "total": 2**63, "used": 0, "free": 2**63, "updated": 5}     # what some network mounts say
+    big = good(disks={"count": 1, "fullest": [mount], "silent": []})
+    assert answers.summary(big) == big
 
 
 def test_unknown_fields_are_dropped_everywhere():
@@ -404,8 +408,11 @@ def test_a_machine_of_the_same_minor_version_without_the_routes(hub, hubs, monke
                 m = (await rows(hub, path))["box"]
                 assert m["state"] == "update" and m["age"] is None, path
             c = hub.state.collector
-            assert c.troubles()[1].failing_since is None
-            assert not c.machines["box"].summary.due(c.clock() + 1e6, collector.FAST)    # not asked again on this link
+            box = c.machines["box"]
+            assert box.failing.since is None
+            for slot in (box.summary, box.decisions):                 # asked again, slowly whoever looks
+                assert not slot.due(slot.asked + collector.SLOW - 1, collector.FAST)
+                assert slot.due(slot.asked + collector.SLOW, collector.FAST)
             assert (await get(hub, "/m/box/api/health"))["ok"] is True
     run(go())
 
@@ -536,6 +543,18 @@ def test_the_open_list_of_one_machine(tmp_path, monkeypatch, caplog):
     assert store.list_open(d) == {"entries": [], "more": 2}
     assert store.list_open(tmp_path / "none") == {"entries": [], "more": 0}
     assert store.OPEN_BYTES < collector.DECISIONS.cap
+
+
+def test_an_open_entry_behind_many_answered_ones_is_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "LIST_MAX", 3)
+    d = tmp_path / "d"
+    d.mkdir()
+    for i in range(6):
+        did = f"20261111-12000{i}-abcdef"
+        (d / f"{did}.json").write_text(json.dumps(decision(did)))
+        if i:
+            store.answer(did, "a", "", "op@example.test", d)
+    assert [e["id"] for e in store.list_open(d)["entries"]] == ["20261111-120000-abcdef"]
 
 
 # --- who may ------------------------------------------------------------------------------------------
@@ -722,37 +741,203 @@ def test_a_round_that_fails_does_not_end_the_rounds(hub, monkeypatch, caplog):
     assert len([r for r in caplog.records if "a round over the machines failed" in r.message]) == 1
 
 
+def critical(n, state="ok"):
+    return good(alarms={"state": state, "critical": n, "warning": 0, "muted": 0})
+
+
+class Watched:
+    """The machine "box" under a clock of the test's own: time passes and a page asks (``look``), and what was
+    asked then has its answer (``after``)."""
+
+    def __init__(self, hub):
+        self.hub, self.clock, self.a = hub, Clock(), Speaker()
+        self.c = hub.state.collector = Collector(hub, hub.state.hub, clock=self.clock)
+
+    @property
+    def box(self):
+        return self.c.machines["box"]
+
+    async def look(self, seconds):
+        self.clock.t += seconds
+        self.row = (await rows(self.hub))["box"]
+        return self.box.failing.since, self.box.critical.since
+
+    async def after(self, seconds):
+        await self.look(seconds)
+        if self.box.summary.out:
+            await asyncio.wait([self.box.summary.task], timeout=1)
+        return await self.look(0)
+
+    def replace_link(self):
+        """A new link in the place of the old one, with nothing between for the hub to see."""
+        online = self.hub.state.hub.registry._online
+        online["box"] = replace(online["box"])
+
+    def linked(self, on_open=None):
+        return Linked(self.hub, on_open=on_open or self.a)
+
+    @contextlib.asynccontextmanager
+    async def back(self, on_open=None):
+        """The same machine with a new link."""
+        async with self.linked(on_open) as ln:
+            self.box.key = ln.machine.key
+            yield ln
+
+
 def test_since_when_a_machine_is_in_trouble(hub):
-    clock = Clock()
-    c = hub.state.collector = Collector(hub, hub.state.hub, clock=clock)
-    a = Speaker()
-
-    def alarms(n, state="ok"):
-        a.says[SUMMARY] = good(alarms={"state": state, "critical": n, "warning": 0, "muted": 0})
-
-    async def after(seconds):
-        clock.t += seconds
-        await rows(hub)
-        t = next(t for t in c.troubles() if t.name == "box")
-        return t.failing_since, t.critical_since
+    w = Watched(hub)
+    a, after = w.a, w.after
 
     async def go():
-        async with Linked(hub, on_open=a):
+        async with w.linked():
             assert await after(0) == (None, None)
-            alarms(2)
+            a.says[SUMMARY] = critical(2)
             assert await after(20) == (None, 1020)
-            alarms(0, "no-answer")                                    # nobody can tell: it is not over
+            assert await after(20) == (None, 1020)                    # its first time, however often it is seen
+            a.says[SUMMARY] = critical(0, "no-answer")                # nobody can tell: it is not over
             assert await after(20) == (None, 1020)
             a.says[SUMMARY] = {"x": 1}
-            assert await after(20) == (1060, 1020)
-        assert await after(20) == (1060, 1020)                        # offline now: the same trouble goes on
-        assert (await rows(hub))["box"]["failing_for"] == 20
-        assert c.troubles()[0].me and c.troubles()[0].failing_since is None
+            assert await after(20) == (1080, 1020)
+            assert await after(20) == (1080, 1020) and w.row["failing_for"] == 20
+        assert await after(20) == (1080, 1020)                        # offline now: the same trouble goes on
+        assert w.row["failing_for"] == 40
+        assert [(m.me, kind) for m, kind, _ in w.c.troubles()] == [
+            (True, "failing"), (True, "critical"), (False, "failing"), (False, "critical")]
+        assert w.c.me.failing.since is None
+        a.says[SUMMARY] = critical(0)
+        async with w.back():
+            assert await after(20) == (1080, 1020) and w.row["failing_for"] is None     # fine now, not over yet
+            assert await after(collector.OVER - 1) == (1080, 1020)
+            assert await after(1 + collector.FAST) == (None, None)
     run(go())
-    alarms(0)
 
-    async def back():
-        async with Linked(hub, on_open=a) as ln:
-            c.machines["box"].key = ln.machine.key                    # the same machine, back
-            assert await after(20) == (None, None)
-    run(back())
+
+def test_a_machine_that_flaps_keeps_the_start_of_its_trouble(hub):
+    w = Watched(hub)
+
+    async def go():
+        async with w.linked():
+            await w.after(0)
+            for i in range(10):
+                w.a.says[SUMMARY] = {"x": 1} if i % 2 == 0 else critical(i % 4 // 2)
+                got = await w.after(20)
+            assert got == (1020, 1080)
+            now = w.clock()
+            assert w.box.failing.lasted(now) == 100 and w.box.failing.run is None
+    run(go())
+
+
+def test_a_trouble_and_its_times():
+    e = collector.Episode()
+    e.good(0)
+    e.bad(10)
+    e.bad(20)
+    assert (e.since, e.run, e.lasted(25)) == (10, 10, 15)
+    e.good(30)
+    assert (e.since, e.run, e.fine, e.lasted(99)) == (10, None, 30, 20)
+    e.bad(30 + collector.OVER - 1)                                    # not over: the same one
+    assert e.since == 10 and e.lasted(30 + collector.OVER) == 21
+    t = 1000
+    e.unknown(t)
+    held = e.lasted(t)
+    e.unknown(t + 500)
+    assert e.since == 10 and e.run is None and e.lasted(t + 900) == held      # nobody can tell: nothing counted, not over
+    e.good(t + 1000)
+    e.bad(t + 1000 + collector.OVER)
+    assert e.since == t + 1000 + collector.OVER and e.lasted(e.since + 1) == 1
+
+
+def test_a_route_that_goes_away_on_the_same_link_is_no_way_out_of_trouble(hub):
+    """"No such route" after a good answer on that link is a bad answer; on a new link it is an old release."""
+    gone = lie({"detail": "no such route"}, status=403)
+    w = Watched(hub)
+
+    async def go():
+        async with w.linked():
+            w.a.says[SUMMARY] = gone
+            assert await w.after(0) == (None, None) and w.row["state"] == "update"
+            assert await w.after(collector.FAST) == (None, None) and w.a.count(SUMMARY) == 1
+            w.a.says[SUMMARY] = good()
+            await w.after(collector.SLOW - collector.FAST)
+            assert w.row["state"] == "ok" and w.a.count(SUMMARY) == 2      # updated without a new link: seen
+            for said in (gone, lie({}, status=404)):
+                w.a.says[SUMMARY] = said
+                assert await w.after(20) == (1080, None) and w.row["state"] == "bad-answer"
+                w.clock.t -= 20
+    run(go())
+
+
+def test_a_link_replaced_before_it_answers_is_trouble_and_pages_do_not_wait_for_it(hub, monkeypatch):
+    monkeypatch.setattr(collector, "LOOK_WAIT", 0.3)
+    w = Watched(hub)
+    w.a.says[SUMMARY] = HANG
+
+    async def go():
+        async with w.linked():
+            t0 = time.monotonic()
+            assert await w.look(0) == (None, None)
+            assert time.monotonic() - t0 >= 0.3 and w.row["state"] == "asking"
+            for _ in range(3):
+                w.replace_link()
+                t0 = time.monotonic()
+                assert await w.look(5) == (1005, None) and w.row["state"] == "asking"
+                assert time.monotonic() - t0 < 0.25
+            w.replace_link()
+            w.a.says[SUMMARY] = good()
+            await w.after(5)
+            assert w.row["state"] == "ok" and w.box.summary.waited            # it answers: waited for again
+    run(go())
+
+
+def test_a_link_that_goes_while_a_page_waits_is_offline(hub, monkeypatch):
+    monkeypatch.setattr(collector, "LOOK_WAIT", 0.5)
+
+    async def go():
+        async with Linked(hub, on_open=Speaker(HANG)) as ln:
+            t = asyncio.ensure_future(rows(hub))
+            while not hub.state.collector.machines or not hub.state.collector.machines["box"].summary.out:
+                await asyncio.sleep(0.01)
+            hub.state.hub.registry._online.pop("box")
+            m = (await t)["box"]
+            assert m["state"] == "offline" and m["summary"] is None
+            await hub.state.hub.registry.attach(ln.machine, __version__, ln.hub_link)
+    run(go())
+
+
+def test_an_answer_too_old_is_not_shown(hub, monkeypatch):
+    monkeypatch.setattr(collector, "LOOK_WAIT", 0.05)
+    w = Watched(hub)
+
+    async def go():
+        async with w.linked():
+            await w.look(0)
+            w.a.says[SUMMARY] = HANG
+            await w.look(collector.SUMMARY.keep)
+            assert w.row["state"] == "ok" and w.row["age"] == collector.SUMMARY.keep
+            await w.look(1)
+            assert w.row["state"] == "asking" and w.row["summary"] is None and w.row["age"] is None
+    run(go())
+
+
+def test_a_machine_joined_again_or_removed_leaves_nothing_behind(hub, monkeypatch):
+    monkeypatch.setattr(collector, "LOOK_WAIT", 0.05)
+    w = Watched(hub)
+    w.a.says[SUMMARY] = HANG
+
+    async def go():
+        async with w.linked():
+            await w.look(0)
+            old, task = w.box, w.box.summary.task
+            assert not task.done()
+            async with w.linked(Speaker()):                           # joins under the same name with a new key
+                assert await w.look(20) == (None, None) and w.box is not old and w.row["state"] == "ok"
+                await asyncio.sleep(0)
+                assert task.done()
+        async with w.linked():
+            await w.look(0)
+            task = w.box.summary.task
+            hub.state.hub.store.remove("box")
+            await w.c.sync()
+            await asyncio.sleep(0)
+            assert "box" not in w.c.machines and task.cancelled()
+    run(go())
