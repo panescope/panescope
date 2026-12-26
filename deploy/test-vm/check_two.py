@@ -16,6 +16,7 @@ minor version made by wheel_version.py).
    itself; the hub restarted: lab reconnects by itself.
 7. lab on another minor version: "update needed" in the picker, not a link, its page refused; back on the
    hub's version: online.
+   Then check_overview.py: the page of all machines, the one list of decisions, the phone pushes (about 13 min).
 3. With a terminal on lab open and a download from lab in flight, `panescope hub remove lab` on the hub: the
    terminal's socket closes, the download fails, the link is gone, each within LIMIT s of the command.
 One line per check, `ok  ` or `BAD `; exit 0 only when all hold.
@@ -25,6 +26,7 @@ import asyncio
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -41,6 +43,8 @@ TERM = '[role=dialog][aria-label^="Terminal on-lab"]'   # the full terminal on l
 LIMIT = 3.0
 os.environ["NODE_EXTRA_CA_CERTS"] = str(WORK / "ca.crt")   # before the Playwright driver starts
 from playwright.async_api import Error as PwError, async_playwright  # noqa: E402
+
+from check_overview import Overview  # noqa: E402
 
 PAGES = [("sessions", "/sessions", "on-lab"), ("system", "/system", None), ("storage", "/storage", None),
          ("files", "/files?path=labonly", "only-on-lab.md"), ("projects", "/projects", "labonly")]
@@ -353,6 +357,11 @@ async def main() -> int:
         await line1(pg, out, errs, sockets)
         await line4(pg, out)
         await line7(pg, out)
+        small = await b.new_context(viewport={"width": 390, "height": 844}, proxy=proxy, client_certificates=cert)
+        phone = await small.new_page()
+        await phone.goto(ORIGIN + "/machines")
+        await Overview(sys.modules[__name__], pg, phone, out).run()
+        await small.close()
         await line3(pg, out, sockets)
         await b.close()
     return 0 if good else 1

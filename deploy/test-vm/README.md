@@ -132,7 +132,7 @@ What `run.sh` does, each line counted as PASS or FAIL in the final summary:
 10. Without `--keep`: the VM is destroyed, the overlay and `.work/` deleted, and one more line
     checks that no qemu process, no session domain and nothing on the run's two ports is left.
 
-**Two machines** (`two.sh OUT_DIR [--keep]`, about 5 min; a hub and a member). It boots two overlays of the same
+**Two machines** (`two.sh OUT_DIR [--keep]`, about 20 min, 11 of them waiting; a hub and a member). It boots two overlays of the same
 base side by side, each a run of this cache with its own name (the same build, start times one second apart, the
 hub's first), so `run.sh list` and `run.sh stop` see both. The guests share a wire of their own: a second network
 card on each, qemu's socket netdev (the hub listens on a third port of its run, recorded as `wire=` in its `ports`,
@@ -164,7 +164,7 @@ output, which is in `lab`'s pane too; a file of `lab` is listed, viewed, downloa
 service stopped: offline with a last-seen time in the picker and a banner on its page; started: online; the hub
 restarted: `lab` reconnects by itself. `lab` on a wheel of another minor version (`wheel_version.py` writes a copy
 of the built wheel that reports 0.2.0): "update needed" in the picker, no link, its page refused (409); back on
-the hub's version: online. With a terminal on `lab` open and a slow download of a sparse 4 GiB file in flight,
+the hub's version: online. Then the page of all machines (next paragraph). With a terminal on `lab` open and a slow download of a sparse 4 GiB file in flight,
 `panescope hub remove lab`: the terminal's socket closes, the download fails and the link is gone, each within
 3 s. Back in `two.sh`: the member deleted its keys; invites that were used, are wrong (another code) or have
 expired (the hub guest's clock moved 16 minutes ahead, then back) are refused and store nothing; its old keys,
@@ -175,6 +175,20 @@ put back, are refused five times (the hub's journal), which leaves its link clie
 stores nothing. The base's Python is 3.13, so the run prints the guest's Pythons and runs nothing
 under 3.14. Raw output: `OUT_DIR/two.log` and the screenshots; a failed run keeps `serial-hub.log` and
 `serial-member.log`. The run needs no VS Code download and no NFS or memory helper parts.
+
+`check_overview.py` (part of the same run) checks the hub's Machines page, its list of everyone's decisions and its
+phone pushes. The member's guest has 2560 MiB and three processors against the hub's 2048 MiB and two, and 1 GiB
+more on its disk, so neither card can pass for the other. Each card, at 1280 and 390 px, is compared with `free`, `df`, `nproc`, `/proc/loadavg` and tmux in
+its own guest; the guests have no GPU and no Netdata, and the cards say so. The member's service gets SIGSTOP for
+25 s: the hub's card stays fresh and the page as fast. With `refuse = ["sessions"]` the member's card says so and
+the hub has no count. A decision posted on each machine with `panescope decide post` is answered on the hub's page,
+and `panescope decide show` on its machine reads who answered; with the member stopped, the list names it.
+The pushes go to `fake_net.py`, a stand-in for ntfy on the hub guest's loopback (`[notify] ntfy_server`), which writes
+down every request. No clock is moved and the product has no switch for this: the hub measures with the monotonic
+clock, which a change of the date does not move, so the run waits the real times. No push comes for a restart of the hub, restarts of the
+member, its hang, or a third machine that is muted and never there; one comes 5 minutes after the member stopped,
+holding the fixed text and the link only; none again after the hub restarts with the member still off; one comes for a critical
+alarm on the hub, from an alarms source that `fake_net.py` makes up. `[hub]` and `[notify]` are the only settings.
 
 The panel binds the guest's `127.0.0.1:8765` and checks `Origin`, so the browser has to load
 `https://localhost:8765` (standalone) or `http://127.0.0.1:8765` (proxy) from inside the guest:

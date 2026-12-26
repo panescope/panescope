@@ -119,6 +119,8 @@ for r in hub mem; do
   if [ $r = hub ]; then use_run "$HUB"; mode=listen mac=52:54:00:77:00:01; else use_run "$MEM"; mode=connect mac=52:54:00:77:00:02; fi
   qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$run_dir/overlay.qcow2" 9>&- 8>&- 7>&- || die "qemu-img create failed"
   domain_xml "$DOM" "$run_dir/overlay.qcow2" "$run_dir/serial.log" | wire_xml $mode $mac > "$run_dir/domain.xml"
+  # The member has more memory and one more processor than the hub: neither card can pass for the other.
+  [ $r = hub ] || sed -i "s|>2048</memory>|>2560</memory>|; s|<vcpu>2</vcpu>|<vcpu>3</vcpu>|" "$run_dir/domain.xml"
   grep -q "netdev=n1,mac=$mac" "$run_dir/domain.xml" || die "the wire is not in $run_dir/domain.xml"
   if [ $r = hub ]; then hub_dom=1; else mem_dom=1; fi
   virsh create "$run_dir/domain.xml" >/dev/null || die "virsh create $DOM failed"
@@ -152,7 +154,7 @@ mkdir -p "$stage/Projects/labonly"; cp "$neww" "$stage/"
 printf 'only on the member\n' > "$stage/Projects/labonly/only-on-lab.md"
 tar -C "$stage" -cf - . | mem 'tar -xf - -C ~' || bad "copy into the member"
 rm -rf "$stage"
-mem 'truncate -s 4G ~/Projects/labonly/big.bin'
+mem 'truncate -s 4G ~/Projects/labonly/big.bin; fallocate -l 1G ~/filler'   # the filler: another disk number than the hub's
 use_run "$HUB"; vssh debian 'sudo install -D -m 644 /dev/stdin /opt/harness/socks5.py' < "$here/socks5.py"
 echo "\$ pipx install ./$whl && panescope init --address hub.test && panescope service install    # the hub"
 hub "ln -sf ~/.local/opt/tmux-3.8/bin/tmux ~/.local/bin/tmux && pipx install ./$whl && panescope init --address hub.test && panescope service install" \
@@ -164,9 +166,13 @@ hub 'grep -E "^(bind|origin) =" ~/.config/panescope/panescope.toml'
 # The relay takes hub.test:8765 too and connects to the hub's own address (it binds that, not loopback).
 hubr "systemd-run -q --unit=harness-socks5 -p StandardOutput=file:/run/socks5.log python3 /opt/harness/socks5.py --name hub.test --target $HUB_IP"
 
-step "the hub: [hub] enabled = true, a restart, a device certificate"
-echo '$ printf "\n[hub]\nenabled = true\n" >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope'
-hub 'printf "\n[hub]\nenabled = true\n" >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope'
+step "the hub: [hub] enabled = true, phone pushes to a stand-in for ntfy in this guest, a restart, a device certificate"
+use_run "$HUB"; vssh debian 'sudo install -D -m 644 /dev/stdin /opt/harness/fake_net.py' < "$here/fake_net.py"
+hubr "systemd-run -q --unit=fake-ntfy python3 /opt/harness/fake_net.py ntfy 2586 /run/fake-ntfy.log"
+hub 'umask 077; echo two-vm-test-topic > ~/.config/panescope/ntfy-topic'
+hubadd='\n[hub]\nenabled = true\n\n[notify]\nntfy_server = "http://127.0.0.1:2586"\nntfy_topic_file = "/home/demo/.config/panescope/ntfy-topic"\n'
+echo "\$ printf '$hubadd' >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope"
+hub "printf '$hubadd' >> ~/.config/panescope/panescope.toml && systemctl --user restart panescope"
 newout=$(hub 'panescope cert new laptop'); pw=$(sed -n 's/^ *password: *\([^ ]*\).*/\1/p' <<<"$newout")
 use_run "$HUB"
 ( umask 077; printf '%s\n' "$pw" > "$work/p12pass"
@@ -285,7 +291,8 @@ mem "printf '\n[member]\nhub = \"https://other.test:8765\"\n' >> ~/.config/panes
 wait_lab offline 30; st=$(lab_state)
 for _ in $(seq 1 20); do dl=$(mem 'panescope doctor' | grep '] Member of a hub:'); [[ $dl == "[WARN]"* ]] && break; sleep 1; done
 echo "$dl"
-sj=$(mem 'cat ~/.local/state/panescope/member/status.json')
+# doctor reads the file, the state comes from the restarted service: it writes it a second or so after its start.
+for _ in $(seq 1 20); do sj=$(mem 'cat ~/.local/state/panescope/member/status.json'); grep -q '"state": "pinned"' <<<"$sj" && break; sleep 1; done
 [ "$st" = offline ] && [[ $dl == "[WARN] Member of a hub: [member] hub in panescope.toml is https://other.test:8765, but this machine joined $ORIGIN: no link runs."* ]] \
   && grep -q '"state": "pinned"' <<<"$sj" \
   && ok "pin: with [member] hub naming another hub the member does not link ($MACHINE offline on the hub, the client's state pinned); doctor: ${dl:0:170}" \
