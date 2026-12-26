@@ -131,6 +131,27 @@ path.
   machine list cannot be read. Its message size is capped; a hub that runs without that cap (not started through
   `panescope serve`) refuses every link.
 
+**The pages of all machines.** A hub asks each linked machine for a small summary (about every minute, every 10
+seconds while somebody looks) and, when a page asks, for its open decisions. No person is behind these requests:
+they carry the fixed identity `panescope:collector`. A login whose name starts with `panescope:` is refused, and
+a member serves that identity `GET /api/system/summary` and `GET /api/decisions/open` only (a member that runs an
+older build does not apply this limit). The limit does not restrain a taken-over hub, which can name any identity.
+The hub bounds each answer in time and size, checks the type and range of every field it uses, drops fields it does
+not know and refuses a wrong answer as a whole; the pages show a machine's text as text. The two combined lists
+need a login with full access.
+
+A member that lies can still show wrong numbers and invented decisions (an answer to one goes to that machine
+only). It can claim to have no critical alarm, or another minor version, and so never be pushed while it stays
+linked; it can claim alarms and cause pushes. It cannot hide from the hub that it has no link.
+
+**Phone pushes** (`[notify]`, off by default) go from the hub to the ntfy server you name: a fixed text and the
+address of the hub's Machines page, naming no machine. Whoever runs that server sees that a push happened, when,
+from which network address, and the hub's address. Whoever has the topic reads the pushes and can send their own,
+with any link. The hub reads it from a file only its user can read, at each push, and writes it to no log or
+answer. Muting a machine needs a full login and is written to the audit log. Nobody watches the hub: if it is
+down, or cannot reach the ntfy server, no push arrives. Before you start a release from before this feature,
+remove `[notify]` from `panescope.toml`: it refuses unknown keys and does not start.
+
 **Keys, and where they are.** Ed25519 key pairs, made on the machine that uses them. The hub's private key is
 `<state>/hub/key.pem`; the members' public keys are in `machines.json` and the hashes of open invites in
 `invites.json`. A member's private key is `<state>/member/key.pem`; `hub.json` holds the hub's address, the name the
@@ -179,7 +200,8 @@ keeps listing the machine until it is removed there.
 ## No telemetry
 
 Panescope sends nothing to its authors or to anyone else. It makes outbound connections only to what you
-configure: your Netdata, Google (when you turn on Google login) and the hub you joined (when you join one). One command contacts Microsoft, and only
+configure: your Netdata, Google (when you turn on Google login), the hub you joined (when you join one) and, on a
+hub with phone pushes on, the ntfy server. One command contacts Microsoft, and only
 when you run it: `panescope code install` asks Microsoft's update service (`update.code.visualstudio.com`) for
 the newest VS Code CLI and downloads it from the https address that service names, checked against the
 service's SHA-256 checksum ([`docs/install.md`](docs/install.md#vs-code-in-the-browser-optional)). The VS Code

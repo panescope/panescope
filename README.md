@@ -351,9 +351,9 @@ folders around it; folders, and a skill file that teaches your agent to use the 
 Every machine runs the normal Panescope. One of them is the **hub**: it shows its own pages as before, and a
 picker in the header opens the others, the **members**. A member connects out to the hub with one outbound
 connection and opens no new port. Each machine keeps its own data: its terminals, files and history stay on it,
-and a page of a member is that member's own data, passed through the hub. The hub itself keeps only its link key,
-the list of machines (name, public key, when it was last seen, version) and the open invites (a hash of each
-code). Both roles are off by default.
+and a page of a member is that member's own data, passed through the hub. What the hub itself stores is its link
+key, the list of machines (name, public key, when it was last seen, version), the open invites (a hash of each
+code) and, with phone pushes on, what it pushed and which machines are muted. Both roles are off by default.
 
 ### Set up a hub
 
@@ -410,6 +410,35 @@ machine is in the address bar, so a link or a second tab can point at another ma
 update-needed machine shows a banner with "Retry now" and "Back to the hub", checks again by itself and carries
 on when the machine is back. A member of another minor version stays linked, but the hub passes nothing to it
 until both match.
+
+### All machines on one page
+
+A hub has pages of its own for all its machines:
+
+- **Machines**, the first tab: one card per machine, the hub first, with processor, memory, GPUs, the fullest disks,
+  active alarms, the number of sessions on its default tmux server and the groups it refuses. Only the alarms need
+  Netdata; without it the card says "no alarms source". An offline machine shows when it was last seen and no
+  numbers. A member of the same minor version whose build is too old for the card says "Update for details".
+- **Decisions**, on a hub with at least one member: "Open everywhere" lists the open decisions, risks and flags of
+  all machines, each with the machine that stores it. An answer or objection goes to that machine only and is
+  recorded there as given through the hub. A machine that refuses `system-actions` can be read and not answered.
+  Machines whose entries are missing are named.
+
+**Phone pushes** (off by default). A hub can send a push through [ntfy](https://ntfy.sh) when a machine has been
+in trouble for 5 minutes: the hub gets no usable answer from it (offline included), or it has a critical alarm
+that is not muted there (the hub's own alarms count too). The text is always "A machine needs a look", with a link
+to the hub's Machines page; it names no machine.
+
+- A few quick restarts are no trouble; a machine that keeps flapping is one.
+- One push per trouble, another only after it was over for 10 minutes. (A send whose answer got lost is repeated.)
+- None in the first five and a half minutes after the hub starts. Pushes are at least 5 minutes apart, and what
+  falls due meanwhile shares one. A failed send is tried again, more and more slowly.
+- A card's "Mute phone pushes" silences one machine for 1 hour, 8 hours, 1 day or until unmuted. The card still
+  shows the trouble.
+- Nobody watches the hub: if it is down, no push comes.
+
+The topic is a secret, and whoever runs the ntfy server sees when a push happened and the hub's address.
+[Set up pushes](docs/install.md#phone-pushes-from-a-hub-optional-experimental).
 
 ### Remove and leave
 
@@ -543,8 +572,8 @@ account. So:
   without them, revoking is the proxy's job.
 - Every change it makes on your behalf is written to an audit log with who did it; typed terminal input is not.
 - **No telemetry.** Panescope sends nothing to its authors or anyone else. It connects only to what you set up:
-  your Netdata, Google when you turn on Google login, the hub you joined (when you join one), and Microsoft's
-  update service when you run `panescope code install`. The VS Code server is Microsoft's own program and makes its own connections.
+  your Netdata, Google when you turn on Google login, the hub you joined (when you join one), the ntfy server (on a
+  hub with phone pushes on), and Microsoft's update service when you run `panescope code install`. The VS Code server is Microsoft's own program and makes its own connections.
 
 Details, the threat model and how to report a vulnerability: [`SECURITY.md`](SECURITY.md). Problems with
 certificates and browsers: [`docs/troubleshooting.md`](docs/troubleshooting.md).

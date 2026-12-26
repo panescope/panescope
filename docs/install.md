@@ -292,6 +292,36 @@ Clearing the cache is a one-off. If the machine keeps swapping while there is ca
 at is the kernel's `vm.swappiness` (a lower value makes the kernel prefer dropping cache to swapping out
 programs), set with `sysctl` and kept in `/etc/sysctl.d/`. Panescope does not change it.
 
+## Phone pushes from a hub (optional, experimental)
+
+A hub ([several machines](../README.md#several-machines-under-one-console)) can push to your phone when a machine
+needs a look; the [README](../README.md#all-machines-on-one-page) says when. Off by default.
+
+1. Make a topic nobody can guess, in a file only you can read:
+
+   ```bash
+   (umask 077; python3 -c 'import secrets; print(secrets.token_hex(16))' > ~/.config/panescope/ntfy-topic)
+   ```
+
+2. Subscribe to that topic (the file's one line) in the ntfy app, on the same server.
+3. Add to the hub's `panescope.toml`:
+
+   ```toml
+   [notify]
+   ntfy_topic_file = "~/.config/panescope/ntfy-topic"
+   # ntfy_server = "https://ntfy.sh"     # the default
+   ```
+
+4. `systemctl --user restart panescope`
+
+The topic file must be a regular file (no symlink) of the user who runs Panescope, with mode `0600` or `0400`,
+holding one topic of 1 to 64 letters, digits, `-` or `_`. It is read at every push; a file that cannot be used is
+reported in the service's journal. `ntfy_server` is scheme, host and port only, without a path. Redirects are not
+followed and the environment's proxy settings are not used.
+
+The topic is a secret: whoever has it reads your pushes and can send some. Before you start an older release that
+does not know `[notify]`, remove the section: that release does not start with it.
+
 ## Configuration
 
 Everything machine-specific lives in `panescope.toml`; `init` writes a commented one. A bad or unknown key refuses
@@ -311,6 +341,7 @@ to start and names the key. The sections:
 | `[system]` | `memory_actions`: the "Clear RAM cache" action, default `false` (above) |
 | `[hub]` | `enabled`: this instance is a hub that other machines join, default `false`; experimental ([README](../README.md#several-machines-under-one-console)) |
 | `[member]` | `hub`: pin the one hub (its `https://` address) a join may be for; `refuse`: groups this machine refuses over its link (`sessions`, `file-writes`, `system-actions`, `code`); both optional, read at start; experimental (same place) |
+| `[notify]` | `ntfy_topic_file`, `ntfy_server`: a hub's phone pushes, off without the file ([above](#phone-pushes-from-a-hub-optional-experimental)) |
 | `[vscode]` | `enabled` |
 | `[files]` | `text_max`, `upload_max` |
 | `[paths]` | `state_dir` (default `~/.local/state/panescope`) |
@@ -369,7 +400,7 @@ reports no progress for 10 minutes is given up as stalled, and no new scan of a 
 earlier scanner of it is still alive. A scan does not touch another drive that was mounted inside the one it scans when the scan started.
 
 State (the process history, storage scans, project settings, decisions, and a hub's or member's link keys in
-`hub/` and `member/`) lives under `[paths] state_dir`.
+`hub/` and `member/`, a hub's sent pushes and mutes included) lives under `[paths] state_dir`.
 
 ## Upgrade and remove
 
