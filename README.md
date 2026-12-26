@@ -439,10 +439,13 @@ hub's Machines page; it names no machine.
 - One push per trouble, another only after 10 minutes without it.
 - None in the first five and a half minutes after the hub starts. After a push that went through, the next one
   waits 5 minutes, and what falls due meanwhile shares it.
-- A send that the ntfy server refuses, or that does not reach it, is tried again after 1, 2 and 4 minutes, then
-  every 5 minutes, as long as the trouble lasts and the machine is not muted. When the server's answer is lost or late, or is 500 or 504, the push may have arrived: it is
-  sent once more and then counts as made, so you may get the same push twice. That count starts again when
-  the hub restarts.
+- A send that the ntfy server refuses, or that does not reach it, is tried again after a pause that grows from 1 to
+  5 minutes, as long as the trouble lasts and the machine is not muted. When the server's answer is lost or late,
+  or is 500 or 504, the push may have arrived. Under the same conditions it is sent again at least 1 minute later,
+  and if that happens again, at least 10 minutes, 1 hour and 8 hours after the one before. The fifth one counts as
+  made, so you may get up to five pushes for one trouble. A push for another trouble waits at most 5
+  minutes meanwhile, and one that gets through counts for both. A restart of the hub keeps the count, except for a
+  send still waiting for its answer.
 - A card's "Mute phone pushes" silences one machine for 1 hour, 8 hours, 1 day or until unmuted. The card still
   shows the trouble.
 - Nobody watches the hub: if it is down, no push comes.

@@ -14,17 +14,21 @@ no row carries ``mute`` and the two routes answer 404. ``Collector.run`` calls `
 
 After a push that worked the next one waits ``SPACING`` seconds, whatever the machines do; what is due by then
 shares one push (its text names no machine). A failed one is tried again after ``RETRY``, never later than
-``SPACING``: a trouble that falls due meanwhile waits no longer than after a push that worked. One that may have
-arrived (``ntfy.NotSent.unsure``: its answer got lost or came too late) is tried again too, ``UNSURE`` times in all
-for a trouble, and then counts as made: rather twice than never, and never without end. That count is in memory
-only.
+``SPACING``: a trouble that falls due meanwhile waits no longer than after a push that worked.
+
+A push that may have arrived (``ntfy.NotSent.unsure``: its answer got lost or came too late) is tried again too,
+but not without end: the trouble it was for waits ``UNSURE[n - 1]`` seconds after its n-th such push, and the one
+after the last wait counts as made. The waits grow, so that a stall of the server costs time and not the push.
+Only that trouble waits: another one that falls due is pushed by the rules above. If that push works, it serves
+the waiting one too; if it may have arrived, it counts only for the troubles that were not waiting.
 
 **What leaves** is ``ntfy.TEXT`` and the address of this hub's Machines page, nothing else.
 
-**On disk**, ``<state>/hub/pushes.json``, ``{"v": 1, "sent": {ID: [kind]}, "mutes": {ID: {"until", "at"}}}``:
-what was pushed, so a restart repeats nothing, and the mutes. ID is ``Machine.id`` (its key, so a machine that
-joins again starts anew). A file that cannot be read counts as empty, which means pushes, not silence; it is
-kept as ``pushes.json.broken`` when the next one is written.
+**On disk**, ``<state>/hub/pushes.json``, ``{"v": 1, "sent": {ID: [kind]}, "unsure": {ID: {kind: [n, at]}},
+"mutes": {ID: {"until", "at"}}}``: what was pushed and what may have been (``n`` times, the last one ``at``), so a
+restart repeats nothing and starts no count again, and the mutes. ``unsure`` may be missing. ID is ``Machine.id``
+(its key, so a machine that joins again starts anew). A file that cannot be read counts as empty, which means
+pushes, not silence; it is kept as ``pushes.json.broken`` when the next one is written.
 
 **The routes** (a login of full scope, JSON, audited; never served to another hub):
 ``POST /api/machines/mute {"machine", "duration"?: "1h" | "8h" | "1d", "self"?: true}`` (no duration: until
@@ -62,7 +66,7 @@ FILE = "pushes.json"
 FORMAT = 1
 LONG, LEAST, QUIET, AGAIN, SPACING = 300.0, 60.0, 330.0, 600.0, 300.0
 RETRY = (60.0, 120.0, 240.0, SPACING)
-UNSURE = 2
+UNSURE = (60.0, 600.0, 3600.0, 8 * 3600.0)    # so at most 5 pushes for a trouble, over about 9 hours
 STORE_AGAIN = 60.0
 STOP_WAIT = 3.0            # a push on its way when the hub stops: so long for its answer, so that it is stored
 KINDS = ("failing", "critical")
@@ -73,20 +77,23 @@ def _time(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_TIME
 
 
-def _parse(raw: bytes) -> tuple[dict[str, set[str]], dict[str, dict]]:
-    """(sent, mutes) of the file's bytes; ``StoreError`` for anything this module does not write."""
+def _parse(raw: bytes) -> tuple[dict[str, set[str]], dict[str, dict[str, list[int]]], dict[str, dict]]:
+    """(sent, unsure, mutes) of the file's bytes; ``StoreError`` for anything this module does not write."""
     try:
         doc = json.loads(raw.decode("utf-8"))
         if doc["v"] != FORMAT or isinstance(doc["v"], bool):
             raise ValueError
         sent = {k: set(v) for k, v in doc["sent"].items()}
+        unsure = {k: {kind: [n, at] for kind, (n, at) in v.items()} for k, v in doc.get("unsure", {}).items()}
         mutes = {k: {"until": m["until"], "at": m["at"]} for k, m in doc["mutes"].items()}
         if not all(v <= set(KINDS) for v in sent.values()) \
+                or not all(v.keys() <= set(KINDS) and all(_time(n) and n and _time(at) for n, at in v.values())
+                           for v in unsure.values()) \
                 or not all(_time(m["at"]) and (m["until"] is None or _time(m["until"])) for m in mutes.values()):
             raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise StoreError(f"{FILE} has a shape this version does not know") from None
-    return sent, mutes
+    return sent, unsure, mutes
 
 
 async def _in_thread(fn: Callable[[], None]) -> ntfy.NotSent | None:
@@ -120,13 +127,13 @@ class Pushes:
         self.server, self.topic_file, self.link = server, topic_file, link
         self.wall, self.send = wall, send
         self.sent: dict[str, set[str]] = {}
+        self.unsure: dict[str, dict[str, list[int]]] = {}
         self.mutes: dict[str, dict] = {}
         self.loaded = self.broken = False
-        self.dirty = False                         # ``sent`` or ``mutes`` changed since the file was written
+        self.dirty = False                         # one of the three changed since the file was written
         self.started: float | None = None
         self.next = self.store_at = 0.0            # no push, no try to store before (the collector's clock)
         self.tries = 0
-        self.unsure: dict[tuple[str, str], int] = {}       # (id, kind): pushes for it that may have arrived
         self.task: asyncio.Task | None = None      # one push, or one try to store, at a time
         self.writing = asyncio.Lock()
 
@@ -146,7 +153,7 @@ class Pushes:
             finally:
                 os.close(dfd)
             if got is not None:
-                self.sent, self.mutes = _parse(got[1])
+                self.sent, self.unsure, self.mutes = _parse(got[1])
         except (OSError, StoreError) as e:
             self.broken = True
             log.error("hub: what was pushed and muted cannot be read, starting with neither: %s", e)
@@ -165,6 +172,7 @@ class Pushes:
         """Store what is known now (the caller holds ``writing``); ``OSError`` or ``StoreError``."""
         self.dirty = False
         doc = {"v": FORMAT, "sent": {k: sorted(v) for k, v in self.sent.items() if v},
+               "unsure": {k: v for k, v in self.unsure.items() if v},
                "mutes": {k: m for k, m in self.mutes.items() if self._live(m)}}
         try:
             await asyncio.to_thread(self._write_file, json.dumps(doc, indent=1).encode() + b"\n", self.broken)
@@ -214,6 +222,12 @@ class Pushes:
     def due(e: Episode, now: float) -> bool:
         return e.run is not None and now - e.since >= LONG and e.lasted(now) >= LEAST
 
+    def ready(self, m: Machine, kind: str) -> bool:
+        """No push for this trouble may have arrived so lately that it still waits (by the wall clock: the wait
+        goes on over a restart; a clock that was set back ends it)."""
+        n, at = self.unsure.get(m.id, {}).get(kind, (0, 0))
+        return not n or not 0 <= self.wall() - at < UNSURE[min(n, len(UNSURE)) - 1]
+
     def judge(self, listed: bool = True) -> None:
         """One round; never waits. ``listed``: the machine list was read, so what it lacks is forgotten."""
         self.load()
@@ -224,8 +238,8 @@ class Pushes:
         for m, kind, e in self.collector.troubles():
             known.add(m.id)
             over = e.fine is not None and now - e.fine >= AGAIN
-            if over:
-                self.unsure.pop((m.id, kind), None)
+            if over and self.unsure.get(m.id, {}).pop(kind, None):
+                self.dirty = True
             if kind in self.sent.get(m.id, ()):
                 if over:
                     self.sent[m.id].discard(kind)
@@ -233,44 +247,48 @@ class Pushes:
             elif self.due(e, now) and self.mute_of(m) is None:
                 due.append((m, kind))
         if listed:
-            for held in (self.sent, self.mutes):
+            for held in (self.sent, self.unsure, self.mutes):
                 for gone in held.keys() - known:
                     del held[gone]
                     self.dirty = True
-            self.unsure = {k: n for k, n in self.unsure.items() if k[0] in known}
         if self.task is not None and not self.task.done():
             return
-        if due and now >= self.next and now - self.started >= QUIET:
+        if now >= self.next and now - self.started >= QUIET and any(self.ready(*x) for x in due):
             self.task = asyncio.ensure_future(self._push(due))
         elif self.dirty and now >= self.store_at:
             self.task = asyncio.ensure_future(self.store())
 
+    @staticmethod
+    def _names(due: list[tuple[Machine, str]]) -> str:
+        return ", ".join(f"{m.name} ({kind})" for m, kind in due)
+
     async def _push(self, due: list[tuple[Machine, str]]) -> None:
+        """One push for all of ``due``; what still waits after an unsure one gains from it and loses nothing."""
+        ready = [x for x in due if self.ready(*x)]
         why = await _in_thread(partial(self.send, self.server, self.topic_file, self.link, self.tries))
-        now, made = self.collector.clock(), due
-        if why is not None:
-            if why.unsure:
-                for m, kind in due:
-                    self.unsure[m.id, kind] = self.unsure.get((m.id, kind), 0) + 1
-            made = [(m, kind) for m, kind in due if self.unsure.get((m.id, kind), 0) >= UNSURE]
-        if len(made) == len(due):
-            self.tries, self.next = 0, now + SPACING
+        now = self.collector.clock()
+        if why is None:
+            made, self.tries, self.next = due, 0, now + SPACING
+            log.info("hub: a push was sent for %s", self._names(made))
         else:
             wait = RETRY[min(self.tries, len(RETRY) - 1)]
-            self.tries, self.next = self.tries + 1, now + wait
-            log.warning("hub: a push was not sent%s: %s; the next try in %d s",
+            made, self.tries, self.next = [], self.tries + 1, now + wait
+            log.warning("hub: a push was not sent%s: %s; no other try for %d s",
                         ", or its answer got lost" if why.unsure else "", why, wait)
-        if not made:
-            return
+            if not why.unsure:
+                return
+            for m, kind in ready:
+                counts = self.unsure.setdefault(m.id, {})
+                n = counts.get(kind, (0, 0))[0] + 1
+                counts[kind] = [n, int(self.wall())]
+                if n > len(UNSURE):
+                    made.append((m, kind))
+            if made:
+                log.warning("hub: a push for %s was sent %d times without an answer (%s): it is not sent again",
+                            self._names(made), len(UNSURE) + 1, why)
         for m, kind in made:
             self.sent.setdefault(m.id, set()).add(kind)
-            self.unsure.pop((m.id, kind), None)
-        names = ", ".join(f"{m.name} ({kind})" for m, kind in made)
-        if why is None:
-            log.info("hub: a push was sent for %s", names)
-        else:
-            log.warning("hub: a push for %s was sent %d times without an answer (%s): it is not sent again",
-                        names, UNSURE, why)
+            self.unsure.get(m.id, {}).pop(kind, None)
         await self.store()
 
     async def stop(self) -> None:

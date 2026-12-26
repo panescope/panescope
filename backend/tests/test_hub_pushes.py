@@ -52,6 +52,7 @@ class Desk:
         self.t0 = self.clock.t
         self.pushed: list[float] = []
         self.asked = 0
+        self.asks: list[float] = []                         # the times of all tries, refused ones too
         self.fails = self.unsure = False                    # ``unsure``: ntfy takes it, and its answer gets lost
         self.links: dict[str, tuple] = {}
         self.restart()
@@ -66,6 +67,7 @@ class Desk:
 
     def send(self, server, topic_file, link, turn):
         self.asked += 1
+        self.asks.append(self.now)
         if self.fails:
             raise ntfy.NotSent("HTTP 500")
         self.pushed.append(self.clock.t - self.t0)
@@ -411,65 +413,196 @@ def test_a_failed_push_is_tried_again_and_not_doubled(hub, caplog):
     assert "HTTP 500" in caplog.text
 
 
-def test_a_push_whose_answer_gets_lost_is_sent_twice_and_not_again(hub, caplog):
+def gaps(times):
+    return [b - a for a, b in zip(times, times[1:])]
+
+
+async def lost(d, tries):
+    """The machine goes off, and the answers to its first ``tries`` pushes get lost; ntfy is well after that."""
+    d.unsure = True
+    await d.down()
+    while len(d.pushed) < tries:
+        await d.wait(d.step)
+    d.unsure = False
+
+
+def test_a_short_stall_of_ntfy_loses_no_push(hub):
+    async def story(d):
+        await settled(d)
+        await lost(d, 2)
+        assert gaps(d.pushed) == [60]
+        await d.wait(30 * MIN)
+        assert gaps(d.pushed) == [60, 600]                  # this one arrived
+        assert list(stored(d)["sent"].values()) == [["failing"]] and stored(d)["unsure"] == {}
+        await d.wait(24 * 3600)
+        assert len(d.pushed) == 3
+    play(hub, story)
+
+
+def test_a_push_whose_answer_always_gets_lost_is_sent_five_times_and_not_again(hub, caplog):
     async def story(d):
         await settled(d)
         d.unsure = True
         await d.down()
-        await d.wait(24 * 3600)
-        assert len(d.pushed) == 2 and d.pushed[1] - d.pushed[0] == pushes.RETRY[0]
-        assert list(stored(d)["sent"].values()) == [["failing"]] and d.p.unsure == {}
+        await d.wait(3 * 24 * 3600)
+        assert gaps(d.pushed) == [60, 600, 3600, 8 * 3600] == list(pushes.UNSURE)
+        assert list(stored(d)["sent"].values()) == [["failing"]] and stored(d)["unsure"] == {}
         d.restart()
         await d.wait(3600)
-        assert len(d.pushed) == 2
+        assert len(d.pushed) == 5
         d.unsure = False
         await d.up()
         await d.wait(11 * MIN)
         await d.down()                                      # another trouble: pushed as ever
         await d.wait(6 * MIN)
-        assert len(d.pushed) == 3
-    play(hub, story, step=20)
-    assert "sent 2 times without an answer" in caplog.text
+        assert len(d.pushed) == 6
+    play(hub, story, step=60)
+    assert "sent 5 times without an answer" in caplog.text
 
 
-def test_lost_answers_are_counted_for_each_trouble_and_refusals_are_not(hub):
+def test_the_count_and_the_wait_survive_restarts_of_the_hub(hub):
     async def story(d):
-        await d.up("late")
         await settled(d)
         d.unsure = True
         await d.down()
-        await d.wait(5 * MIN + 10)
-        assert len(d.pushed) == 1
-        d.fails = True                                      # refused now: no push was made
-        await d.wait(30 * MIN)
-        assert len(d.pushed) == 1 and d.asked > 5
-        await d.down("late")
-        await d.wait(5 * MIN + 10)
-        d.fails = False
-        await d.wait(5 * MIN)
-        assert len(d.pushed) == 2 and len(d.p.sent) == 1    # the first one's second, the other one's first
-        await d.wait(3600)
-        assert len(d.pushed) == 3 and len(d.p.sent) == 2
+        for _ in range(12):                                 # each one soon after a push, or while one waits
+            n = len(d.pushed)
+            while len(d.pushed) == n and d.now - (d.pushed or [d.now])[-1] < 2 * 3600:
+                await d.wait(d.step)
+            d.restart()
+        await d.wait(3 * 24 * 3600)
+        assert len(d.pushed) == 5 and all(a >= b for a, b in zip(gaps(d.pushed), pushes.UNSURE))
+    play(hub, story, step=60)
+
+
+def test_a_wall_clock_set_back_does_not_stretch_a_wait(hub):
+    async def story(d):
+        await settled(d)
+        await lost(d, 3)
+        d.t0 += 7 * 24 * 3600                               # a week back; ``pushed`` counts from there too
+        await d.wait(6 * MIN)
+        assert len(d.pushed) == 4
     play(hub, story)
 
 
-@pytest.mark.parametrize("good_for, more", [(5 * MIN, 1), (11 * MIN, 2)])
+def test_a_file_without_the_counts_still_loads(hub):
+    async def story(d):
+        await settled(d)
+        await d.down()
+        await d.wait(6 * MIN)
+        doc = stored(d)
+        del doc["unsure"]
+        (d.p.root / "pushes.json").write_text(json.dumps(doc))
+        d.restart()
+        await d.wait(60 * MIN)
+        assert len(d.pushed) == 1 and not d.p.broken
+    play(hub, story)
+
+
+def test_a_trouble_that_waits_long_holds_back_no_other(hub):
+    async def story(d):
+        await d.up("other")
+        await settled(d)
+        await lost(d, 4)                                    # the next one for it: in 8 hours
+        await d.wait(MIN)
+        d.unsure = True
+        t = d.now
+        await d.down("other")
+        await d.wait(5 * MIN + 10)
+        assert len(d.pushed) == 5 and d.pushed[-1] - t <= 5 * MIN + 10
+        box, other = (d.c.machines[n].id for n in ("box", "other"))
+        assert {k: v["failing"][0] for k, v in d.p.unsure.items()} == {box: 4, other: 1}      # counted for its own
+        d.unsure = False
+        await d.wait(pushes.SPACING)
+        assert len(d.pushed) == 6 and set(d.p.sent) == {box, other}                           # one that worked serves both
+        await d.wait(24 * 3600)
+        assert len(d.pushed) == 6
+    play(hub, story)
+
+
+def test_refusals_are_not_counted_as_lost_answers(hub):
+    async def story(d):
+        await settled(d)
+        await lost(d, 1)
+        d.fails = True                                      # refused now: no push was made
+        await d.wait(24 * 3600)
+        assert len(d.pushed) == 1 and d.asked > 200
+        assert [v["failing"][0] for v in d.p.unsure.values()] == [1] and d.p.sent == {}
+        d.fails = False
+        await d.wait(5 * MIN)
+        assert len(d.pushed) == 2 and len(d.p.sent) == 1
+    play(hub, story, step=60)
+
+
+def test_an_error_of_the_sender_itself_is_a_refusal(hub, caplog):
+    asks: list = []
+
+    def odd(*a):
+        asks.append(1)
+        raise RuntimeError("odd")
+
+    async def story(d):
+        await settled(d)
+        d.p.send = odd
+        await d.down()
+        await d.wait(24 * 3600)
+        assert len(asks) > 200 and d.p.unsure == {} and d.p.sent == {}
+        d.p.send = d.send
+        await d.wait(5 * MIN)
+        assert len(d.pushed) == 1
+    play(hub, story, step=60)
+    assert "RuntimeError" in caplog.text
+
+
+def test_giving_up_one_trouble_leaves_the_pauses_of_the_rest_as_they_are(hub):
+    """The last push for ``box`` may have arrived, ``other``'s first one too: the pauses between tries go on as after
+    any failure, whether every trouble at hand was given up or only one."""
+    async def story(d):
+        await d.up("other")
+        await settled(d)
+        d.p.unsure[d.c.machines["box"].id] = {"failing": [4, 0]}       # four before, long ago
+        d.unsure = True
+        await d.down()
+        await d.down("other")                               # both are due at once
+        await d.wait(5 * MIN + 10)
+        assert len(d.pushed) == 1 and len(d.p.sent) == 1 and len(d.p.unsure) == 2
+        d.unsure, d.fails = False, True
+        await d.wait(20 * MIN)
+        assert gaps(d.asks)[:4] == [60, 120, 240, 300]      # not from the start, and no 5 minutes for the first
+
+    async def alone(d):
+        await d.up("other")
+        await settled(d)
+        d.p.unsure[d.c.machines["box"].id] = {"failing": [4, 0]}
+        d.unsure = True
+        await d.down()
+        await d.wait(4 * MIN)
+        await d.down("other")
+        await d.wait(70)
+        assert len(d.pushed) == 1 and len(d.p.sent) == 1
+        d.unsure, d.fails = False, True
+        await d.wait(20 * MIN)
+        assert gaps(d.asks)[1:3] == [120, 240]              # ntfy is still in trouble: the pauses grow on
+    play(hub, story)
+    play(hub, alone)
+
+
+@pytest.mark.parametrize("good_for, more", [(5 * MIN, 4), (11 * MIN, 5)])
 def test_the_count_of_lost_answers_ends_with_the_trouble(hub, good_for, more):
     async def story(d):
         await settled(d)
+        await lost(d, 1)
         d.unsure = True
-        await d.down()
-        await d.wait(5 * MIN + 10)
         await d.up()
         await d.wait(good_for)
         assert len(d.pushed) == 1
         await d.down()
-        await d.wait(3600)
+        await d.wait(24 * 3600)
         assert len(d.pushed) == 1 + more
-        d.p.unsure["gone", "failing"] = 1
-        await d.wait(10)
-        assert d.p.unsure == {}
-    play(hub, story)
+        d.p.unsure["gone"] = {"failing": [1, 1]}
+        await d.wait(d.step)
+        assert not any(d.p.unsure.values()) and "gone" not in d.p.unsure
+    play(hub, story, step=60)
 
 
 def test_a_trouble_waits_no_longer_after_a_failed_push_than_after_one_that_worked(hub):
@@ -557,7 +690,11 @@ def test_a_hub_that_cannot_store_still_pushes_once(hub, monkeypatch, caplog):
 
 @pytest.mark.parametrize("raw", [b"", b"[]", b"{", b'{"v": 2, "sent": {}, "mutes": {}}', b'{"v": 1, "sent": {"hub": ["x"]}, "mutes": {}}',
                                  b'{"v": 1, "sent": {}, "mutes": {"hub": {"until": "x", "at": 1}}}', b'{"v": 1, "sent": []}',
-                                 b'{"v": 1, "sent": {"a": 5}, "mutes": {}}', b'{"v": 1, "sent": {}, "mutes": {"hub": null}}'])
+                                 b'{"v": 1, "sent": {"a": 5}, "mutes": {}}', b'{"v": 1, "sent": {}, "mutes": {"hub": null}}',
+                                 *(b'{"v": 1, "sent": {}, "mutes": {}, "unsure": %s}' % x for x in (
+                                     b"[]", b'{"a": 1}', b'{"a": {"x": [1, 1]}}', b'{"a": {"failing": [0, 1]}}',
+                                     b'{"a": {"failing": [1]}}', b'{"a": {"failing": ["1", 1]}}',
+                                     b'{"a": {"failing": [1, 1e400]}}'))])
 def test_a_broken_file_silences_nothing_and_is_kept(hub, raw):
     async def story(d):
         f = d.p.root / "pushes.json"
@@ -584,7 +721,7 @@ def test_a_machine_that_leaves_or_joins_again_leaves_nothing_behind(hub):
         hub.state.hub.store.remove("box")
         await d.up()                                        # the name again, another key
         await d.wait(20)
-        assert stored(d) == {"v": 1, "sent": {}, "mutes": {}}
+        assert stored(d) == {"v": 1, "sent": {}, "unsure": {}, "mutes": {}}
         await d.wait(10 * MIN)
         await d.down()
         await d.wait(6 * MIN)
