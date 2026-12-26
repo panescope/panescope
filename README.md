@@ -431,14 +431,16 @@ hub's Machines page; it names no machine.
 
 - Not watched: a linked member of another minor version, or one whose build is too old for the card.
 - A critical alarm needs the machine's Netdata. An alarm that was critical when Netdata stopped answering keeps
-  counting until Netdata reports none; a machine whose Netdata never answered gets no alarm push.
+  counting until Netdata reports none, the machine joins again or the hub restarts. A machine whose Netdata has
+  not answered since the hub started gets no alarm push.
 - A few quick restarts are no trouble (under a minute of trouble in all). A trouble is over after 3 minutes
-  without it: a machine that is down for under 5 minutes and up for over 3, again and again, causes no push.
-- One push per trouble, another only after it was over for 10 minutes.
+  without it: a machine that the hub sees in trouble for under 5 minutes and well for over 3, again and again,
+  causes no push. (After a network cut a machine may take up to 5 minutes more to link again.)
+- One push per trouble, another only after 10 minutes without it.
 - None in the first five and a half minutes after the hub starts. After a push that went through, the next one
   waits 5 minutes, and what falls due meanwhile shares it.
 - A send that the ntfy server refuses, or that does not reach it, is tried again after 1, 2 and 4 minutes, then
-  every 5 minutes. When the server's answer is lost or late, or is 500 or 504, the push may have arrived: it is
+  every 5 minutes, as long as the trouble lasts and the machine is not muted. When the server's answer is lost or late, or is 500 or 504, the push may have arrived: it is
   sent once more and then counts as made, so you may get the same push twice. That count starts again when
   the hub restarts.
 - A card's "Mute phone pushes" silences one machine for 1 hour, 8 hours, 1 day or until unmuted. The card still

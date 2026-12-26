@@ -131,7 +131,7 @@ path.
   machine list cannot be read. Its message size is capped; a hub that runs without that cap (not started through
   `panescope serve`) refuses every link.
 
-**The pages of all machines.** A hub asks each linked machine for a small summary (about every minute, every 10
+**The pages of all machines.** A hub asks each linked machine of its own minor version for a small summary (about every minute, every 10
 seconds while somebody looks) and, when a page asks, for its open decisions. No person is behind these requests:
 they carry the fixed identity `panescope:collector`. An email login that starts with `panescope:` is refused in
 both auth modes, and a certificate's identity always starts with `cert:`. A member serves that identity `GET /api/system/summary` and `GET /api/decisions/open` only (a member that runs an
@@ -147,7 +147,7 @@ minor version, and so never be pushed while it stays linked; it can claim alarms
 **Phone pushes** (`[notify]`, off by default) go from the hub to the ntfy server you name: a fixed text and the
 address of the hub's Machines page, naming no machine. Whoever runs that server sees that a push happened, when,
 from which network address, and the hub's address. Whoever has the topic reads the pushes and can send their own,
-with any link. The hub reads it from a file only its user can read, at each push, and writes it to no log or
+with any link. The hub reads it from a file only its user can read, at its start and at each push, and writes it to no log or
 answer. Muting a machine needs a full login and is written to the audit log. Nobody watches the hub: if it is
 down, or cannot reach the ntfy server, no push arrives. Before you start a release from before this feature,
 remove `[notify]` from `panescope.toml`: it refuses unknown keys and does not start.

@@ -345,7 +345,7 @@ to start and names the key. The sections:
 | `[system]` | `memory_actions`: the "Clear RAM cache" action, default `false` (above) |
 | `[hub]` | `enabled`: this instance is a hub that other machines join, default `false`; experimental ([README](../README.md#several-machines-under-one-console)) |
 | `[member]` | `hub`: pin the one hub (its `https://` address) a join may be for; `refuse`: groups this machine refuses over its link (`sessions`, `file-writes`, `system-actions`, `code`); both optional, read at start; experimental (same place) |
-| `[notify]` | `ntfy_topic_file`, `ntfy_server`: a hub's phone pushes, off without the file ([above](#phone-pushes-from-a-hub-optional-experimental)) |
+| `[notify]` | `ntfy_topic_file`, `ntfy_server`: a hub's phone pushes, off without `ntfy_topic_file` ([above](#phone-pushes-from-a-hub-optional-experimental)) |
 | `[vscode]` | `enabled` |
 | `[files]` | `text_max`, `upload_max` |
 | `[paths]` | `state_dir` (default `~/.local/state/panescope`) |
