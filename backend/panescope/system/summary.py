@@ -2,7 +2,7 @@
 
     {"ts": 1790000000,                       when it was measured (Unix time, this machine's clock)
      "cpu": {"percent", "cores", "load": [1, 5, 15 minutes]} | null,
-     "memory": {"total", "used", "available"} | null,            bytes; used = total - available, as ``free``
+     "memory": {"total", "used", "available"} | null,            bytes; used = total - available
      "gpus": [{"index", "name", "util", "mem_used", "mem_total", "temp"}] | null,
      "disks": {"count", "fullest": [{"mount", "total", "used", "free", "updated"}], "silent": [mount]} | null,
      "alarms": {"state": "ok" | "none" | "no-answer", "critical", "warning", "muted"},
@@ -11,8 +11,8 @@
 
 ``null`` means "could not be read now", never "nothing": a machine without a GPU answers ``gpus: []``. The
 numbers come from ``/proc``, NVML and ``statvfs``, so they are there without Netdata. Only the alarms are
-Netdata's: ``none`` says that nothing listens there (no alarms source), ``no-answer`` that something does but
-gave no usable answer; the counts are ``null`` for both. Muted alarms count under ``muted`` only.
+Netdata's: ``none`` says that there is no alarms source (nothing listens there, or its alarms are switched
+off), ``no-answer`` that something listens but gave no usable answer; the counts are ``null`` for both. Muted alarms count under ``muted`` only.
 
 Nothing here can hold a request. The parts run side by side, each in a place of its own (a thread, or a task
 for the alarms) that is waited for at most ``PART_WAIT`` seconds; a part that is late answers ``null``, and
@@ -205,7 +205,7 @@ def _text(s: str) -> str:
 
 def read_disks(st) -> dict:
     """The storage view's mounts (``st``: its ``StorageState``) that are mounted now, the ``FULLEST`` first,
-    and those that do not answer. A path on a drive marked as slow is left out before anything touches it (the
+    and those that do not answer or answer with an error (EIO, ESTALE). A path on a drive marked as slow is left out before anything touches it (the
     mount table's text decides), and the marked drives' rows come from the lane's store."""
     points = scan_mod.mount_points()
     marked = slowio.marked()
@@ -221,10 +221,10 @@ def read_disks(st) -> dict:
 
     now = time.time()
     for m, (sizes, answered) in st.statvfs.lookup(ask).items():
-        if not answered:
-            silent.append(_text(m))
-        elif sizes:
+        if answered and sizes:
             row(m, sizes, now)
+        else:
+            silent.append(_text(m))
     lane = st.lane
     for m in st.slow:
         if m not in points:
@@ -247,6 +247,8 @@ def _no_alarms(state: str) -> dict:
 async def read_alarms(netdata: nd.Netdata) -> dict:
     try:
         result = await netdata.alarms()
+        if not netdata.health:
+            return _no_alarms("none")      # no alarm is judged there: zero of them would say all is well
         held, warning = await asyncio.to_thread(mutes.load)
         return {"state": "ok", **mutes.apply(result, held, warning)["counts"]}
     except nd.NetdataUnreachable as e:
@@ -278,7 +280,7 @@ class Summary:
         t = self._alarms
         if t is None or t.done() or t.get_loop() is not asyncio.get_running_loop():
             t = self._alarms = asyncio.create_task(read_alarms(self.netdata()))
-        await asyncio.wait({t}, timeout=PART_WAIT)   # a late one goes on: the next caller finds its answer
+        await asyncio.wait({t}, timeout=PART_WAIT)   # a late one goes on, and no second one starts beside it
         return t.result() if t.done() else _no_alarms("no-answer")
 
     async def _measure(self) -> dict:

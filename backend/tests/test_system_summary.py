@@ -1,6 +1,7 @@
 """``GET /api/system/summary``: this machine in one small answer, also with a drive that hangs, no GPU, no
 Netdata, no tmux, and over a member's link with ``sessions`` refused."""
 import asyncio
+import errno
 import json
 import os
 import threading
@@ -43,13 +44,16 @@ def _hard_bound():
 class Vfs:
     """statvfs by table: {path: (blocks, bfree, bavail)} in GiB; the paths in ``hung`` wait on ``gate``."""
 
-    def __init__(self, sizes, hung=()):
+    def __init__(self, sizes, hung=(), errors=None):
         self.sizes, self.hung, self.gate, self.calls = sizes, set(hung), threading.Event(), []
+        self.errors = errors or {}
 
     def __call__(self, path):
         self.calls.append(path)
         if path in self.hung:
             self.gate.wait(20)
+        if path in self.errors:
+            raise OSError(self.errors[path], "statvfs")
         blocks, bfree, bavail = self.sizes.get(path, (100, 50, 50))
         return os.statvfs_result((GIB, GIB, blocks, bfree, bavail, 10, 5, 5, 0, 255))
 
@@ -270,6 +274,12 @@ def test_a_hung_mount_leaves_the_rest_and_is_named(tmp_path, monkeypatch):
         vfs.gate.set()
 
 
+def test_a_mounted_disk_that_answers_with_an_error_is_named(tmp_path, monkeypatch):
+    vfs = Vfs({"/zero": (0, 0, 0)}, errors={"/data": errno.EIO, "/nfs": errno.ESTALE})
+    d = get(build(tmp_path, monkeypatch, mounts=["/", "/data", "/nfs", "/zero"], vfs=vfs))["disks"]
+    assert d["silent"] == ["/data", "/nfs"] and [r["mount"] for r in d["fullest"]] == ["/"] and d["count"] == 3
+
+
 def slow_app(tmp_path, monkeypatch, **state):
     app = build(tmp_path, monkeypatch, mounts=["/", "/data"], slow=[SLOW])
     st = app.state.storage.store
@@ -334,6 +344,43 @@ def test_alarms_by_level_without_the_muted_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(mutes, "load", lambda *a: ([{"name": "b", "chart": "system.cpu", "until": None}], None))
     d = get(build(tmp_path, monkeypatch, handler=alarms_answer(*active)))
     assert d["alarms"] == {"state": "ok", "critical": 1, "warning": 1, "muted": 1}
+
+
+def test_a_netdata_with_its_alarms_switched_off_is_no_source(tmp_path, monkeypatch):
+    status = [False]
+
+    def handler(request):
+        r = alarms_answer(alarm("a", "CRITICAL"))(request)
+        return httpx.Response(200, json={**r.json(), "status": status[0]}) if request.url.path == "/api/v1/alarms" else r
+    app = build(tmp_path, monkeypatch, handler=handler)
+    monkeypatch.setattr(summary, "TTL", 0)
+    monkeypatch.setattr(nd, "ALARMS_TTL", 0)
+    assert get(app)["alarms"] == {"state": "none", "critical": None, "warning": None, "muted": None}
+    status[0] = True                                                 # switched on again
+    assert get(app)["alarms"]["state"] == "ok" and get(app)["alarms"]["critical"] == 1
+
+
+def test_a_stuck_alarms_question_is_not_asked_twice(tmp_path, monkeypatch):
+    app = build(tmp_path, monkeypatch)
+    calls = []
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def stuck(_netdata):
+            calls.append(1)
+            await gate.wait()
+            return {"state": "ok", "critical": 0, "warning": 0, "muted": 0}
+        monkeypatch.setattr(summary, "read_alarms", stuck)
+        monkeypatch.setattr(summary, "PART_WAIT", 0.05)
+        s = app.state.summary
+        for _ in range(3):
+            assert (await s._alarm_counts())["state"] == "no-answer"
+        assert calls == [1]
+        gate.set()
+        await asyncio.sleep(0.01)
+        assert (await s._alarm_counts())["state"] == "ok" and calls == [1, 1]     # it ended: a new one may start
+    asyncio.run(go())
 
 
 @pytest.mark.parametrize("handler", [

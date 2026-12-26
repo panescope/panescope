@@ -331,6 +331,7 @@ class Netdata:
         self._charts: tuple[float, dict[str, dict]] | None = None
         self._catalog: tuple[float, dict, float] | None = None   # (built, catalog, wall time it is current until)
         self._alarms: tuple[float, dict] | None = None
+        self.health = True                    # False: Netdata's alarms are switched off (read with ``alarms()``)
         self._log: list[dict] = []            # relevant events, newest first
         self._log_last: int | None = None     # highest unique_id seen
         self.upstream_requests = 0            # for tests
@@ -488,6 +489,7 @@ class Netdata:
             result = {"ts": now, "active": active, "log": list(self._log),
                       "counts": {"warning": sum(x["status"] == "WARNING" for x in active),
                                  "critical": sum(x["status"] == "CRITICAL" for x in active)}}
+            self.health = active_doc.get("status") is not False
             self._alarms = (self._clock(), result)
             return result
 
