@@ -1310,10 +1310,11 @@ def hub_world(world, tmp_path_factory):
     yield World(world.pki, apps, probes, world.google, world.fake, world.pems)
 
 
-# A hub adds the machine addresses (hub/passthrough.py) and the two lists over all machines
-# (hub/collector.py; who reaches them: test_hub_collector.py), and nothing else.
+# A hub adds the machine addresses (hub/passthrough.py), the two lists over all machines (hub/collector.py; who
+# reaches them: test_hub_collector.py) and the machine mutes (hub/pushes.py; test_hub_pushes.py), and nothing else.
 HUB_ONLY = {f"{m} /m/{{name}}/api/{{rest:path}}" for m in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")} \
-    | {"WS /m/{name}/ws/{rest:path}", "GET /api/machines/summary", "GET /api/machines/decisions"}
+    | {"WS /m/{name}/ws/{rest:path}", "GET /api/machines/summary", "GET /api/machines/decisions",
+       "POST /api/machines/mute", "POST /api/machines/unmute"}
 
 
 def test_the_hub_has_the_same_routes(world, hub_world):

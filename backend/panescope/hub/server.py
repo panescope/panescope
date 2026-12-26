@@ -113,6 +113,8 @@ async def _lifespan(app):
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if hub is not None:
+            if app.state.collector.pushes is not None:
+                await app.state.collector.pushes.stop()
             await hub.registry.close_all()
 
 

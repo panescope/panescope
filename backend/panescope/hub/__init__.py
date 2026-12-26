@@ -3,8 +3,9 @@
 The hub's side (``[hub] enabled``): ``store`` (its key, the machine list, the invites on disk),
 ``invite`` (the one string a member's join takes), ``registry`` (the open link per machine, removal)
 ``server`` (the join and link routes), ``passthrough`` (a machine's API and sockets under
-``/m/<name>/``, and the machine list) and ``collector`` (the summaries and open decisions of all
-machines; ``answers`` checks what they send). The library below has no routes.
+``/m/<name>/``, and the machine list), ``collector`` (the summaries and open decisions of all
+machines; ``answers`` checks what they send) and ``pushes`` (one phone push for a machine in trouble,
+through ``ntfy``, and the mutes per machine). The library below has no routes.
 
 A member opens one websocket to the hub and keeps it open. Over it:
 

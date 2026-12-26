@@ -23,7 +23,9 @@ question failed: a hung machine delays no other. Ask again after 10 seconds (soo
                    "version", "hub_version",
                    "failing_for",               seconds without a good summary (offline counts), or null
                    "age",                       seconds since the answer, by the hub's clock, or null
-                   "summary": {...} | null}]}   as ``system/summary.py`` says; null unless state is "ok"
+                   "summary": {...} | null,     as ``system/summary.py`` says; null unless state is "ok"
+                   "mute"}]}                    only on a hub with pushes (``pushes.py``): null, or {"until": Unix time |
+                                                null (until unmuted)}
 
 ``GET /api/machines/decisions``::
 
@@ -73,6 +75,7 @@ from .. import config
 from ..decisions import store as decisions_store
 from ..security import COLLECTOR, OPEN_DECISIONS_PATH, SCOPE_FULL, SUMMARY_PATH
 from . import answers
+from . import handshake as hs
 from .link import StreamReset
 from .passthrough import HUB_HEADERS, BadAnswer, filter_response, parse_head, read_head
 from .registry import Online, same_minor
@@ -214,6 +217,11 @@ class Machine:
         self.failing, self.critical = Episode(), Episode()
 
     @property
+    def id(self) -> str:
+        """What is stored of a machine is stored under this: another key is another machine."""
+        return "hub" if self.me else hs.b64e(self.key)
+
+    @property
     def base(self) -> str:
         return "" if self.me else f"/m/{self.name}"
 
@@ -231,6 +239,7 @@ class Collector:
         self.app, self.hub, self.clock = app, hub, clock
         self.me = Machine(config.instance_name(), me=True)
         self.machines: dict[str, Machine] = {}
+        self.pushes = None                         # ``pushes.Pushes``, when they are on
         self.looked: float | None = None
         self._said: str | None = None
 
@@ -238,9 +247,16 @@ class Collector:
 
     async def sync(self) -> None:
         """Bring ``machines`` in line with the list and the open links; ``OSError`` or ``StoreError`` when
-        the list cannot be read. An answer never outlives the link it came over."""
-        listed = await asyncio.to_thread(self.hub.store.machines)
-        now, reg = self.clock(), self.hub.registry
+        the list cannot be read (a machine whose link is gone is offline then too). An answer never outlives
+        the link it came over."""
+        reg = self.hub.registry
+        try:
+            listed = await asyncio.to_thread(self.hub.store.machines)
+        except (OSError, StoreError):
+            for m in self.machines.values():
+                if m.on is None or reg.get(m.name) is not m.on:
+                    self._link(m, None, OFFLINE)
+            raise
         for name in set(self.machines) - {m.name for m in listed}:
             self.machines.pop(name).drop()
         for row in listed:
@@ -253,18 +269,21 @@ class Collector:
             if on is not None and not hmac.compare_digest(on.key, row.key):
                 on = None
             m.last_seen, m.version = row.last_seen, on.version if on is not None else row.version
-            m.link = OFFLINE if on is None else OK if same_minor(reg.version, on.version) else UPDATE_NEEDED
-            if on is not m.on:
-                if m.summary.out:
-                    m.failing.bad(now)                         # the link went before the machine answered on it
-                m.drop()
-                m.on = on
-            if m.link == OFFLINE:
-                m.failing.bad(now)
-            elif m.link == UPDATE_NEEDED:
-                m.failing.good(now)
-            if m.link != OK:
-                m.critical.unknown(now)
+            self._link(m, on, OFFLINE if on is None else OK if same_minor(reg.version, on.version) else UPDATE_NEEDED)
+
+    def _link(self, m: Machine, on: Online | None, link: str) -> None:
+        now, m.link = self.clock(), link
+        if on is not m.on:
+            if m.summary.out:
+                m.failing.bad(now)                             # the link went before the machine answered on it
+            m.drop()
+            m.on = on
+        if link == OFFLINE:
+            m.failing.bad(now)
+        elif link == UPDATE_NEEDED:
+            m.failing.good(now)
+        if link != OK:
+            m.critical.unknown(now)
 
     # --- asking --------------------------------------------------------------------------------
 
@@ -334,10 +353,18 @@ class Collector:
         try:
             while True:
                 try:
-                    await self.sync()
+                    unread = None
+                    try:
+                        await self.sync()
+                    except (OSError, StoreError) as e:
+                        unread = e                             # the machines known so far are still judged
                     looked = self.looked is not None and self.clock() - self.looked < LOOKED
                     for m in (self.me, *self.machines.values()):
                         self.start(m, m.summary, FAST if looked else SLOW)
+                    if self.pushes is not None:
+                        self.pushes.judge(listed=unread is None)
+                    if unread is not None:
+                        raise unread
                     self._said = None
                 except Exception as e:  # noqa: BLE001 - the rounds outlive one that failed
                     why = f"{type(e).__name__}: {e}"
@@ -389,7 +416,8 @@ class Collector:
         for m in self._all():
             row, answer = self._row(m, m.summary)
             failing = None if m.failing.run is None else int(self.clock() - m.failing.run)
-            rows.append({**row, "failing_for": failing, "summary": answer})
+            rows.append({**row, "failing_for": failing, "summary": answer,
+                         **({} if self.pushes is None else {"mute": self.pushes.mute_of(m)})})
         return {"machines": rows}
 
     async def _own_decisions(self) -> None:

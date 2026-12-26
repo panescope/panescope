@@ -106,6 +106,8 @@ ROUTES: dict[str, str] = {
     "GET /api/machines": NEVER,
     "GET /api/machines/summary": NEVER,
     "GET /api/machines/decisions": NEVER,
+    "POST /api/machines/mute": NEVER,
+    "POST /api/machines/unmute": NEVER,
     "GET /m/{name}/api/{rest:path}": NEVER,
     "HEAD /m/{name}/api/{rest:path}": NEVER,
     "POST /m/{name}/api/{rest:path}": NEVER,

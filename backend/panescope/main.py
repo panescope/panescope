@@ -16,7 +16,7 @@ from .code.manager import get_manager as get_code_manager
 from .code.proxy import CodeProxy
 from .routers import code as code_routes
 from .routers import decisions as decisions_routes
-from .hub import collector, passthrough
+from .hub import collector, passthrough, pushes
 from .hub import server as hub_server
 from . import member
 from .routers import core, procs, sessions, storage, term
@@ -61,6 +61,8 @@ def create_app(settings: Settings | None = None, **gate) -> FastAPI:
         passthrough.install(app.router)
         app.state.collector = collector.Collector(app, app.state.hub)  # its rounds run in hub_server's lifespan
         collector.install(app.router)  # GET /api/machines/summary, /api/machines/decisions
+        app.state.collector.pushes = pushes.from_config(app.state.collector, settings.allowed_origin)  # None: off
+        pushes.install(app.router)  # POST /api/machines/mute, /api/machines/unmute
     app.state.code_proxy = CodeProxy(get_code_manager(app))
     app.mount("/code", app.state.code_proxy)  # VS Code reverse proxy (D77)
     from .web import make_router, spa_dir

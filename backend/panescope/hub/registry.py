@@ -152,6 +152,9 @@ class Registry:
                 log.exception("hub: the removal watcher failed one round")
 
     async def close_all(self) -> None:
+        """The hub stops: every machine linked now was seen now, stored before a close that may take long."""
+        for on in list(self._online.values()):
+            await self._seen(on)
         for name in list(self._online):
             with contextlib.suppress(Exception):
                 await self._cut(name, "the hub is stopping")

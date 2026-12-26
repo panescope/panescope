@@ -130,6 +130,15 @@ def _http_url(v: Any, key: str) -> str:
     return s
 
 
+def _ntfy_server(v: Any, key: str) -> str:
+    """An ntfy server's address: scheme, host and port only, as the topic becomes its path."""
+    s = _str(v, key).rstrip("/")
+    m = re.fullmatch(r"https?://(?:[A-Za-z0-9](?:[A-Za-z0-9.\-]*)|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?", s)
+    if m is None or (m.group(1) and not 1 <= int(m.group(1)) <= 65535):
+        raise ConfigError(f"{key}: must be an address like https://ntfy.sh, without a path")
+    return s
+
+
 def _bind(v: Any, key: str) -> str:
     """An IP literal or ``localhost``. Loopback-only is enforced by ``serve`` (P32)."""
     s = _str(v, key)
@@ -276,6 +285,10 @@ SCHEMA: dict[str, tuple[str | None, Callable[[Any, str], Any], Any]] = {
     "decisions.max_open_per_machine": (None, _int(1, 10_000), 50),
     # this instance is a hub: other machines join it with an invite and keep a link open (panescope/hub)
     "hub.enabled": (None, _bool, False),
+    # a hub's phone pushes about its machines (hub/pushes.py): off until the topic file is set, a file with the
+    # ntfy topic that only this user can read
+    "notify.ntfy_server": (None, _ntfy_server, "https://ntfy.sh"),
+    "notify.ntfy_topic_file": (None, _set_path, None),
     # optional pin: only a join for the hub at this https:// address links (the join made with
     # `panescope join` is what makes this instance a member; member/__init__.py)
     "member.hub": (None, _hub_origin, None),
